@@ -2,6 +2,8 @@
 
 本文维护[Step06](../analysis-steps/06-flow-interpretation.md)与[Step07](../analysis-steps/07-repository-knowledge.md)的模型任务职责、实际输入与响应。模块细节分别由[Activity](../modules/activity-explanation/README.md)和[业务过程](../modules/business-process-discovery/README.md)拥有。Step08仅历史读取/渲染，无新Prompt任务。
 
+本体提示的生产owner为[本体提示设计](../modules/evidence-ontology/prompts.md)：第一层使用use-first-v1六资源，每次发送共同段＋当前L/R/C/B段＋输出段；第二层使用refinement-v1共同／BUILD或PATCH／输出资源。它们已接正式请求装配，旧v6四资源仍为历史精确执行保留；不再以“新两轮尚未接线”描述当前状态。本页继续只拥有默认Activity／Process提示，不复制本体合同、不改实发资源字节；实际语义及性能边界见[模块入口](../modules/evidence-ontology/README.md)。
+
 ## 当前、目标与绑定
 
 新Step05→Activity已接通并生成418条。当前实际资源为activity-draft-v2、activity-review-v2、activity-reading-plan-v1；pipeline版本不是Prompt资源版本。历史M10 Activity使用其原协议，326条结果不变。Step07系统认识、CHECK最终保留集、事实DRAFT→WRITE→RULE_REVIEW已实现，不是待接线双轮。

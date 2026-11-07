@@ -1,0 +1,116 @@
+{
+  "sourceMap": {
+    "sourceKey": "source-basis:quote-fixture",
+    "originalBodies": [
+      {
+        "bodyRef": "B-quote",
+        "language": "JAVASCRIPT",
+        "text": "const x='same';\nconst y='same';"
+      },
+      {
+        "bodyRef": "B-unique",
+        "language": "JAVA",
+        "text": "class Defaults {\r\n  String value = \"默认值\";\r\n}"
+      }
+    ],
+    "readingBlocks": [
+      {
+        "sourceRef": "S-quote-first",
+        "blockRef": "part-1",
+        "bodyRef": "B-quote",
+        "originalBodyRef": "B-quote",
+        "sourceRange": {
+          "bodyRef": "B-quote",
+          "projectedStartOffsetUtf16": 0,
+          "lengthUtf16": 15,
+          "sourceStartOffsetUtf16": 0,
+          "path": "src/Quote.js",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "alternatives": []
+        }
+      },
+      {
+        "sourceRef": "S-quote-second",
+        "blockRef": "part-2",
+        "bodyRef": "B-quote",
+        "originalBodyRef": "B-quote",
+        "sourceRange": {
+          "bodyRef": "B-quote",
+          "projectedStartOffsetUtf16": 15,
+          "lengthUtf16": 16,
+          "sourceStartOffsetUtf16": 15,
+          "path": "src/Quote.js",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "alternatives": []
+        }
+      },
+      {
+        "sourceRef": "S-unique",
+        "blockRef": "part-1",
+        "bodyRef": "B-unique",
+        "originalBodyRef": "B-unique",
+        "sourceRange": {
+          "bodyRef": "B-unique",
+          "projectedStartOffsetUtf16": 0,
+          "lengthUtf16": 44,
+          "sourceStartOffsetUtf16": 0,
+          "path": "src/Defaults.java",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "alternatives": []
+        }
+      }
+    ],
+    "projectionSegments": [
+      {
+        "bodyRef": "B-quote",
+        "projectedStartOffsetUtf16": 0,
+        "lengthUtf16": 15,
+        "sourceStartOffsetUtf16": 0,
+        "path": "src/Quote.js",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "alternatives": []
+      },
+      {
+        "bodyRef": "B-quote",
+        "projectedStartOffsetUtf16": 15,
+        "lengthUtf16": 16,
+        "sourceStartOffsetUtf16": 15,
+        "path": "src/Quote.js",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "alternatives": []
+      },
+      {
+        "bodyRef": "B-unique",
+        "projectedStartOffsetUtf16": 0,
+        "lengthUtf16": 44,
+        "sourceStartOffsetUtf16": 0,
+        "path": "src/Defaults.java",
+        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "alternatives": []
+      }
+    ],
+    "sourceLocators": [
+      {
+        "unitRef": "S-quote-first",
+        "originalIdentity": "entry:quote-fixture:first",
+        "path": "src/Quote.js",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "range": {"startOffsetUtf16": 0, "lengthUtf16": 31, "startLine": 1, "endLine": 2}
+      },
+      {
+        "unitRef": "S-quote-second",
+        "originalIdentity": "entry:quote-fixture:second",
+        "path": "src/Quote.js",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "range": {"startOffsetUtf16": 0, "lengthUtf16": 31, "startLine": 1, "endLine": 2}
+      },
+      {
+        "unitRef": "S-unique",
+        "originalIdentity": "entry:unique-fixture",
+        "path": "src/Defaults.java",
+        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "range": {"startOffsetUtf16": 0, "lengthUtf16": 44, "startLine": 1, "endLine": 3}
+      }
+    ]
+  }
+}

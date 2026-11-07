@@ -8,7 +8,7 @@ main的Step01–05已完成JDT-only导航、可选持久化材料、统一阅读
 
 当前收尾详细设计见[端到端业务交付](end-to-end-business-delivery-design.md)。范围完成性、历史结果接续、同入口切片关系、局部引用及 WRITE 职责已有实现和直接测试；真实端到端业务过程仍须按“先样例、用户确认、再全仓”的边界验收，不能用程序通过代替业务质量通过。
 
-Step07系统认识、聚焦选材、一次候选阅读检查、DRAFT→WRITE→最终RULE_REVIEW、私有三阶段保存与producer v4发布已经实现。历史三例只有12个实际请求：1 SELECT、3 CHECK、3 DRAFT、3 WRITE、2 RULE_REVIEW。采购最终核对因容量未发送；销售最终响应有7个未定义用法引用及业务范围错误；调拨合法保存但仍有两处条件限定错误。用户认可可读性，不表示三例或全仓质量通过，见[实测记录](supplements/cross-object-process-reconstruction/three-case-acceptance-result-20260916.md)。
+流程发现已实现系统认识、聚焦选材、候选阅读检查、事实起草、受约束写作和最终规则核对，保存私有阶段结果并发布业务过程。历史三例发出十二次请求。采购最终核对因容量未发送，销售响应存在未定义用法引用及范围错误，调拨仍有条件限定错误。可读性与业务准确性分别验收。[实测记录](supplements/cross-object-process-reconstruction/three-case-acceptance-result-20260916.md)
 
 Step08只保留历史reader/query/renderer，本轮不设计或恢复新九章生成器。八个固定步骤、semantic key、运行目录与唯一公共RepositoryAnalysisAgent方法集合不变。
 
@@ -16,19 +16,23 @@ Step08只保留历史reader/query/renderer，本轮不设计或恢复新九章�
 
 ## 2. 文档权威与内部层次
 
-前五步技术设计的权威入口为[技术分析详细设计](modules/technical-analysis/README.md)。当前已完成外部Maven文件交接及原三个技术命令固定源码运行；旧47包/339入口/51前端请求是实际结果，但调用准确性未通过。2026-09-29目标为四个独立操作：collect-frontend、collect-code、analyze-persistence、assemble-materials。前后端独立，组装时匹配并按entryId交付完整JSON；新增职责尚未实施。同步修正已知调用归属、外部边界、前端必要单元及SQL排序，不重写Maven/Java/JS/SQL分析器。详见[依次修改设计](plans/technical-analysis-cli-and-vue-cleanup-design.md)、[入口证据](modules/technical-analysis/entry-evidence.md)和[采购查询例子](supplements/vue-to-sql-walkthrough.md)。本轮止于技术材料，不依赖Step07，也不运行业务模型。
+技术分析当前支持代码与入口采集（可选带前端）、持久化材料分析和材料组装。组装既可生成默认活动阅读包，也可显式发布并重开入口证据。独立前端采集及其与后端结果配对属于另一目标。历史样本的入口及请求数量可查，调用准确性有独立验收边界。[技术分析设计](modules/technical-analysis/README.md) · [入口证据](modules/technical-analysis/entry-evidence.md) · [采购查询例子](supplements/vue-to-sql-walkthrough.md)
 
-Maven用官方 `dependency:build-classpath` 给依赖路径，用 `help:effective-pom` 给本次选择下已求值的项目配置。用户执行或明确授权Agent执行；Agent读退出状态/日志，交输出文件位置和明确的模块/JDK选择，**不手填源码根、编译版本、模块边或私有语义JSON**。Java只读取已有具体字段、绑定R0并核验实际环境，不求值原/父POM、Profile/BOM，不解析或下载依赖，不调用Maven。该协议适用于OpenClaw、Trae等运行器，不能依靠Codex临时补全；Skill负责操作与沟通，Java负责确定性处理。Maven可能加载扩展，不能声称天然零客户代码执行。缺输出或已知JAR/JDK/来源/项目问题阻断；通过后可导航并披露诊断覆盖未确认，不证明编译正确，不自建Maven管理或全文件诊断证明系统。旧 `plan-materials` 已退役，见[依赖详细设计](modules/technical-analysis/dependency-preparation.md)。
+Maven用官方 `dependency:build-classpath` 给依赖路径，用 `help:effective-pom` 给本次选择下已求值的项目配置。用户执行或明确授权Agent执行；Agent读退出状态/日志，交输出文件位置和明确的模块/JDK选择，**不手填源码根、编译版本、模块边或私有语义JSON**。Java只读取已有具体字段、绑定已准备源码并核验实际环境，不求值原/父POM、Profile/BOM，不解析或下载依赖，不调用Maven。该协议适用于OpenClaw、Trae等运行器，不能依靠Codex临时补全；Skill负责操作与沟通，Java负责确定性处理。Maven可能加载扩展，不能声称天然零客户代码执行。缺输出或已知JAR/JDK/来源/项目问题阻断；通过后可导航并披露诊断覆盖未确认，不证明编译正确，不自建Maven管理或全文件诊断证明系统。旧 `plan-materials` 已退役，见[依赖详细设计](modules/technical-analysis/dependency-preparation.md)。
 
-主设计维护接力、目标与版本矩阵；逐步设计维护步骤合同；内部Modules维护详细职责。补充文档保存研究缘由、历史验收和跳转，不再拥有第二份活跃生产合同。
+主设计维护接力和目标，各步骤拥有实际业务合同。操作、结果格式、推导规则和来源按语义命名。实现中的确切旧字面量及对应读写者由兼容合同和审计保存。[语义命名设计](modules/semantic-naming-design.md)
+
+显式本体链按业务用途执行局部识别、引用核对、计算解释和场景绑定，再进入第二层校准。正式运行已有实时阅读和独立核对，也已从真实已采用结果完成零启动引文迁移、发布、独立重开和实际点击。语义正确性、来源、覆盖和正式准入分别验收。任务范围来自已登记页面及显式入口，既有样本规模和性能记录按原运行解释。[本体设计](modules/evidence-ontology/README.md) · [业务视图推导](modules/evidence-ontology/business-view-derivation.md) · [引文迁移实测](reviews/evidence-ontology-zero-start-history-migration-delivery-20261106.md)
 
 | 主题 | 详细owner | 交给下游什么 |
 | --- | --- | --- |
+| 阶段CLI、Skill与语义命名 | [阶段交接设计](modules/source-analysis-stage-orchestration.md) | 待审的分阶段选择、可解释摘要、准确输出引用及命名兼容边界；不是已接通声明 |
 | 源码准备、完整入口 | [源码准备](analysis-steps/01-verified-source-inventory.md)、[准备Modules](modules/source-preparation/README.md)、[Step02](analysis-steps/02-application-discovery.md) | 有效源码范围、问题和固定字节；后续发现入口 |
 | JDT/持久化/入口材料 | [Step03](analysis-steps/03-program-graphs.md)、[Step04](analysis-steps/04-proven-code-facts.md)、[Step05](analysis-steps/05-business-flows.md) | 已保存完整方法/调用/候选/XML/SQL |
 | 技术操作接力、环境、前端关联 | [技术Modules](modules/technical-analysis/README.md) | 目标：四个独立操作、准确双分支来源、页面请求匹配与按入口完整JSON |
 | 新材料→Activity | [Step06](analysis-steps/06-flow-interpretation.md)、[Activity Modules](modules/activity-explanation/README.md) | 完整ReviewedActivity、来源与覆盖 |
 | 目录、过程与发布 | [Step07](analysis-steps/07-repository-knowledge.md)、[业务过程Modules](modules/business-process-discovery/README.md) | 完整过程、归并、五文件 |
+| 本体显式分支 | [本体详细设计](modules/evidence-ontology/README.md)、[两层设计](modules/evidence-ontology/layered-architecture.md) | 四类用途阅读、限定范围的二层校准与业务图。覆盖、语义、性能和准入分开验收 |
 | 并发、Provider、阶段尝试、新批次 | [model-job-execution](modules/model-job-execution.md) | 绑定、保存和明确终态 |
 | Prompt输入/输出 | [中文Prompt合同](references/semantic-interpretation-prompts.md) | 任务范围与闭合响应 |
 | 精确版本/输出归属 | [Activity integration-contracts](modules/activity-explanation/integration-contracts.md) | 配置、来源映射、范围完成性与私有结果 |
@@ -41,21 +45,21 @@ Step03–05的analysis.code/persistence/material、Step06投影/阅读协调与S
 | 步骤 | 程序责任 | 模型责任 | 下一消费者 |
 | --- | --- | --- | --- |
 | 源码准备（内部01 verified-source-inventory） | 已实现：接入并保存源码、逐文件核验、明确排除/问题/版本；新路径不建立行索引 | 无 | 公共源码视图及新执行来源检查 |
-| 02 application-discovery | 目标拆运行：独立前端保存请求/单元；后端读既有Maven输出并发现Spring入口/Mapper候选 | 无；外部Agent只操作工具和解释报告 | 前端供05；后端同会话供03，入口清单供05匹配 |
-| 03 program-graphs | JDT LS/Core→共享METHOD、入口自有CALL；目标修正绑定归属及外部/未知/失败分类 | 无 | 04可选补全、05材料 |
-| 04 proven-code-facts | 官方MyBatis部件/JSqlParser→XML/statement、SQL状态与限制 | 无 | 05按调用关联 |
-| 05 business-flows | 当前Packet保存前后端；目标R4匹配请求后按entryId保存完整Java/XML/SQL/前端JSON及覆盖 | 无 | 旧v1供06；新入口证据先完成技术消费，未适配业务消费者提前拒绝 |
-| 06 flow-interpretation | 校验/无损去重投影、实际读取、调度、来源/覆盖 | 小包解释；大包阅读/语义分解；每范围DRAFT+完整REVIEW | 07完整Activity |
-| 07 repository-knowledge | 目录/取材/封包/保存/归并/发布 | 系统认识、事实/写作/核对、关系裁决 | 业务读者 |
-| 08 nine-section-document | 严格读取历史报告与来源、确定性排版 | 无新调用 | 历史读者 |
+| 应用与入口发现（application-discovery，内部02地址） | 目标拆运行：独立前端保存请求/单元；后端读既有Maven输出并发现Spring入口/Mapper候选 | 无；外部Agent只操作工具和解释报告 | 前端供05；后端同会话供03，入口清单供05匹配 |
+| Java代码导航（program-graphs，内部03地址） | JDT LS/Core→共享METHOD、入口自有CALL；目标修正绑定归属及外部/未知/失败分类 | 无 | 04可选补全、05材料 |
+| 持久化材料分析（proven-code-facts，内部04地址） | 官方MyBatis部件/JSqlParser→XML/statement、SQL状态与限制 | 无 | 05按调用关联 |
+| 阅读材料／入口证据组装（business-flows，内部05地址） | 默认Packet；显式入口证据从现有技术上游按entryId发布完整相关材料、索引和覆盖 | 无 | 默认Activity按原材料路径；显式本体从经来源认证的EntryEvidence输入读取。独立前端组装仍为目标 |
+| 活动解释／局部本体识别（flow-interpretation，内部06地址） | 校验/无损去重投影、实际读取、调度、来源/覆盖 | 默认Activity协议保持；显式本体分支为逐用途LOCAL | 07完整Activity；本体为独立用途checkpoint |
+| 流程发现／跨用途本体（repository-knowledge，内部07地址） | 目录/取材/封包/保存/归并/发布 | 默认Process协议保持；本体分支为引用核对／计算解释／业务绑定及独立refinement | 业务过程；或显式本体目录／三图 |
+| 历史报告读取与渲染（nine-section-document，内部08地址） | 严格读取历史报告与来源、确定性排版 | 无新调用 | 历史读者 |
 
-## 4. 已有Step05 v1怎样成为模型输入
+## 4. 已保存阅读材料怎样成为模型输入
 
-本节只描述现有后端Packet消费，不表示已保存技术v2或本次目标入口证据已经接入模型。新技术材料的读取、查询及未适配业务入口拒绝规则见[技术接线合同](modules/technical-analysis/cli-and-runtime.md)。
+本节描述默认Activity的后端Packet消费。显式本体入口另用入口证据Reader和Adapter，其技术补充输入及配置由[本体输入合同](modules/evidence-ontology/source-first-input-contract.md)维护。普通阅读包和入口证据各按产品与版本读取。
 
 源码准备只保证明确范围的原文和检查结果，不输出业务关系。新目标中的readiness与检查/保存状态分别表达；用户可基于明确版本刷新或排除具名文件/目录。新来源版本必须被公共reader和旧材料复用入口共同执行，不能只在Skill写“跳过”。首版不做跨版本依赖级复用，旧结果仍可历史查看；具体合同由[来源版本与异常](modules/source-preparation/contracts-and-storage.md)维护。
 
-Step05是材料关系唯一owner。code-reading-material-set-v1引用完整JDT方法、调用的实际/形式参数、候选、控制/返回、持久化材料及具体未收集原因。Step06不重跑JDT、PersistenceAnalyzer或JSqlParser；允许安全解析已保存Resource.rawSource完成XML结构投影。M10只读历史，不把新材料回填旧包装。
+Step05是材料关系唯一owner。代码阅读材料集引用完整JDT方法、调用的实际/形式参数、候选、控制/返回、持久化材料及具体未收集原因。Step06不重跑JDT、PersistenceAnalyzer或JSqlParser；允许安全解析已保存Resource.rawSource完成XML结构投影。M10只读历史，不把新材料回填旧包装。
 
 ActivityMaterialProjector是Step06内部确定性投影：相同完整方法/statement/XML正文只发送一份，明确引用保留所有入口、调用、候选与条件关系。去重不能删分支、只留方法名或用摘要替代源码。请求使用局部E/M/C/S键；精确映射在程序侧保存，短键只在所属请求/材料范围有效。
 
@@ -79,7 +83,7 @@ ActivityExplainer是唯一局部业务解释者；投影器/阅读协调器不�
 
 Step07内部仍只有BusinessProcessDiscovery.discover与BusinessProcessPublisher.publish两个深Interface。Discovery隐藏FrozenAnalysisCorpus、RepositoryBusinessCataloger、ProcessMaterialAssembler、CandidateProcessReconstructor和RepositoryProcessConsolidator；Publisher验证封闭结果、来源receipt并确定性发布，不重新解释业务。
 
-FrozenAnalysisCorpus按已绑定运行的准确材料引用和Activity自身来源字段选择：旧Activity重开历史M10，新Activity重开Step05 publication。现有coverage-v3没有materialSource对象；新Activity行的materialId即packetId，另存materialSource字符串、sliceKey、originalSourceRefs。不得按文件形状猜类型、把新SQL补到旧326条Activity上。局部S编号必须经其来源映射才可汇总。
+FrozenAnalysisCorpus按已绑定运行的准确材料引用和Activity自身来源字段选择：旧Activity重开历史M10，新Activity重开Step05 publication。历史活动覆盖产物没有嵌套的材料来源对象；新Activity行的materialId即packetId，另存materialSource字符串、sliceKey、originalSourceRefs。不得按文件形状猜类型、把新SQL补到旧326条Activity上。局部S编号必须经其来源映射才可汇总。
 
 新仓库由全部Activity卡进行首次目录；已有完整目录可作为资料重开，跳过旧目录模型。一次全局选材读取项目说明、全部Activity导航、冻结文件目录与可选问题，形成系统认识、可证伪假设、候选和首批读请求。常识只提出问题；Java不写行业分类器。
 
@@ -91,13 +95,11 @@ DRAFT解释事实；WRITE只见完整实际DRAFT；最终RULE_REVIEW同时见完
 
 归并只裁决KEEP/MERGE_INTO/REJECT及PARENT_CHILD/RELATED/ALTERNATIVE。不满足已有无损条件就保留原过程和原因，不拼stage制造生命周期。三个分母闭合后形成封闭结果；支撑/独立/未分类Activity的既有知识由Discovery确定性投影，Publisher不重新提炼。
 
-## 7. 版本与来源归属
+## 7. 契约、配方与来源归属
 
-源码准备和业务正文合同本轮不变。版本的唯一精确矩阵由[技术运行合同](modules/technical-analysis/cli-and-runtime.md#5-版本与兼容)维护，区分payload schema与module producer版本，不在主设计重复一份容易过时的版本表。
+源码、材料、执行计划、产物和导出有各自的身份及所有者。命名使用实际职责，已有序列化身份由各自 Reader 与策略认证。写入者和独立读取者检查真实格式、文件集合和来源。相同产物格式可以由不同配方生成，CLI 和图展示读取已核执行模式。具体兼容边界见[语义命名设计](modules/semantic-naming-design.md)与[技术运行合同](modules/technical-analysis/cli-and-runtime.md)。
 
-当前是技术配置v2、请求v4/输出v8、前后端同旧R1。目标配置v3、请求v5/输出v9支持独立R1前端、R2后端、R3持久化、R4入口证据；源码始终属于R0。Core绑定协议和Java/持久化/材料producer同步升级，新字段不回填历史。
-
-technicalOutput保存准确typed refs，不能用一个sourceRunId混指四种owner。R4必须核对两分支相同准备版来源和有效排除，以及R3准确引用的R2；旧同运行规则按其历史版本读取。已有Activity/过程的checkpoint、modelBatchId、内容和指纹不改；新材料尚未适配则在Provider初始化前拒绝。业务精确字段继续由[集成合同](modules/activity-explanation/integration-contracts.md)维护。
+现行技术链按已准备源码、采集结果、持久化结果和组装产物传递 typed 引用。独立前端采集接通后，组装应核前后端源自相同准备结果、有效排除一致，同时认证持久化所绑定的后端采集。阅读包和入口证据各按自己的产品读取，来源或前置不符时，在启动模型前失败。
 
 ## 8. 来源、覆盖与真实质量
 
@@ -109,6 +111,6 @@ SourceRef由程序定位同一冻结文件、准确行段和原文；模型只�
 
 ## 9. 交付与设计检验
 
-Step07正式文件为repository-business-process-catalog.json、process-coverage.json、business-processes.md、source-refs.jsonl、sources.md。producer v4正文来自最后RULE_REVIEW，无HTML折叠，规则和知识certainty直接可见；历史v2/v3按receipt恢复旧字节。样本preview不关闭全仓coverage。
+流程发布交付 `repository-business-process-catalog.json`、`process-coverage.json`、`business-processes.md`、`source-refs.jsonl` 和 `sources.md`。正文来自最终规则核对，按原报告的覆盖范围验收。显式本体发布交付目录、覆盖、准入、私有日志和来源映射，公开视图由独立读取后的结构渲染。
 
 [真实材料推演](examples/activity-material-end-to-end-walkthrough.md)保留当时原文核对；[端到端设计](end-to-end-business-delivery-design.md)进一步推演销售统计18切片、单据订金规则和调拨配置例外。设计闭合不等于模型必然正确。本轮不重跑JDT、构建或业务模型；后续先范围核对与离线贯穿，再展示真实样例，用户确认后才扩大到全仓。

@@ -32,6 +32,8 @@ import org.sourceanalysis.app.runtime.AnalysisRunOutput;
 import org.sourceanalysis.app.runtime.AnalysisRunReference;
 import org.sourceanalysis.app.runtime.AnalysisRunRequest;
 import org.sourceanalysis.app.runtime.AnalysisRunRequestReference;
+import org.sourceanalysis.app.runtime.OntologyRunOutput;
+import org.sourceanalysis.app.runtime.OntologyRuntimeCodec;
 import org.sourceanalysis.app.runtime.PersistedAnalysisRunRequest;
 import org.sourceanalysis.app.runtime.ReaderCandidateRound;
 import org.sourceanalysis.app.runtime.SelectedSourceBasis;
@@ -48,6 +50,9 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
   private static final String REQUEST_SCHEMA_V3 = "analysis-run-request-v3";
   private static final String REQUEST_SCHEMA_V4 = "analysis-run-request-v4";
   private static final String REQUEST_SCHEMA_V5 = "analysis-run-request-v5";
+  private static final String ENTRY_EVIDENCE_REQUEST_SCHEMA = "analysis-run-request-for-frontend-context-entry-evidence";
+  private static final String REQUEST_SCHEMA_V7 = "analysis-run-request-v7";
+  private static final String ONTOLOGY_REQUEST_SCHEMA_V8 = "analysis-run-request-v8";
   private static final String STATE_SCHEMA = "analysis-run-state-v1";
   private static final String RUN_DIRECTORY = "analysis-runs";
   private static final String REQUEST_FILE = "run-request.json";
@@ -62,6 +67,8 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
   private static final String OUTPUT_SCHEMA_V7 = "analysis-run-output-v7";
   private static final String OUTPUT_SCHEMA_V8 = "analysis-run-output-v8";
   private static final String OUTPUT_SCHEMA_V9 = "analysis-run-output-v9";
+  private static final String OUTPUT_SCHEMA_V11 = "analysis-run-output-v11";
+  private static final String OUTPUT_SCHEMA_V12 = "analysis-run-output-v12";
   private static final String MATERIALS_ONLY_OUTPUT = "MATERIALS_ONLY";
   private static final String READING_MATERIALS_ONLY_OUTPUT = "READING_MATERIALS_ONLY";
   private static final String STEP05_ACTIVITIES_OUTPUT = "STEP05_ACTIVITIES";
@@ -115,8 +122,6 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
           "sourcePreparationRequestRef");
   private static final Set<String> REQUEST_V4_TECHNICAL_ANALYSIS_FIELDS =
       Set.of("requestKind", "schemaVersion", "selectedSourceBasis", "technicalAnalysisInputs");
-  private static final Set<String> REQUEST_V5_TECHNICAL_ANALYSIS_FIELDS =
-      Set.of("requestKind", "schemaVersion", "selectedSourceBasis", "technicalAnalysisInputs");
   private static final Set<String> TECHNICAL_ANALYSIS_INPUT_FIELDS =
       Set.of(
           "artifactPolicyRegistryRef",
@@ -126,16 +131,19 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
           "technicalProfileRef",
           "toolchainRef",
           "upstreamPublication");
-  private static final Set<String> TECHNICAL_ANALYSIS_V5_COMMON_FIELDS =
+  private static final Set<String> TECHNICAL_ANALYSIS_V5_INPUT_FIELDS =
       Set.of(
           "artifactPolicyRegistryRef",
+          "entryEvidenceProfile",
+          "materialProduct",
           "operation",
           "resourceBudgetRef",
           "schemaBundleRef",
           "technicalProfileRef",
-          "toolchainRef");
+          "toolchainRef",
+          "upstreamPublication");
   private static final Set<String> ENTRY_EVIDENCE_PROFILE_FIELDS =
-      Set.of("maxEntries", "maxEntryUtf8Bytes", "maxPublicationUtf8Bytes");
+      Set.of("maxEntryUtf8Bytes", "maxPublicationUtf8Bytes", "maxEntries");
   private static final Set<String> SELECTED_SOURCE_BASIS_FIELDS =
       Set.of("effectiveScopeDigest", "kind", "legacyCapture", "preparedSource", "snapshotId");
   private static final Set<String> PREPARED_SOURCE_FIELDS =
@@ -201,6 +209,23 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
           "readingMaterials",
           "selectedSourceBasis",
           "upstreamPublication");
+  private static final Set<String> TECHNICAL_RUN_OUTPUT_V9_FIELDS =
+      Set.of(
+          "applicationDiscovery",
+          "availableOutputs",
+          "continuationStatus",
+          "entryEvidence",
+          "frontendIndex",
+          "inspectionStatus",
+          "navigation",
+          "operation",
+          "outputRunId",
+          "persistence",
+          "problems",
+          "readinessReport",
+          "readingMaterials",
+          "selectedSourceBasis",
+          "upstreamPublication");
   private static final Set<String> TECHNICAL_MODULE_PUBLICATION_FIELDS =
       Set.of("address", "moduleArtifactRoot", "moduleReceiptId", "moduleReceiptSha256");
   private static final Set<String> TECHNICAL_MODULE_ADDRESS_FIELDS =
@@ -226,6 +251,7 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
 
   private final FileSystemRunStoreHandle handle;
   private final CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+  private final OntologyRuntimeCodec ontologyRuntimeCodec = new OntologyRuntimeCodec();
   private final SecureRandom random = new SecureRandom();
 
   FileSystemAnalysisRunRegistry(FileSystemRunStoreHandle handle) {
@@ -421,6 +447,34 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     }
   }
 
+  @Override
+  public void writePrivateTechnicalFailure(AnalysisRunId runId, ImmutableBytes bytes) {
+    Objects.requireNonNull(bytes, "technical failure");
+    try {
+      PersistedAnalysisRunRequest saved = reopenRequest(runId);
+      if (bytes.size() > 4096 || saved.analysisRun().lifecycleState() != AnalysisRunLifecycleState.RUNNING
+          || saved.request().requestKind() != AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
+          || saved.request().technicalAnalysisInputs().operation() != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
+          || !saved.request().technicalAnalysisInputs().materialProduct().publishesEntryEvidence()) {
+        throw failure("ANALYSIS_RUN_STORE_INVALID", null);
+      }
+      writeAtomic(runDirectory().resolve(runId.value()).resolve("technical-entry-evidence-failure.json"), bytes.copyToByteArray());
+    } catch (RunRegistryException failure) { throw failure; }
+    catch (IOException | RuntimeException failure) { throw failure("ANALYSIS_RUN_STORE_WRITE_FAILED", failure); }
+  }
+
+  @Override
+  public Optional<ImmutableBytes> reopenPrivateTechnicalFailure(AnalysisRunId runId) {
+    try {
+      Path path = runDirectory().resolve(runId.value()).resolve("technical-entry-evidence-failure.json");
+      if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return Optional.empty();
+      byte[] bytes = readRegular(path);
+      if (bytes.length > 4096) throw failure("ANALYSIS_RUN_STORE_INVALID", null);
+      return Optional.of(ImmutableBytes.copyOf(bytes));
+    } catch (RunRegistryException failure) { throw failure; }
+    catch (IOException | RuntimeException failure) { throw failure("ANALYSIS_RUN_STORE_INVALID", failure); }
+  }
+
   private Path runDirectory() throws IOException {
     Path root = handle.rootForStore();
     Path runs = root.resolve(RUN_DIRECTORY);
@@ -496,6 +550,9 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     if (request.usesLegacyV2Wire()) {
       return legacyRequestJson(request);
     }
+    if (request.requestKind() == AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS) {
+      return ontologyRuntimeCodec.requestJson(request);
+    }
     if (request.requestKind() == AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS) {
       return technicalAnalysisRequestJson(request);
     }
@@ -534,11 +591,14 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
 
   private static ObjectNode technicalAnalysisRequestJson(AnalysisRunRequest request) {
     AnalysisRunRequest.TechnicalAnalysisInputs inputs = request.technicalAnalysisInputs();
-    if (inputs.wireVersion() == AnalysisRunRequest.TechnicalWireVersion.V5) {
-      return technicalAnalysisV5RequestJson(request, inputs);
-    }
     ObjectNode value = JsonNodeFactory.instance.objectNode();
-    value.put("schemaVersion", REQUEST_SCHEMA_V4);
+    boolean entryEvidence =
+        inputs.materialProduct().publishesEntryEvidence();
+    value.put("schemaVersion", switch (inputs.materialProduct()) {
+      case CODE_READING_MATERIALS -> REQUEST_SCHEMA_V4;
+      case ENTRY_EVIDENCE_V2 -> REQUEST_SCHEMA_V5;
+      case ENTRY_EVIDENCE_WITH_FRONTEND_REQUEST_CONTEXT -> ENTRY_EVIDENCE_REQUEST_SCHEMA;
+    });
     value.put("requestKind", AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS.name());
     selectedSourceBasis(value.putObject("selectedSourceBasis"), request.selectedSourceBasis());
     ObjectNode technical = value.putObject("technicalAnalysisInputs");
@@ -550,40 +610,13 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     reference(technical.putObject("artifactPolicyRegistryRef"), inputs.artifactPolicyRegistryRef());
     analysisStepPublication(
         technical.putObject("upstreamPublication"), inputs.upstreamPublication());
-    return value;
-  }
-
-  private static ObjectNode technicalAnalysisV5RequestJson(
-      AnalysisRunRequest request, AnalysisRunRequest.TechnicalAnalysisInputs inputs) {
-    ObjectNode value = JsonNodeFactory.instance.objectNode();
-    value.put("schemaVersion", REQUEST_SCHEMA_V5);
-    value.put("requestKind", AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS.name());
-    selectedSourceBasis(value.putObject("selectedSourceBasis"), request.selectedSourceBasis());
-    ObjectNode technical = value.putObject("technicalAnalysisInputs");
-    technical.put("operation", inputs.operation().name());
-    reference(technical.putObject("technicalProfileRef"), inputs.technicalProfileRef());
-    reference(technical.putObject("resourceBudgetRef"), inputs.resourceBudgetRef());
-    reference(technical.putObject("schemaBundleRef"), inputs.schemaBundleRef());
-    reference(technical.putObject("toolchainRef"), inputs.toolchainRef());
-    reference(technical.putObject("artifactPolicyRegistryRef"), inputs.artifactPolicyRegistryRef());
-    switch (inputs.operation()) {
-      case COLLECT_FRONTEND -> {
-        // R0 is carried by selectedSourceBasis; it is intentionally not duplicated as a faux step
-        // receipt.
-      }
-      case COLLECT_CODE ->
-          analysisStepPublication(
-              technical.putObject("sourcePublication"), inputs.upstreamPublication());
-      case ANALYZE_PERSISTENCE ->
-          analysisStepPublication(
-              technical.putObject("codePublication"), inputs.upstreamPublication());
-      case ASSEMBLE_MATERIALS -> {
-        modulePublication(technical.putObject("frontendPublication"), inputs.frontendPublication());
-        analysisStepPublication(
-            technical.putObject("persistencePublication"), inputs.upstreamPublication());
-        entryEvidenceProfile(
-            technical.putObject("entryEvidenceProfile"), inputs.entryEvidenceProfile());
-      }
+    if (entryEvidence) {
+      technical.put("materialProduct", inputs.materialProduct().name());
+      EntryEvidenceProfile profile = inputs.entryEvidenceProfile();
+      ObjectNode profileNode = technical.putObject("entryEvidenceProfile");
+      profileNode.put("maxEntryUtf8Bytes", profile.maxEntryUtf8Bytes());
+      profileNode.put("maxPublicationUtf8Bytes", profile.maxPublicationUtf8Bytes());
+      profileNode.put("maxEntries", profile.maxEntries());
     }
     return value;
   }
@@ -611,6 +644,9 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
   }
 
   private ObjectNode outputJson(AnalysisRunId runId, AnalysisRunOutput output) {
+    if (output.ontologyOutput() != null) {
+      return ontologyRuntimeCodec.outputJson(output);
+    }
     if (output.technicalOutput() != null) {
       return technicalOutputJson(runId, output);
     }
@@ -628,11 +664,8 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
   private static ObjectNode technicalOutputJson(AnalysisRunId runId, AnalysisRunOutput output) {
     TechnicalRunOutput technical = output.technicalOutput();
     ObjectNode value = JsonNodeFactory.instance.objectNode();
-    value.put(
-        "schemaVersion",
-        technical.wireVersion() == AnalysisRunRequest.TechnicalWireVersion.V5
-            ? OUTPUT_SCHEMA_V9
-            : OUTPUT_SCHEMA_V8);
+    boolean entryEvidence = technical.entryEvidence() != null;
+    value.put("schemaVersion", entryEvidence ? OUTPUT_SCHEMA_V9 : OUTPUT_SCHEMA_V8);
     value.put("runId", runId.value());
     value.put("sourceRunId", output.sourceRunId().value());
     value.put("outputKind", TECHNICAL_OUTPUT);
@@ -640,13 +673,8 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     detail.put("operation", technical.operation().name());
     detail.put("outputRunId", technical.outputRunId().value());
     selectedSourceBasis(detail.putObject("selectedSourceBasis"), technical.selectedSourceBasis());
-    if (technical.wireVersion() == AnalysisRunRequest.TechnicalWireVersion.V5) {
-      nullableAnalysisStepPublication(
-          detail, "upstreamPublication", technical.upstreamPublication());
-    } else {
-      analysisStepCheckpoint(
-          detail.putObject("upstreamPublication"), technical.upstreamPublication());
-    }
+    analysisStepCheckpoint(
+        detail.putObject("upstreamPublication"), technical.upstreamPublication());
     detail.put("inspectionStatus", technical.inspectionStatus().name());
     detail.put("continuationStatus", technical.continuationStatus().name());
     nullableTechnicalModulePublication(detail, "readinessReport", technical.readinessReport());
@@ -656,6 +684,9 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     nullableAnalysisStepPublication(detail, "navigation", technical.navigation());
     nullableAnalysisStepPublication(detail, "persistence", technical.persistence());
     nullableAnalysisStepPublication(detail, "readingMaterials", technical.readingMaterials());
+    if (entryEvidence) {
+      nullableAnalysisStepPublication(detail, "entryEvidence", technical.entryEvidence());
+    }
     ArrayNode problems = detail.putArray("problems");
     for (TechnicalProblemReference problem : technical.problems()) {
       ObjectNode problemNode = problems.addObject();
@@ -735,21 +766,21 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
 
   private AnalysisRunOutput outputFromJson(AnalysisRunId runId, ObjectNode value) {
     String schemaVersion = requiredText(value, "schemaVersion");
-    if (OUTPUT_SCHEMA_V8.equals(schemaVersion)) {
-      return technicalOutputFromJson(runId, value, AnalysisRunRequest.TechnicalWireVersion.V4);
+    if (OUTPUT_SCHEMA_V11.equals(schemaVersion) || OUTPUT_SCHEMA_V12.equals(schemaVersion)) {
+      return ontologyRuntimeCodec.outputFromJson(value);
     }
-    if (OUTPUT_SCHEMA_V9.equals(schemaVersion)) {
-      return technicalOutputFromJson(runId, value, AnalysisRunRequest.TechnicalWireVersion.V5);
+    if (OUTPUT_SCHEMA_V8.equals(schemaVersion) || OUTPUT_SCHEMA_V9.equals(schemaVersion)) {
+      return technicalOutputFromJson(runId, value, OUTPUT_SCHEMA_V9.equals(schemaVersion));
     }
     if (OUTPUT_SCHEMA_V7.equals(schemaVersion)) {
       return SOURCE_PREPARATION_OUTPUT.equals(requiredText(value, "outputKind"))
           ? sourcePreparationOutputFromJson(runId, value)
-          : analysisV7OutputFromJson(runId, value);
+          : sourceBoundAnalysisOutputFromJson(runId, value);
     }
     if (OUTPUT_SCHEMA_V6.equals(schemaVersion)) {
       return PROCESS_CATALOG_OUTPUT.equals(requiredText(value, "outputKind"))
-          ? step05ProcessOutputFromJson(runId, value)
-          : step05ActivitiesOutputFromJson(runId, value);
+          ? codeReadingProcessOutputFromJson(runId, value)
+          : codeReadingActivitiesOutputFromJson(runId, value);
     }
     if (OUTPUT_SCHEMA_V5.equals(schemaVersion)) {
       return readingMaterialsOutputFromJson(runId, value);
@@ -792,7 +823,7 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
   }
 
   private static AnalysisRunOutput technicalOutputFromJson(
-      AnalysisRunId runId, ObjectNode value, AnalysisRunRequest.TechnicalWireVersion wireVersion) {
+      AnalysisRunId runId, ObjectNode value, boolean entryEvidenceWire) {
     requireFields(value, TECHNICAL_OUTPUT_FIELDS);
     if (!runId.value().equals(requiredText(value, "runId"))
         || !TECHNICAL_OUTPUT.equals(requiredText(value, "outputKind"))) {
@@ -802,18 +833,17 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     if (!(technicalValue instanceof ObjectNode technicalNode)) {
       throw failure("ANALYSIS_RUN_OUTPUT_INVALID", null);
     }
-    requireFields(technicalNode, TECHNICAL_RUN_OUTPUT_FIELDS);
+    requireFields(
+        technicalNode,
+        entryEvidenceWire ? TECHNICAL_RUN_OUTPUT_V9_FIELDS : TECHNICAL_RUN_OUTPUT_FIELDS);
     try {
       TechnicalRunOutput technical =
           new TechnicalRunOutput(
-              wireVersion,
               AnalysisRunRequest.TechnicalOperation.valueOf(
                   requiredText(technicalNode, "operation")),
               AnalysisRunId.parse(requiredText(technicalNode, "outputRunId")),
               selectedSourceBasis(technicalNode.path("selectedSourceBasis")),
-              wireVersion == AnalysisRunRequest.TechnicalWireVersion.V5
-                  ? nullableAnalysisStepPublication(technicalNode.path("upstreamPublication"))
-                  : analysisStepCheckpointFromWire(technicalNode.path("upstreamPublication")),
+              analysisStepCheckpointFromWire(technicalNode.path("upstreamPublication")),
               TechnicalInspectionStatus.valueOf(requiredText(technicalNode, "inspectionStatus")),
               TechnicalContinuationStatus.valueOf(
                   requiredText(technicalNode, "continuationStatus")),
@@ -823,8 +853,12 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
               nullableAnalysisStepPublication(technicalNode.path("navigation")),
               nullableAnalysisStepPublication(technicalNode.path("persistence")),
               nullableAnalysisStepPublication(technicalNode.path("readingMaterials")),
+              entryEvidenceWire
+                  ? nullableAnalysisStepPublication(technicalNode.path("entryEvidence"))
+                  : null,
               technicalProblems(technicalNode.path("problems")));
-      if (!runId.equals(technical.outputRunId())) {
+      if (!runId.equals(technical.outputRunId())
+          || (entryEvidenceWire && technical.entryEvidence() == null)) {
         throw failure("ANALYSIS_RUN_OUTPUT_INVALID", null);
       }
       AnalysisRunOutput output = AnalysisRunOutput.technical(technical);
@@ -855,7 +889,7 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
         nullableSelectedSourceBasis(value.path("selectedSourceBasis")));
   }
 
-  private AnalysisRunOutput analysisV7OutputFromJson(AnalysisRunId runId, ObjectNode value) {
+  private AnalysisRunOutput sourceBoundAnalysisOutputFromJson(AnalysisRunId runId, ObjectNode value) {
     SelectedSourceBasis basis = selectedSourceBasis(value.path("selectedSourceBasis"));
     ObjectNode historical = value.deepCopy();
     historical.remove("selectedSourceBasis");
@@ -900,7 +934,7 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     return output;
   }
 
-  private AnalysisRunOutput step05ActivitiesOutputFromJson(AnalysisRunId runId, ObjectNode value) {
+  private AnalysisRunOutput codeReadingActivitiesOutputFromJson(AnalysisRunId runId, ObjectNode value) {
     requireFields(value, STEP05_ACTIVITIES_OUTPUT_FIELDS);
     if (!runId.value().equals(requiredText(value, "runId"))
         || !STEP05_ACTIVITIES_OUTPUT.equals(requiredText(value, "outputKind"))
@@ -909,7 +943,7 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     }
     AnalysisRunId sourceRunId = AnalysisRunId.parse(requiredText(value, "sourceRunId"));
     AnalysisRunOutput output =
-        AnalysisRunOutput.step05Activities(
+        AnalysisRunOutput.codeReadingActivities(
             sourceRunId,
             analysisStepCheckpointFromWire(value.path("readingMaterialCheckpoint")),
             nullableCheckpointFromWire(value.path("activityCheckpoint")),
@@ -920,7 +954,7 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     return output;
   }
 
-  private AnalysisRunOutput step05ProcessOutputFromJson(AnalysisRunId runId, ObjectNode value) {
+  private AnalysisRunOutput codeReadingProcessOutputFromJson(AnalysisRunId runId, ObjectNode value) {
     requireFields(value, STEP05_PROCESS_OUTPUT_FIELDS);
     if (!runId.value().equals(requiredText(value, "runId"))
         || !PROCESS_CATALOG_OUTPUT.equals(requiredText(value, "outputKind"))
@@ -930,7 +964,7 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     }
     AnalysisRunId sourceRunId = AnalysisRunId.parse(requiredText(value, "sourceRunId"));
     AnalysisRunOutput output =
-        AnalysisRunOutput.step05Processes(
+        AnalysisRunOutput.codeReadingProcesses(
             sourceRunId,
             analysisStepCheckpointFromWire(value.path("readingMaterialCheckpoint")),
             nullableCheckpointFromWire(value.path("activityCheckpoint")),
@@ -959,6 +993,34 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
 
   private static boolean outputMatchesRequest(
       AnalysisRunId runId, AnalysisRunRequest request, AnalysisRunOutput output) {
+    if (output.ontologyOutput() != null) {
+      OntologyRunOutput ontology = output.ontologyOutput();
+      if (request.requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS) {
+        return false;
+      }
+      org.sourceanalysis.app.runtime.OntologyRunInputs inputs = request.ontologyInputs();
+      boolean scoped = ontology.kind() == OntologyRunOutput.Kind.ONTOLOGY_SCOPED_SINGLE
+          || ontology.kind() == OntologyRunOutput.Kind.ONTOLOGY_SCOPED_CATALOG;
+      boolean catalog = ontology.kind() == OntologyRunOutput.Kind.ONTOLOGY_CATALOG
+          || ontology.kind() == OntologyRunOutput.Kind.ONTOLOGY_SCOPED_CATALOG;
+      boolean operationMatches =
+          catalog
+              ? inputs.operation()
+                  == org.sourceanalysis.app.runtime.OntologyRunInputs.Operation.CATALOG
+              : inputs.operation()
+                  == org.sourceanalysis.app.runtime.OntologyRunInputs.Operation.SINGLE;
+      ModulePublicationReference newCheckpoint =
+          catalog ? ontology.catalogCheckpoint() : ontology.singleCheckpoint();
+      return operationMatches
+          && scoped == (inputs.scopeSelection() != null)
+          && (!scoped || inputs.firstRoundCheckpoint() == null)
+          && runId.equals(runId(newCheckpoint))
+          && ontology.evidencePublication().equals(inputs.evidenceInput().step05Reference())
+          && ontology.sourceBasis().equals(request.selectedSourceBasis())
+          && ontology.manifestFingerprint().equals(inputs.manifestFingerprint())
+          && (!catalog || scoped
+              || Objects.equals(ontology.singleCheckpoint(), inputs.firstRoundCheckpoint()));
+    }
     if (output.technicalOutput() != null) {
       TechnicalRunOutput technical = output.technicalOutput();
       return request.requestKind() == AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
@@ -968,16 +1030,15 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
               .equals(
                   technical.selectedSourceBasis().preparedSource().publication().address().runId())
           && technical.selectedSourceBasis().equals(request.selectedSourceBasis())
-          && technical.wireVersion() == request.technicalAnalysisInputs().wireVersion()
           && technical.operation() == request.technicalAnalysisInputs().operation()
-          && Objects.equals(
-              technical.upstreamPublication(),
-              request.technicalAnalysisInputs().upstreamPublication())
-          && (technical.wireVersion() != AnalysisRunRequest.TechnicalWireVersion.V5
-              || technical.operation() != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
-              || technical
-                  .frontendIndex()
-                  .equals(request.technicalAnalysisInputs().frontendPublication()));
+          && (technical.entryEvidence() == null
+              || request.technicalAnalysisInputs().materialProduct().publishesEntryEvidence())
+          && (technical.readingMaterials() == null
+              || request.technicalAnalysisInputs().materialProduct()
+                  == AnalysisRunRequest.MaterialProduct.CODE_READING_MATERIALS)
+          && technical
+              .upstreamPublication()
+              .equals(request.technicalAnalysisInputs().upstreamPublication());
     }
     if (output.sourcePreparationCheckpoint() != null) {
       return request.requestKind() == AnalysisRunRequest.RequestKind.SOURCE_PREPARATION
@@ -1112,31 +1173,6 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     return value.isNull() ? null : analysisStepCheckpointFromWire(value);
   }
 
-  private static void modulePublication(ObjectNode value, ModulePublicationReference reference) {
-    if (reference == null) {
-      throw failure("ANALYSIS_RUN_STORE_INVALID", null);
-    }
-    if (!(reference.address() instanceof AnalysisStepModuleAddress address)) {
-      throw failure("ANALYSIS_RUN_STORE_INVALID", null);
-    }
-    ObjectNode addressValue = value.putObject("address");
-    addressValue.put("runId", address.runId().value());
-    addressValue.put("analysisStepKey", address.analysisStepKey().wireValue());
-    addressValue.put("moduleNumber", address.moduleNumber());
-    addressValue.put("moduleKey", address.moduleKey());
-    value.put("moduleArtifactRoot", reference.moduleArtifactRoot().value());
-    value.put("moduleReceiptId", reference.moduleReceiptId().value());
-    value.put("moduleReceiptSha256", reference.moduleReceiptSha256().value());
-  }
-
-  private static ModulePublicationReference modulePublication(JsonNode value) {
-    ModulePublicationReference reference = nullableTechnicalModulePublication(value);
-    if (reference == null) {
-      throw failure("ANALYSIS_RUN_STORE_INVALID", null);
-    }
-    return reference;
-  }
-
   private static void nullableTechnicalModulePublication(
       ObjectNode parent, String field, ModulePublicationReference reference) {
     if (reference == null) {
@@ -1240,11 +1276,19 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
       requireFields(value, REQUEST_V2_FIELDS);
       return legacyRequestFromJson(value);
     }
-    if (REQUEST_SCHEMA_V4.equals(schemaVersion)) {
-      return technicalAnalysisRequestFromJson(value);
+    AnalysisRunRequest.MaterialProduct expectedTechnicalProduct = switch (schemaVersion) {
+      case REQUEST_SCHEMA_V4 -> AnalysisRunRequest.MaterialProduct.CODE_READING_MATERIALS;
+      case REQUEST_SCHEMA_V5 -> AnalysisRunRequest.MaterialProduct.ENTRY_EVIDENCE_V2;
+      case ENTRY_EVIDENCE_REQUEST_SCHEMA ->
+          AnalysisRunRequest.MaterialProduct.ENTRY_EVIDENCE_WITH_FRONTEND_REQUEST_CONTEXT;
+      default -> null;
+    };
+    if (expectedTechnicalProduct != null) {
+      return technicalAnalysisRequestFromJson(value, expectedTechnicalProduct);
     }
-    if (REQUEST_SCHEMA_V5.equals(schemaVersion)) {
-      return technicalAnalysisV5RequestFromJson(value);
+    if (REQUEST_SCHEMA_V7.equals(schemaVersion)
+        || ONTOLOGY_REQUEST_SCHEMA_V8.equals(schemaVersion)) {
+      return ontologyRuntimeCodec.requestFromJson(value);
     }
     if (!REQUEST_SCHEMA_V3.equals(schemaVersion)) {
       throw failure("ANALYSIS_RUN_STORE_INVALID", null);
@@ -1280,7 +1324,9 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     throw failure("ANALYSIS_RUN_STORE_INVALID", null);
   }
 
-  private static AnalysisRunRequest technicalAnalysisRequestFromJson(ObjectNode value) {
+  private static AnalysisRunRequest technicalAnalysisRequestFromJson(
+      ObjectNode value, AnalysisRunRequest.MaterialProduct expectedProduct) {
+    boolean entryEvidenceWire = expectedProduct.publishesEntryEvidence();
     requireFields(value, REQUEST_V4_TECHNICAL_ANALYSIS_FIELDS);
     if (!AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
         .name()
@@ -1291,8 +1337,17 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     if (!(inputsValue instanceof ObjectNode inputs)) {
       throw failure("ANALYSIS_RUN_STORE_INVALID", null);
     }
-    requireFields(inputs, TECHNICAL_ANALYSIS_INPUT_FIELDS);
+    requireFields(
+        inputs,
+        entryEvidenceWire ? TECHNICAL_ANALYSIS_V5_INPUT_FIELDS : TECHNICAL_ANALYSIS_INPUT_FIELDS);
     try {
+      AnalysisRunRequest.MaterialProduct materialProduct =
+          entryEvidenceWire
+              ? AnalysisRunRequest.MaterialProduct.valueOf(requiredText(inputs, "materialProduct"))
+              : AnalysisRunRequest.MaterialProduct.CODE_READING_MATERIALS;
+      if (materialProduct != expectedProduct) {
+        throw failure("ANALYSIS_RUN_STORE_INVALID", null);
+      }
       return AnalysisRunRequest.technical(
           selectedSourceBasis(value.path("selectedSourceBasis")),
           new AnalysisRunRequest.TechnicalAnalysisInputs(
@@ -1302,7 +1357,9 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
               artifactReference(inputs.path("schemaBundleRef")),
               artifactReference(inputs.path("toolchainRef")),
               artifactReference(inputs.path("artifactPolicyRegistryRef")),
-              analysisStepPublication(inputs.path("upstreamPublication"))));
+              analysisStepPublication(inputs.path("upstreamPublication")),
+              materialProduct,
+              entryEvidenceWire ? entryEvidenceProfile(inputs.path("entryEvidenceProfile")) : null));
     } catch (RunRegistryException failure) {
       throw failure;
     } catch (RuntimeException invalid) {
@@ -1310,64 +1367,24 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
     }
   }
 
-  private static AnalysisRunRequest technicalAnalysisV5RequestFromJson(ObjectNode value) {
-    requireFields(value, REQUEST_V5_TECHNICAL_ANALYSIS_FIELDS);
-    if (!AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
-        .name()
-        .equals(requiredText(value, "requestKind"))) {
+  private static EntryEvidenceProfile entryEvidenceProfile(JsonNode value) {
+    if (!(value instanceof ObjectNode profile)) {
       throw failure("ANALYSIS_RUN_STORE_INVALID", null);
     }
-    JsonNode inputsValue = value.path("technicalAnalysisInputs");
-    if (!(inputsValue instanceof ObjectNode inputs)) {
+    requireFields(profile, ENTRY_EVIDENCE_PROFILE_FIELDS);
+    JsonNode entryBytes = profile.path("maxEntryUtf8Bytes");
+    JsonNode publicationBytes = profile.path("maxPublicationUtf8Bytes");
+    JsonNode entries = profile.path("maxEntries");
+    if (!entryBytes.isIntegralNumber()
+        || !entryBytes.canConvertToLong()
+        || !publicationBytes.isIntegralNumber()
+        || !publicationBytes.canConvertToLong()
+        || !entries.isIntegralNumber()
+        || !entries.canConvertToInt()) {
       throw failure("ANALYSIS_RUN_STORE_INVALID", null);
     }
-    try {
-      AnalysisRunRequest.TechnicalOperation operation =
-          AnalysisRunRequest.TechnicalOperation.valueOf(requiredText(inputs, "operation"));
-      Set<String> expected = new java.util.HashSet<>(TECHNICAL_ANALYSIS_V5_COMMON_FIELDS);
-      AnalysisStepPublicationReference upstream = null;
-      ModulePublicationReference frontend = null;
-      switch (operation) {
-        case COLLECT_FRONTEND -> {
-          // R0 is the selected source basis.
-        }
-        case COLLECT_CODE -> {
-          expected.add("sourcePublication");
-          upstream = analysisStepPublication(inputs.path("sourcePublication"));
-        }
-        case ANALYZE_PERSISTENCE -> {
-          expected.add("codePublication");
-          upstream = analysisStepPublication(inputs.path("codePublication"));
-        }
-        case ASSEMBLE_MATERIALS -> {
-          expected.add("frontendPublication");
-          expected.add("persistencePublication");
-          expected.add("entryEvidenceProfile");
-          frontend = modulePublication(inputs.path("frontendPublication"));
-          upstream = analysisStepPublication(inputs.path("persistencePublication"));
-        }
-      }
-      requireFields(inputs, expected);
-      EntryEvidenceProfile entryEvidenceProfile =
-          operation == AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
-              ? entryEvidenceProfile(inputs.path("entryEvidenceProfile"))
-              : null;
-      return AnalysisRunRequest.technicalFourOperations(
-          selectedSourceBasis(value.path("selectedSourceBasis")),
-          operation,
-          artifactReference(inputs.path("technicalProfileRef")),
-          artifactReference(inputs.path("resourceBudgetRef")),
-          artifactReference(inputs.path("schemaBundleRef")),
-          artifactReference(inputs.path("toolchainRef")),
-          artifactReference(inputs.path("artifactPolicyRegistryRef")),
-          upstream,
-          frontend,
-          entryEvidenceProfile);
-    } catch (RunRegistryException failure) {
-      throw failure;
-    } catch (RuntimeException invalid) {
-      throw failure("ANALYSIS_RUN_STORE_INVALID", invalid);
-    }
+    return new EntryEvidenceProfile(
+        entryBytes.longValue(), publicationBytes.longValue(), entries.intValue());
   }
 
   private AnalysisRunRequest legacyRequestFromJson(ObjectNode value) {
@@ -1529,30 +1546,6 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
         Sha256Digest.parse(requiredText(object, "analysisStepReceiptSha256")));
   }
 
-  private static void entryEvidenceProfile(ObjectNode value, EntryEvidenceProfile profile) {
-    if (profile == null) {
-      throw failure("ANALYSIS_RUN_STORE_INVALID", null);
-    }
-    value.put("maxEntryUtf8Bytes", profile.maxEntryUtf8Bytes());
-    value.put("maxPublicationUtf8Bytes", profile.maxPublicationUtf8Bytes());
-    value.put("maxEntries", profile.maxEntries());
-  }
-
-  private static EntryEvidenceProfile entryEvidenceProfile(JsonNode value) {
-    if (!(value instanceof ObjectNode profile)) {
-      throw failure("ANALYSIS_RUN_STORE_INVALID", null);
-    }
-    requireFields(profile, ENTRY_EVIDENCE_PROFILE_FIELDS);
-    try {
-      return new EntryEvidenceProfile(
-          positiveLong(profile, "maxEntryUtf8Bytes"),
-          positiveLong(profile, "maxPublicationUtf8Bytes"),
-          positiveInt(profile, "maxEntries"));
-    } catch (RuntimeException invalid) {
-      throw failure("ANALYSIS_RUN_STORE_INVALID", invalid);
-    }
-  }
-
   private static void policyReference(ObjectNode value, ArtifactPolicyRegistryReference reference) {
     value.put("artifactId", reference.artifactId().value());
     value.put("sha256", reference.sha256().value());
@@ -1642,6 +1635,7 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
                   : "analysis-run-request-id-v3";
           case SOURCE_PREPARATION -> "analysis-run-request-id-v3";
           case TECHNICAL_ANALYSIS -> "analysis-run-request-id-v4";
+          case ONTOLOGY_ANALYSIS -> "analysis-run-request-id-v7";
         };
     return new AnalysisRunRequestReference(
         ArtifactId.parse("run-request:" + sha256(frame(framing), frame(requestBytes))),
@@ -1675,22 +1669,6 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
       throw failure("ANALYSIS_RUN_STORE_INVALID", null);
     }
     return node.textValue();
-  }
-
-  private static long positiveLong(ObjectNode value, String field) {
-    JsonNode node = value.path(field);
-    if (!node.isIntegralNumber() || !node.canConvertToLong() || node.longValue() < 1L) {
-      throw failure("ANALYSIS_RUN_STORE_INVALID", null);
-    }
-    return node.longValue();
-  }
-
-  private static int positiveInt(ObjectNode value, String field) {
-    JsonNode node = value.path(field);
-    if (!node.isIntegralNumber() || !node.canConvertToInt() || node.intValue() < 1) {
-      throw failure("ANALYSIS_RUN_STORE_INVALID", null);
-    }
-    return node.intValue();
   }
 
   private String randomHex() {

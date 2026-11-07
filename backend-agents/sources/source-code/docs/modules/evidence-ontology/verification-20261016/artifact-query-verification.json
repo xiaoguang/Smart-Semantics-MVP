@@ -1,0 +1,67 @@
+{
+  "modelCalls": 0,
+  "publicationsChanged": false,
+  "queries": [
+    {
+      "key": "ONTOLOGY_COVERAGE",
+      "exitCode": 0,
+      "bytes": 3373,
+      "elapsedSeconds": 4.421792,
+      "sha256": "b96b664915c2d53152ddcd6d91f8a00a76ef249d396573092258b9f6bbfa3835",
+      "rootKeys": [
+        "artifactId",
+        "artifactType",
+        "contractComplete",
+        "controls",
+        "counts",
+        "evidencePublication",
+        "executionComplete",
+        "manifestSha256",
+        "metadataSchemaVersion",
+        "modelSemanticState",
+        "publicationState",
+        "requiredScopeComplete",
+        "schemaVersion",
+        "sourceBasis",
+        "sourceKey",
+        "unreviewed"
+      ]
+    },
+    {
+      "key": "ONTOLOGY_CATALOG",
+      "exitCode": 0,
+      "bytes": 1455,
+      "elapsedSeconds": 3.57922,
+      "sha256": "c06597b40f40a57619f222d0ab983b83a6221fdef666eeab893b6e7e28accaaa",
+      "rootKeys": [
+        "amendments",
+        "artifactId",
+        "artifactType",
+        "auxiliaryRecords",
+        "conflicts",
+        "correspondences",
+        "coverage",
+        "isolatedFailures",
+        "producerVersion",
+        "publicationState",
+        "records",
+        "resolvedReferences",
+        "schemaVersion"
+      ]
+    },
+    {
+      "key": "ONTOLOGY_VIEW_MARKDOWN",
+      "exitCode": 0,
+      "bytes": 275,
+      "elapsedSeconds": 3.754333,
+      "sha256": "877139bdc28d7d427ddc7ae812ef086cfb4420c5ade227e08333256f70a72be8"
+    },
+    {
+      "key": "ONTOLOGY_VIEW_HTML",
+      "exitCode": 0,
+      "bytes": 538,
+      "elapsedSeconds": 3.80978,
+      "sha256": "88bcf83f9c2b87ca61593786bbd68609c65bd2e34caf46a770ca7f8320bbd8a3"
+    }
+  ]
+}

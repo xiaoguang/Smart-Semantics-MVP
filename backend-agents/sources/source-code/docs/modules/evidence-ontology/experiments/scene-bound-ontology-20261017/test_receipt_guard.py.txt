@@ -1,0 +1,21 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from receipt_guard import sha, verify_sent
+
+class SentReceiptTest(unittest.TestCase):
+    def test_sent_snapshot_and_raw_drift_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);here=root/'here';out=here/'business'/'A';out.mkdir(parents=True)
+            for name in ['stage_adapter.py','prepare-stage.py','assess-stage.py','prompt.txt']:(here/name).write_text(name)
+            for name in ['request.txt','schema-canonical.json','input-canonical.json','logical-reading-packet.json','old-owned-schema.json','response.txt']:(out/name).write_text(name)
+            (out/'response-schema.json').write_bytes((out/'schema-canonical.json').read_bytes())
+            gate={'ready':True,'adapterSHA256':sha(here/'stage_adapter.py'),'promptFile':str(here/'prompt.txt'),'promptSHA256':sha(here/'prompt.txt'),'codeFiles':{n:sha(here/n) for n in ['stage_adapter.py','prepare-stage.py','assess-stage.py']},'upstreamCodeSHA256':{},'preparedFiles':{n:sha(out/n) for n in ['logical-reading-packet.json','old-owned-schema.json']},'requestFiles':{'A':{n:sha(out/n) for n in ['request.txt','schema-canonical.json','input-canonical.json']}}}
+            (out/'engineering-gate-sent.json').write_text(json.dumps(gate))
+            run={'entry':'A','engineeringGateSHA256':sha(out/'engineering-gate-sent.json'),'adapterSHA256':gate['adapterSHA256'],'schemaSHA256':sha(out/'response-schema.json'),'requestSHA256':sha(out/'request.txt'),'responseSHA256':sha(out/'response.txt')}
+            (out/'run.json').write_text(json.dumps(run));self.assertEqual(verify_sent(out,root,here),gate)
+            for path in [out/'response.txt',out/'logical-reading-packet.json',out/'old-owned-schema.json',here/'assess-stage.py']:
+                old=path.read_bytes();path.write_bytes(old+b'drift')
+                with self.assertRaises(AssertionError):verify_sent(out,root,here)
+                path.write_bytes(old)

@@ -1,0 +1,64 @@
+{
+  "input": {
+    "bodyStore": [
+      {
+        "bodyRef": "B-offset~1",
+        "originalBodyRef": "B-offset",
+        "language": "JAVA",
+        "text": "xsame"
+      }
+    ],
+    "sourceUnits": [
+      {
+        "role": "BACKEND_IMPLEMENTATION",
+        "selectionRefs": [],
+        "unitRef": "S-offset",
+        "useRefs": ["U-offset"],
+        "blocks": [{"blockRef": "part-1", "bodyRef": "B-offset~1"}]
+      }
+    ]
+  },
+  "sourceMap": {
+    "sourceKey": "source-basis:nonzero-source-start-fixture",
+    "originalBodies": [
+      {"bodyRef": "B-offset", "language": "JAVA", "text": "xsame"}
+    ],
+    "readingBlocks": [
+      {
+        "sourceRef": "S-offset",
+        "blockRef": "part-1",
+        "bodyRef": "B-offset~1",
+        "originalBodyRef": "B-offset",
+        "sourceRange": {
+          "bodyRef": "B-offset",
+          "projectedStartOffsetUtf16": 0,
+          "lengthUtf16": 5,
+          "sourceStartOffsetUtf16": 100,
+          "path": "src/Offset.java",
+          "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "alternatives": []
+        }
+      }
+    ],
+    "projectionSegments": [
+      {
+        "bodyRef": "B-offset",
+        "projectedStartOffsetUtf16": 0,
+        "lengthUtf16": 5,
+        "sourceStartOffsetUtf16": 100,
+        "path": "src/Offset.java",
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "alternatives": []
+      }
+    ],
+    "sourceLocators": [
+      {
+        "unitRef": "S-offset",
+        "originalIdentity": "entry:nonzero-source-start-fixture",
+        "path": "src/Offset.java",
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "range": {"startOffsetUtf16": 100, "lengthUtf16": 5, "startLine": 8, "endLine": 8}
+      }
+    ]
+  }
+}

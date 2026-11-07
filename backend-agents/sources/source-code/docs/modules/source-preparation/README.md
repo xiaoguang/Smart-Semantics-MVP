@@ -1,6 +1,6 @@
 # 源码准备模块详细设计
 
-状态：2026-09-26，本轮实施与验收完成。文件/问题合同、普通目录与固定 Git 读取、私有原文归档、v3 四文件发布及严格重开、具名刷新/排除、可用范围只读视图、请求 v3、运行输出 v7、来源投影、正式 CLI 和 Skill 行为均有直接测试。真实READY_WITH_EXCLUSIONS发布/重开fixture证明排除的Java/XML不进入prepared reader、Java项目或持久化请求/视图。类型未知条目只有在同路径未知子树存在时才允许用户具名排除整个目录；文件排除不得掩盖未知后代。`repository-run-config-v4` 绑定选定来源；新执行在 Step05/M10 材料消费前核对保存的来源和实际 Step01 元数据身份。旧材料在 `PREPARED_SOURCE` 下因缺材料级准备来源及有效排除证明而拒绝。最终定向168/168与质量检查通过；资源上限仅允许NEW全范围恢复且3项新增测试通过；未真实运行JDT/模型，也未从准备版直接生产新Step05材料。唯一步骤入口见[源码准备](../../analysis-steps/01-verified-source-inventory.md)；本目录维护内部职责，不增加分析步骤或第二套运行框架。
+状态：2026-09-26，本轮实施与验收完成。文件/问题合同、普通目录与固定 Git 读取、私有原文归档、v3 四文件发布及严格重开、具名刷新/排除、可用范围只读视图、请求 v3、运行输出 v7、来源投影、正式 CLI 和 Skill 行为均有直接测试。真实READY_WITH_EXCLUSIONS发布/重开fixture证明排除的Java/XML不进入prepared reader、Java项目或持久化请求/视图。类型未知条目只有在同路径未知子树存在时才允许用户具名排除整个目录；文件排除不得掩盖未知后代。`repository-run-config-v4` 绑定选定来源；新执行在 Step05/M10 材料消费前核对保存的来源和实际 Step01 元数据身份。旧材料在 `PREPARED_SOURCE` 下因缺材料级准备来源及有效排除证明而拒绝。最终定向168/168与质量检查通过；资源上限仅允许NEW全范围恢复且3项新增测试通过；该次验收未运行真实JDT/模型。后继技术组装已能沿同一准备版来源发布显式入口证据v2，见[入口证据合同](../technical-analysis/entry-evidence.md)。唯一步骤入口见[源码准备](../../analysis-steps/01-verified-source-inventory.md)；本目录维护内部职责，不增加分析步骤或第二套运行框架。
 
 ## 1. 调用和模块
 
@@ -84,7 +84,7 @@ EXCLUDE 不读目标内容，更新新版本中的目标/后代处置。被覆�
 
 旧结果可历史查询、重开、确定性渲染；版本不匹配只是不能用于新范围，不删除旧文件、不自动重算。当前门禁以 `SOURCE_BASIS_NOT_BOUND` 或 `SOURCE_BASIS_MISMATCH` 拒绝，CLI/Java调用方需用已绑定配置和材料引用说明实际/预期来源；不把错误码当成已经生成的完整修复建议。
 
-当前 Step05 v4 与 M10 v3 材料合同没有准备版 publication 引用和有效排除信息。它们即使所属分析运行声明了 `PREPARED_V1`，也不足以证明材料正文按该范围生成；消费入口返回 `SOURCE_BASIS_MISMATCH`。同一历史 LEGACY 来源仍可按准确 Step01 身份匹配进入原有路径。此门禁只核对来源，不改变 JDT、Activity 或过程算法，也不生成新材料。
+历史 Packet 路径的 Step05 v4 与 M10 v3 材料没有准备版 publication 引用和有效排除信息。显式入口证据v2的 Step05 module4 producer v4 属于另一合同，含准备版来源绑定。它们即使所属分析运行声明了 `PREPARED_V1`，也不足以证明材料正文按该范围生成；消费入口返回 `SOURCE_BASIS_MISMATCH`。同一历史 LEGACY 来源仍可按准确 Step01 身份匹配进入原有路径。此门禁只核对来源，不改变 JDT、Activity 或过程算法，也不生成新材料。
 
 历史 M10 state 每次重开还核对所引 `businessFlows` publication 的实际 payload refs 与 M10 receipt `upstreamArtifacts` 一致。错链即使各自可单独重开也拒绝；该核对已在新增2项、31/31定向和最终168/168直接相关套件中验证。
 

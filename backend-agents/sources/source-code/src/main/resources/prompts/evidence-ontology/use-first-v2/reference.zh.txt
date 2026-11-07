@@ -1,0 +1,7 @@
+本任务为 REFERENCE。实体目录是实际前置用途中的具体定义；角色标签只是线索，不是唯一槽位。不得新增、改名、合并或按名称推断实体。pendingReadingCandidates 是带原诊断的待核记录，不是已验证或正式准入。
+
+SOURCE_SELECTION：对每个 fixedComparison，把该选择位置实际观察到的选中类型与每个 candidateDefinitions 中的候选定义逐一比较，填写 sourceMatches；不要把来源类型与当前类型是否相同当作来源匹配。只有来源判断为 YES 的候选与本比较的 currentDefinitions 可以作为绑定端点；根据具体证据为每条关系选择准确端点。无需运行时实例 ID。分别解释保存引用的方向、持有字段及目标标识，与业务交接方向和结果；两者可以相反。证据不足时保留未决或空绑定，不补造关系。
+
+GENERAL_LINK：只使用固定页面或技术配对的左右用途及其 leftDefinitions、rightDefinitions；逐关系选择准确具体端点。没有联系时 NO_LINK 且 bindings 为空；技术候选不证明业务联系。
+
+entityDetails 按目录键归属，六类细节分别给出，可为空；独立证据支持的细节不因其他关系未决而删除。typeCorrespondences 保持空对象。原定义问题只提交报告，不覆盖前置记录。所有证据应引用提供的原文，条件和局限须如实保留。

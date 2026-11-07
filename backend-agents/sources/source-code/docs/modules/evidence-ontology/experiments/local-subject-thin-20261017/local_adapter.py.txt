@@ -1,0 +1,837 @@
+"""Private two-stage adapter for the local-subject ontology experiment.
+
+The frozen source-owned response remains the only response interpreted by the
+old validator.  This module adds a small observation stage and a deterministic
+candidate ledger around that response; it neither derives business names nor
+rewrites the old response wire.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+from typing import Any
+
+
+HERE = Path(__file__).resolve().parent
+SOURCE_ROOT = HERE.parents[1]
+OWNED_PATH = SOURCE_ROOT / ".workspace/source-owned-facts-20261017/owned_adapter.py"
+
+SUBJECT_OBSERVATIONS = "SUBJECT_OBSERVATIONS"
+CANDIDATE_MODELING = "CANDIDATE_MODELING"
+STAGE_A_SCHEMA_ID = "urn:sourceanalysis:local-subject-observations-experiment-v1"
+STAGE_B_SCHEMA_ID = "urn:sourceanalysis:local-subject-candidate-modeling-experiment-v1"
+SAVE_NAME = "local-subject-ontology-saved.json"
+
+
+def _load_owned():
+    specification = importlib.util.spec_from_file_location("local_subject_owned_adapter", OWNED_PATH)
+    if specification is None or specification.loader is None:
+        raise RuntimeError("frozen source-owned facts adapter is unavailable")
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+    return module
+
+
+OWNED = _load_owned()
+GAP_KINDS = tuple(OWNED.GAP_KINDS)
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _digest(value: Any) -> str:
+    return "sha256:" + hashlib.sha256(_compact(value).encode("utf-8")).hexdigest()
+
+
+def _raw_digest(raw: bytes) -> str:
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def _error(code: str, detail: Any) -> dict:
+    return {"code": code, "detail": detail}
+
+
+def _receipt(code: str, detail: Any) -> dict:
+    return {"valid": False, "errors": [_error(code, detail)], "projection": None}
+
+
+def _pointer_part(value: str) -> str:
+    return value.replace("~", "~0").replace("/", "~1")
+
+
+def _pointer_unpart(value: str) -> str:
+    return value.replace("~1", "/").replace("~0", "~")
+
+
+def _schema_errors(schema: dict, value: Any) -> list[dict]:
+    return list(OWNED.FLOW.V5.V4.BASE._ajv_validate(schema, value))
+
+
+def _prepared_a(packet: dict) -> dict:
+    if not isinstance(packet, dict):
+        raise ValueError("stage A packet must be an object")
+    source = copy.deepcopy(packet)
+    stage = source.pop("stage", None)
+    if stage not in (None, SUBJECT_OBSERVATIONS):
+        raise ValueError("STAGE_A_INPUT_STAGE_DRIFT")
+    prepared = OWNED.prepare(source)
+    prepared["stage"] = SUBJECT_OBSERVATIONS
+    return prepared
+
+
+def _prepared_a_exact(packet: Any) -> tuple[dict | None, list[dict]]:
+    try:
+        prepared = _prepared_a(packet)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        return None, [_error("SOURCE_FACT_DIRECTORY", str(exc))]
+    if packet != prepared:
+        return None, [_error("PREPARED_STAGE_A_REQUIRED", "packet differs from its frozen source directory")]
+    return prepared, []
+
+
+def prepare_stage_a(packet: dict) -> dict:
+    """Preserve the frozen input and add only the Stage A marker."""
+    return _prepared_a(packet)
+
+
+def _indices_schema() -> dict:
+    return {"type": "array", "items": {"type": "integer", "minimum": 0}}
+
+
+def _typed_gap_schema() -> dict:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "kind": {"type": "string", "enum": list(GAP_KINDS)},
+            "detail": {"type": "string", "minLength": 1},
+        },
+        "required": ["kind", "detail"],
+    }
+
+
+def _stage_a_defs() -> dict:
+    return {
+        "factIndices": _indices_schema(),
+        "typedGap": _typed_gap_schema(),
+        "subject": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "businessLabel": {"type": "string", "minLength": 1},
+                "meaning": {"type": "string", "minLength": 1},
+                "scopeLevel": {
+                    "type": "string",
+                    "enum": ["BUSINESS_TYPE", "COMMON_RECORD", "UNDETERMINED"],
+                },
+                "responsibility": {"type": "string", "minLength": 1},
+                "typeConditions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                "identityHandling": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                "behavior": {"type": "array", "items": {"type": "string", "minLength": 1}},
+                "factIndices": {"$ref": "#/$defs/factIndices"},
+                "limitations": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            },
+            "required": [
+                "businessLabel", "meaning", "scopeLevel", "responsibility", "typeConditions",
+                "identityHandling", "behavior", "factIndices", "limitations",
+            ],
+        },
+        "participant": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "businessLabel": {"type": "string", "minLength": 1},
+                "roleInUse": {"type": "string", "minLength": 1},
+                "factIndices": {"$ref": "#/$defs/factIndices"},
+            },
+            "required": ["businessLabel", "roleInUse", "factIndices"],
+        },
+        "scopeObservation": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "status": {"type": "string", "enum": ["OBSERVED", "NO_SUBJECT", "UNRESOLVED"]},
+                "subjects": {"type": "array", "items": {"$ref": "#/$defs/subject"}},
+                "participants": {"type": "array", "items": {"$ref": "#/$defs/participant"}},
+                "reason": {"type": "string", "minLength": 1},
+                "gaps": {"type": "array", "items": {"$ref": "#/$defs/typedGap"}},
+            },
+            "required": ["status", "subjects", "participants", "reason", "gaps"],
+        },
+        "readingReview": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "status": {"type": "string", "enum": ["READ", "STATIC_GAP"]},
+                "factIndices": {"$ref": "#/$defs/factIndices"},
+                "reason": {"type": "string", "minLength": 1},
+            },
+            "required": ["status", "factIndices", "reason"],
+        },
+    }
+
+
+def make_stage_a_schema(packet: dict) -> dict:
+    """Build the closed observation wire for one exact prepared source packet."""
+    prepared, errors = _prepared_a_exact(packet)
+    if errors:
+        raise ValueError(errors[0]["code"])
+    assert prepared is not None
+    scope_refs = [row["scopeRef"] for row in prepared["sourceDistinctionScopes"]]
+    reading_refs = [row["readingItemRef"] for row in prepared["readingItems"]]
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": STAGE_A_SCHEMA_ID,
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "taskRef": {"type": "string", "const": prepared["task"]["taskRef"]},
+            "stage": {"type": "string", "const": SUBJECT_OBSERVATIONS},
+            "scopeObservations": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {ref: {"$ref": "#/$defs/scopeObservation"} for ref in scope_refs},
+                "required": scope_refs,
+            },
+            "readingReviews": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {ref: {"$ref": "#/$defs/readingReview"} for ref in reading_refs},
+                "required": reading_refs,
+            },
+            "unknowns": {"type": "array", "items": {"$ref": "#/$defs/typedGap"}},
+        },
+        "required": ["taskRef", "stage", "scopeObservations", "readingReviews", "unknowns"],
+        "$defs": _stage_a_defs(),
+    }
+
+
+def _fact_index_errors(value: Any, limit: int, errors: list[dict], path: str = "") -> None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_path = path + "/" + str(key)
+            if key == "factIndices" or key.endswith("FactIndices"):
+                if not isinstance(child, list) or any(type(index) is not int or index < 0 or index >= limit for index in child):
+                    errors.append(_error("FACT_INDEX", child_path))
+            elif key in {"fromFactIndex", "toFactIndex"}:
+                if type(child) is not int or child < 0 or child >= limit:
+                    errors.append(_error("FACT_INDEX", child_path))
+            _fact_index_errors(child, limit, errors, child_path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            _fact_index_errors(child, limit, errors, path + "/" + str(index))
+
+
+def validate_stage_a(packet: dict, response: Any, schema: dict | None = None) -> dict:
+    """Validate only program-checkable Stage A coverage and source-fact rules."""
+    prepared, errors = _prepared_a_exact(packet)
+    if errors:
+        return {"valid": False, "errors": errors, "projection": None}
+    assert prepared is not None
+    if schema is None:
+        try:
+            schema = make_stage_a_schema(prepared)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            return _receipt("SCHEMA", str(exc))
+    if not isinstance(schema, dict) or schema.get("$id") != STAGE_A_SCHEMA_ID:
+        return _receipt("SCHEMA", "expected local-subject Stage A Schema")
+    if not isinstance(response, dict):
+        return _receipt("SCHEMA", "stage A response must be a JSON object")
+    errors = _schema_errors(schema, response)
+    if errors:
+        return {"valid": False, "errors": errors, "projection": None}
+
+    _fact_index_errors(response, len(prepared["sourceFacts"]), errors)
+    for scope in prepared["sourceDistinctionScopes"]:
+        scope_ref = scope["scopeRef"]
+        observation = response["scopeObservations"][scope_ref]
+        subjects = observation["subjects"]
+        status = observation["status"]
+        if status == "OBSERVED":
+            if not subjects:
+                errors.append(_error("OBSERVED_REQUIRES_SUBJECT", scope_ref))
+            for index, subject in enumerate(subjects):
+                if not subject["factIndices"]:
+                    errors.append(_error("SUBJECT_REQUIRES_FACT", {"scopeRef": scope_ref, "index": index}))
+        elif subjects:
+            errors.append(_error("NONOBSERVED_SUBJECT_FORBIDDEN", scope_ref))
+        if status == "UNRESOLVED" and not observation["gaps"]:
+            errors.append(_error("UNRESOLVED_REQUIRES_TYPED_GAP", scope_ref))
+        for index, participant in enumerate(observation["participants"]):
+            if not participant["factIndices"]:
+                errors.append(_error("PARTICIPANT_REQUIRES_FACT", {"scopeRef": scope_ref, "index": index}))
+    return {"valid": not errors, "errors": errors, "projection": None}
+
+
+def _manual_review_is_valid(manual_review: Any, response: dict) -> bool:
+    return (
+        isinstance(manual_review, dict)
+        and manual_review.get("approved") is True
+        and manual_review.get("rawResponseSha256") == _digest(response)
+    )
+
+
+def _candidate_catalog(packet: dict, response: dict, manual_review: dict) -> dict:
+    if not _manual_review_is_valid(manual_review, response):
+        raise ValueError("MANUAL_REVIEW_GATE")
+    candidates: list[dict] = []
+    next_index: dict[tuple[str, str], int] = {}
+    for scope in packet["sourceDistinctionScopes"]:
+        scope_ref = scope["scopeRef"]
+        subjects = response["scopeObservations"][scope_ref]["subjects"]
+        if scope["role"] == "CURRENT" and len(subjects) > 1:
+            raise ValueError("CURRENT_MULTI_SUBJECT_UNREPRESENTABLE")
+        observation_role = "OTHER" if scope["role"] == "READING" else scope["role"]
+        key = (scope["readingItemRef"], observation_role)
+        for subject_index, _subject in enumerate(subjects):
+            observation_index = next_index.get(key, 0)
+            next_index[key] = observation_index + 1
+            candidates.append({
+                "candidateRef": "C" + str(len(candidates) + 1),
+                "scopeRef": scope_ref,
+                "readingItemRef": scope["readingItemRef"],
+                "role": scope["role"],
+                "subjectIndex": subject_index,
+                "observationPointer": "/scopeObservations/{}/subjects/{}".format(_pointer_part(scope_ref), subject_index),
+                "expectedObservationRef": {
+                    "readingItemRef": scope["readingItemRef"],
+                    "role": observation_role,
+                    "index": observation_index,
+                },
+            })
+    return {
+        "candidates": candidates,
+        "packetSha256": _digest(packet),
+        "observationSha256": _digest(response),
+        "manualReview": copy.deepcopy(manual_review),
+    }
+
+
+def register_candidates(packet: dict, response: dict, manual_review: dict) -> dict:
+    """Register only legal Stage A subjects in source/scope order."""
+    prepared, errors = _prepared_a_exact(packet)
+    if errors:
+        raise ValueError(errors[0]["code"])
+    assert prepared is not None
+    verdict = validate_stage_a(prepared, response, make_stage_a_schema(prepared))
+    if not verdict["valid"]:
+        raise ValueError("STAGE_A_INVALID")
+    return _candidate_catalog(prepared, response, manual_review)
+
+
+def _catalog_exact(packet: dict, actual_a: Any, catalog: Any) -> dict:
+    if not isinstance(actual_a, dict) or not isinstance(catalog, dict):
+        raise ValueError("CANDIDATE_CATALOG_REQUIRED")
+    expected = register_candidates(packet, actual_a, catalog.get("manualReview"))
+    if catalog != expected:
+        raise ValueError("CANDIDATE_CATALOG_DRIFT")
+    return expected
+
+
+def prepare_stage_b(packet_a: dict, actual_a: dict, catalog: dict) -> dict:
+    """Preserve exact source input and add one complete A result plus its ledger."""
+    prepared, errors = _prepared_a_exact(packet_a)
+    if errors:
+        raise ValueError(errors[0]["code"])
+    assert prepared is not None
+    checked_catalog = _catalog_exact(prepared, actual_a, catalog)
+    answer = copy.deepcopy(prepared)
+    answer["stage"] = CANDIDATE_MODELING
+    answer["observationStageResult"] = copy.deepcopy(actual_a)
+    answer["candidateCatalog"] = copy.deepcopy(checked_catalog)
+    return answer
+
+
+def _stage_b_packet(packet_b: Any) -> tuple[dict, dict, dict]:
+    if not isinstance(packet_b, dict) or packet_b.get("stage") != CANDIDATE_MODELING:
+        raise ValueError("STAGE_B_INPUT_REQUIRED")
+    if not isinstance(packet_b.get("observationStageResult"), dict) or not isinstance(packet_b.get("candidateCatalog"), dict):
+        raise ValueError("STAGE_B_A_AND_CATALOG_REQUIRED")
+    base = copy.deepcopy(packet_b)
+    actual_a = base.pop("observationStageResult")
+    catalog = base.pop("candidateCatalog")
+    base["stage"] = SUBJECT_OBSERVATIONS
+    prepared, errors = _prepared_a_exact(base)
+    if errors:
+        raise ValueError(errors[0]["code"])
+    assert prepared is not None
+    checked_catalog = _catalog_exact(prepared, actual_a, catalog)
+    expected = copy.deepcopy(prepared)
+    expected["stage"] = CANDIDATE_MODELING
+    expected["observationStageResult"] = copy.deepcopy(actual_a)
+    expected["candidateCatalog"] = copy.deepcopy(checked_catalog)
+    if packet_b != expected:
+        raise ValueError("STAGE_B_PACKET_DRIFT")
+    return prepared, actual_a, checked_catalog
+
+
+def _decision_schema(candidate_refs: list[str]) -> dict:
+    value = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "candidateDisposition": {
+                "type": "string",
+                "enum": ["RETAINED", "CORRECTED", "MERGED", "EXCLUDED", "UNKNOWN"],
+            },
+            "modelingDecision": {
+                "type": "string",
+                "enum": ["ENTITY", "SUBTYPE", "ROLE", "GENERAL", "SAME_AS_EXISTING", "NOT_ENTITY", "UNKNOWN"],
+            },
+            "definitionRef": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/v5ObservationRef"}]},
+            "mergeIntoCandidateRef": {
+                "anyOf": [{"type": "null"}, {"type": "string", "enum": candidate_refs}],
+            },
+            "reason": {"type": "string", "minLength": 1},
+            "factIndices": {"$ref": "#/$defs/localFactIndices"},
+        },
+        "required": [
+            "candidateDisposition", "modelingDecision", "definitionRef", "mergeIntoCandidateRef", "reason", "factIndices",
+        ],
+    }
+    return value
+
+
+def _embedded_old_root(old_owned_schema: dict) -> dict:
+    root = copy.deepcopy(OWNED.FLOW.V5._schema_root(old_owned_schema))
+    root.pop("$id", None)
+    root.pop("$schema", None)
+    root.pop("$defs", None)
+    return root
+
+
+def make_stage_b_schema(packet_b: dict, old_owned_schema: dict) -> dict:
+    """Wrap, but do not alter, the frozen old response grammar."""
+    _prepared, _actual_a, catalog = _stage_b_packet(packet_b)
+    if not isinstance(old_owned_schema, dict) or old_owned_schema.get("$id") != OWNED.SCHEMA_ID:
+        raise ValueError("expected frozen source-owned facts Schema")
+    candidate_refs = [row["candidateRef"] for row in catalog["candidates"]]
+    decision = _decision_schema(candidate_refs)
+    definitions = copy.deepcopy(old_owned_schema.get("$defs", {}))
+    definitions["localFactIndices"] = _indices_schema()
+    return {
+        "$schema": old_owned_schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"),
+        "$id": STAGE_B_SCHEMA_ID,
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "taskRef": {"type": "string", "const": packet_b["task"]["taskRef"]},
+            "stage": {"type": "string", "const": CANDIDATE_MODELING},
+            "candidateDecisions": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {candidate_ref: copy.deepcopy(decision) for candidate_ref in candidate_refs},
+                "required": candidate_refs,
+            },
+            "response": _embedded_old_root(old_owned_schema),
+        },
+        "required": ["taskRef", "stage", "candidateDecisions", "response"],
+        "$defs": definitions,
+    }
+
+
+def _observation_pointer(reference: Any) -> str | None:
+    if not isinstance(reference, dict) or set(reference) != {"readingItemRef", "role", "index"}:
+        return None
+    reading_ref, role, index = reference.get("readingItemRef"), reference.get("role"), reference.get("index")
+    if not isinstance(reading_ref, str) or not isinstance(role, str) or type(index) is not int or index < 0:
+        return None
+    return "/readingItemResults/{}/observations/{}/{}".format(_pointer_part(reading_ref), _pointer_part(role), index)
+
+
+def _observation(response: dict, reference: Any) -> dict | None:
+    pointer = _observation_pointer(reference)
+    if pointer is None:
+        return None
+    try:
+        result = response["readingItemResults"][reference["readingItemRef"]]
+        values = result["observations"][reference["role"]]
+        value = values[reference["index"]]
+    except (IndexError, KeyError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _target_for(projection: dict, reference: Any) -> dict | None:
+    pointer = _observation_pointer(reference)
+    targets = projection.get("observationTargets") if isinstance(projection, dict) else None
+    value = targets.get(pointer) if isinstance(targets, dict) and pointer is not None else None
+    if not isinstance(value, dict) or value.get("resolution") != "OBJECT" or not isinstance(value.get("targetRef"), dict):
+        return None
+    return value["targetRef"]
+
+
+def _at_pointer(value: Any, pointer: str) -> Any:
+    if not isinstance(pointer, str) or not pointer.startswith("/"):
+        return None
+    current = value
+    for part in pointer[1:].split("/"):
+        part = _pointer_unpart(part)
+        if isinstance(current, dict):
+            current = current.get(part)
+        elif isinstance(current, list) and part.isdigit():
+            index = int(part)
+            current = current[index] if 0 <= index < len(current) else None
+        else:
+            return None
+        if current is None:
+            return None
+    return current
+
+
+def _definition_for_target(response: dict, task_ref: str, target: Any) -> dict | None:
+    if not isinstance(target, dict) or set(target) != {"taskRef", "category", "localId"}:
+        return None
+    if target.get("taskRef") != task_ref or target.get("category") != "objectTypes":
+        return None
+    value = _at_pointer(response, target.get("localId"))
+    return value if isinstance(value, dict) else None
+
+
+def _same_target(left: Any, right: Any) -> bool:
+    return isinstance(left, dict) and isinstance(right, dict) and _compact(left) == _compact(right)
+
+
+def _binding_refs(value: Any) -> list[dict] | None:
+    if value is None:
+        return []
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, list) and all(isinstance(row, dict) for row in value):
+        return value
+    return None
+
+
+def _decision_fact_errors(decisions: dict, limit: int, errors: list[dict]) -> None:
+    for candidate_ref, decision in decisions.items():
+        indices = decision.get("factIndices") if isinstance(decision, dict) else None
+        if not isinstance(indices, list) or any(type(index) is not int or index < 0 or index >= limit for index in indices):
+            errors.append(_error("CANDIDATE_FACT_INDEX", candidate_ref))
+
+
+def _candidate_subject(actual_a: dict, candidate: dict) -> dict | None:
+    try:
+        value = actual_a["scopeObservations"][candidate["scopeRef"]]["subjects"][candidate["subjectIndex"]]
+    except (IndexError, KeyError, TypeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _base_target(projection: dict, definition: dict) -> dict | None:
+    return _target_for(projection, definition.get("baseObjectRef"))
+
+
+def _acyclic_base_chain(response: dict, projection: dict, task_ref: str, target: dict) -> bool:
+    seen: set[str] = set()
+    current = target
+    while current is not None:
+        marker = _compact(current)
+        if marker in seen:
+            return False
+        seen.add(marker)
+        definition = _definition_for_target(response, task_ref, current)
+        if definition is None:
+            return False
+        base = definition.get("baseObjectRef")
+        if base is None:
+            return True
+        current = _base_target(projection, definition)
+    return False
+
+
+def _candidate_slot_errors(catalog: dict, old_response: dict, errors: list[dict]) -> None:
+    grouped: dict[tuple[str, str], list[dict]] = {}
+    for candidate in catalog["candidates"]:
+        reference = candidate["expectedObservationRef"]
+        grouped.setdefault((reference["readingItemRef"], reference["role"]), []).append(candidate)
+    for (reading_ref, role), candidates in grouped.items():
+        expected_indices = [row["expectedObservationRef"]["index"] for row in candidates]
+        if expected_indices != list(range(len(candidates))):
+            errors.append(_error("CANDIDATE_SLOT_ORDER", {"readingItemRef": reading_ref, "role": role}))
+            continue
+        try:
+            observations = old_response["readingItemResults"][reading_ref]["observations"][role]
+        except (KeyError, TypeError):
+            observations = None
+        if not isinstance(observations, list) or len(observations) < len(candidates):
+            errors.append(_error("CANDIDATE_SLOT_MISSING", {"readingItemRef": reading_ref, "role": role}))
+            continue
+        if role in {"CURRENT", "SOURCE"} and len(observations) != len(candidates):
+            errors.append(_error("NONCANDIDATE_PRIMARY_OBSERVATION", {"readingItemRef": reading_ref, "role": role}))
+
+
+def _scope_binding_errors(
+    packet: dict,
+    catalog: dict,
+    decisions: dict,
+    old_response: dict,
+    errors: list[dict],
+) -> None:
+    by_scope: dict[str, list[dict]] = {}
+    for candidate in catalog["candidates"]:
+        by_scope.setdefault(candidate["scopeRef"], []).append(candidate)
+    bindings = old_response.get("scopeBindings") if isinstance(old_response, dict) else None
+    if not isinstance(bindings, dict):
+        errors.append(_error("SCOPE_BINDINGS", "old response lacks scopeBindings"))
+        return
+    expected_scope_refs = {row["scopeRef"] for row in packet["sourceDistinctionScopes"] if row["role"] in {"CURRENT", "SOURCE"}}
+    if set(bindings) != expected_scope_refs:
+        errors.append(_error("SCOPE_BINDING_KEYS", "bindings must cover only CURRENT and SOURCE scopes"))
+        return
+    resolved_dispositions = {"RETAINED", "CORRECTED", "MERGED"}
+    unresolved_dispositions = {"EXCLUDED", "UNKNOWN"}
+    for scope in packet["sourceDistinctionScopes"]:
+        if scope["role"] not in {"CURRENT", "SOURCE"}:
+            continue
+        candidates = by_scope.get(scope["scopeRef"], [])
+        resolved = [candidate for candidate in candidates if decisions[candidate["candidateRef"]]["candidateDisposition"] in resolved_dispositions]
+        unresolved = [candidate for candidate in candidates if decisions[candidate["candidateRef"]]["candidateDisposition"] in unresolved_dispositions]
+        if scope["role"] == "SOURCE" and resolved and unresolved:
+            errors.append(_error("MIXED_SOURCE_RESOLUTION_UNREPRESENTABLE", scope["scopeRef"]))
+        values = _binding_refs(bindings.get(scope["scopeRef"]))
+        if values is None:
+            errors.append(_error("SCOPE_BINDING_SHAPE", scope["scopeRef"]))
+            continue
+        expected = [candidate["expectedObservationRef"] for candidate in resolved]
+        if not expected:
+            if values:
+                errors.append(_error("UNRESOLVED_SCOPE_REQUIRES_NULL_BINDING", scope["scopeRef"]))
+            continue
+        if scope["role"] == "CURRENT":
+            if len(expected) != 1 or values != expected:
+                errors.append(_error("CURRENT_SCOPE_BINDING", scope["scopeRef"]))
+        elif values != expected:
+            errors.append(_error("SOURCE_SCOPE_BINDING", scope["scopeRef"]))
+
+
+def _source_endpoint_errors(
+    catalog: dict,
+    old_response: dict,
+    projection: dict,
+    errors: list[dict],
+) -> None:
+    by_slot = {
+        (candidate["expectedObservationRef"]["readingItemRef"], candidate["expectedObservationRef"]["role"], candidate["expectedObservationRef"]["index"]): candidate
+        for candidate in catalog["candidates"]
+    }
+    endpoints = {
+        (row.get("relationRef", {}).get("readingItemRef"), row.get("relationRef", {}).get("index")): row
+        for row in projection.get("resolvedRelationEndpoints", [])
+        if isinstance(row, dict) and isinstance(row.get("relationRef"), dict) and row["relationRef"].get("kind") == "SOURCE_LINK"
+    }
+    readings = old_response.get("readingItemResults", {}) if isinstance(old_response, dict) else {}
+    if not isinstance(readings, dict):
+        return
+    for reading_ref, result in readings.items():
+        if not isinstance(result, dict) or not isinstance(result.get("sourceLinks"), list):
+            continue
+        for index, link in enumerate(result["sourceLinks"]):
+            if not isinstance(link, dict):
+                continue
+            current = by_slot.get((reading_ref, "CURRENT", link.get("currentIndex")))
+            source = by_slot.get((reading_ref, "SOURCE", link.get("sourceIndex")))
+            endpoint = endpoints.get((reading_ref, index))
+            if current is None or source is None or not isinstance(endpoint, dict):
+                continue
+            current_target = _target_for(projection, current["expectedObservationRef"])
+            source_target = _target_for(projection, source["expectedObservationRef"])
+            if current_target is None or source_target is None:
+                continue
+            if link.get("orientation") == "CURRENT_TO_SOURCE":
+                expected_from, expected_to = current_target, source_target
+            else:
+                expected_from, expected_to = source_target, current_target
+            if not _same_target(endpoint.get("fromObjectRef"), expected_from) or not _same_target(endpoint.get("toObjectRef"), expected_to):
+                errors.append(_error("SOURCE_LINK_CANDIDATE_ENDPOINT", {"readingItemRef": reading_ref, "index": index}))
+
+
+def _candidate_decision_errors(
+    packet: dict,
+    actual_a: dict,
+    catalog: dict,
+    decisions: dict,
+    old_response: dict,
+    projection: dict,
+    errors: list[dict],
+) -> None:
+    task_ref = packet["task"]["taskRef"]
+    by_ref = {candidate["candidateRef"]: candidate for candidate in catalog["candidates"]}
+    resolved_dispositions = {"RETAINED", "CORRECTED", "MERGED"}
+    for candidate_ref, candidate in by_ref.items():
+        decision = decisions[candidate_ref]
+        disposition = decision["candidateDisposition"]
+        modeling = decision["modelingDecision"]
+        subject = _candidate_subject(actual_a, candidate)
+        expected_ref = candidate["expectedObservationRef"]
+        expected_observation = _observation(old_response, expected_ref)
+        expected_target = _target_for(projection, expected_ref)
+        definition_target = _target_for(projection, decision["definitionRef"]) if decision["definitionRef"] is not None else None
+        if subject is None or expected_observation is None:
+            errors.append(_error("CANDIDATE_OBSERVATION_MISSING", candidate_ref))
+            continue
+        if disposition in {"RETAINED", "CORRECTED"}:
+            if modeling not in {"ENTITY", "SUBTYPE", "ROLE", "GENERAL"}:
+                errors.append(_error("CANDIDATE_MODELING_DECISION", candidate_ref))
+                continue
+            if decision["definitionRef"] != expected_ref or decision["mergeIntoCandidateRef"] is not None:
+                errors.append(_error("CANDIDATE_OWN_DEFINITION", candidate_ref))
+                continue
+            if expected_observation.get("decision") != "DEFINE_OBJECT" or expected_target is None or not _same_target(expected_target, definition_target):
+                errors.append(_error("CANDIDATE_DEFINITION_REFERENCE", candidate_ref))
+                continue
+            definition = _definition_for_target(old_response, task_ref, expected_target)
+            if definition is None or definition.get("modelingKind") != modeling:
+                errors.append(_error("CANDIDATE_MODELING_KIND", candidate_ref))
+                continue
+            if disposition == "RETAINED" and definition.get("name") != subject.get("businessLabel"):
+                errors.append(_error("RETAINED_LABEL_DRIFT", candidate_ref))
+            if subject.get("scopeLevel") == "BUSINESS_TYPE" and modeling == "GENERAL":
+                errors.append(_error("BUSINESS_TYPE_GENERAL_DOWNGRADE", candidate_ref))
+            if modeling == "SUBTYPE":
+                if definition.get("baseObjectRef") is None or not definition.get("typeDiscriminatorConditionRefs") or not _acyclic_base_chain(old_response, projection, task_ref, expected_target):
+                    errors.append(_error("SUBTYPE_BASE_OR_DISCRIMINATOR", candidate_ref))
+            if modeling == "ROLE":
+                if definition.get("baseObjectRef") is None or not isinstance(definition.get("meaning"), str) or not definition["meaning"] or not isinstance(definition.get("responsibility"), str) or not definition["responsibility"]:
+                    errors.append(_error("ROLE_BASE_OR_MEANING", candidate_ref))
+        elif disposition == "MERGED":
+            target_ref = decision["mergeIntoCandidateRef"]
+            if modeling != "SAME_AS_EXISTING" or decision["definitionRef"] is None or not isinstance(target_ref, str) or target_ref == candidate_ref or target_ref not in by_ref:
+                errors.append(_error("MERGE_TARGET", candidate_ref))
+                continue
+            target_decision = decisions[target_ref]
+            if target_decision["candidateDisposition"] not in {"RETAINED", "CORRECTED"}:
+                errors.append(_error("MERGE_CHAIN_OR_UNRESOLVED_TARGET", candidate_ref))
+                continue
+            target_candidate = by_ref[target_ref]
+            target_expected = target_candidate["expectedObservationRef"]
+            target_target = _target_for(projection, target_expected)
+            if expected_target is None or definition_target is None or target_target is None or not _same_target(expected_target, target_target) or not _same_target(definition_target, target_target):
+                errors.append(_error("MERGE_DEFINITION_TARGET", candidate_ref))
+        elif disposition == "EXCLUDED":
+            if modeling != "NOT_ENTITY" or decision["definitionRef"] is not None or decision["mergeIntoCandidateRef"] is not None or expected_observation.get("decision") != "EXCLUDE":
+                errors.append(_error("EXCLUDED_CANDIDATE_DECISION", candidate_ref))
+        elif disposition == "UNKNOWN":
+            if modeling != "UNKNOWN" or decision["definitionRef"] is not None or decision["mergeIntoCandidateRef"] is not None or expected_observation.get("decision") != "UNRESOLVED":
+                errors.append(_error("UNKNOWN_CANDIDATE_DECISION", candidate_ref))
+        else:
+            errors.append(_error("CANDIDATE_DISPOSITION", candidate_ref))
+
+    _scope_binding_errors(packet, catalog, decisions, old_response, errors)
+    _source_endpoint_errors(catalog, old_response, projection, errors)
+    if any(decisions[candidate_ref]["candidateDisposition"] in resolved_dispositions and not decisions[candidate_ref]["factIndices"] for candidate_ref in by_ref):
+        errors.append(_error("RESOLVED_CANDIDATE_REQUIRES_FACT", "candidate decision"))
+
+
+def validate_stage_b(packet_b: dict, envelope: Any, schema: dict, old_owned_schema: dict) -> dict:
+    """Validate the ledger, then delegate unchanged old response validation."""
+    try:
+        packet, actual_a, catalog = _stage_b_packet(packet_b)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        return _receipt("STAGE_B_PACKET", str(exc))
+    if not isinstance(schema, dict) or schema.get("$id") != STAGE_B_SCHEMA_ID:
+        return _receipt("SCHEMA", "expected local-subject Stage B Schema")
+    if not isinstance(old_owned_schema, dict) or old_owned_schema.get("$id") != OWNED.SCHEMA_ID:
+        return _receipt("OLD_SCHEMA", "expected frozen source-owned facts Schema")
+    if not isinstance(envelope, dict):
+        return _receipt("SCHEMA", "stage B response must be a JSON object")
+
+    errors = _schema_errors(schema, envelope)
+    old_response = envelope.get("response")
+    old_verdict = OWNED.validate(packet, old_response, old_owned_schema) if isinstance(old_response, dict) else _receipt("OLD_RESPONSE", "response must be an object")
+    if not old_verdict.get("valid"):
+        errors.extend(copy.deepcopy(old_verdict.get("errors", [])))
+    if errors:
+        return {"valid": False, "errors": errors, "projection": None}
+
+    decisions = envelope["candidateDecisions"]
+    _decision_fact_errors(decisions, len(packet["sourceFacts"]) + len(old_response.get("additionalFacts", [])), errors)
+    _candidate_slot_errors(catalog, old_response, errors)
+    projection = old_verdict.get("projection")
+    if not isinstance(projection, dict):
+        errors.append(_error("OLD_PROJECTION", "old valid result has no projection"))
+    else:
+        _candidate_decision_errors(packet, actual_a, catalog, decisions, old_response, projection, errors)
+    if errors:
+        return {"valid": False, "errors": errors, "projection": None}
+    return {"valid": True, "errors": [], "projection": copy.deepcopy(projection)}
+
+
+def _raw_text(raw: Any) -> tuple[bytes, str]:
+    if isinstance(raw, bytes):
+        return raw, raw.decode("utf-8")
+    if isinstance(raw, str):
+        return raw.encode("utf-8"), raw
+    raise ValueError("raw response must be UTF-8 bytes or text")
+
+
+def save_reopen(
+    directory: str | Path,
+    stage: str,
+    packet: dict,
+    raw: bytes | str,
+    schema: dict,
+    old_owned_schema: dict | None = None,
+) -> dict:
+    """Persist exact raw JSON and refuse packet, schema, or raw drift on reopen."""
+    if stage not in {SUBJECT_OBSERVATIONS, CANDIDATE_MODELING}:
+        return _receipt("STAGE", stage)
+    if stage == CANDIDATE_MODELING and old_owned_schema is None:
+        return _receipt("OLD_SCHEMA", "stage B requires the frozen old Schema")
+    try:
+        raw_bytes, raw_text = _raw_text(raw)
+    except (TypeError, UnicodeDecodeError, ValueError) as exc:
+        return _receipt("STRICT_RESPONSE_PARSE", str(exc))
+    packet_digest = _digest(packet)
+    schema_digest = _digest(schema)
+    old_schema_digest = _digest(old_owned_schema) if stage == CANDIDATE_MODELING else None
+    raw_digest = _raw_digest(raw_bytes)
+    path = Path(directory) / SAVE_NAME
+    try:
+        if path.exists():
+            stored = OWNED.FLOW.V5.parse_response(path.read_text(encoding="utf-8"))
+            required = {
+                "packet", "packetSha256", "schema", "schemaSha256", "oldOwnedSchema", "oldOwnedSchemaSha256",
+                "rawResponse", "rawResponseSha256", "validation", "recordOwnership", "rawResponseOwnership",
+            }
+            if set(stored) != required:
+                return _receipt("SAVED_RECORD_DRIFT", "saved record fields differ")
+            if _digest(stored["packet"]) != stored["packetSha256"] or _digest(stored["schema"]) != stored["schemaSha256"]:
+                return _receipt("SAVED_RECORD_DRIFT", "saved packet or Schema hash differs")
+            if not isinstance(stored.get("rawResponse"), str) or _raw_digest(stored["rawResponse"].encode("utf-8")) != stored["rawResponseSha256"]:
+                return _receipt("SAVED_RECORD_DRIFT", "saved raw response hash differs")
+            if stage == CANDIDATE_MODELING and _digest(stored["oldOwnedSchema"]) != stored["oldOwnedSchemaSha256"]:
+                return _receipt("SAVED_OLD_SCHEMA_DRIFT", "saved old Schema hash differs")
+            if stored["packetSha256"] != packet_digest:
+                return _receipt("SOURCE_PACKET_DRIFT", "immutable stage packet differs")
+            if stored["schemaSha256"] != schema_digest or stored["oldOwnedSchemaSha256"] != old_schema_digest:
+                return _receipt("SCHEMA_DRIFT", "immutable Schema differs")
+            if stored["rawResponseSha256"] != raw_digest or stored["rawResponse"] != raw_text:
+                return _receipt("RAW_RESPONSE_DRIFT", "immutable raw response differs")
+        try:
+            parsed = OWNED.FLOW.V5.parse_response(raw_text)
+            verdict = validate_stage_a(packet, parsed, schema) if stage == SUBJECT_OBSERVATIONS else validate_stage_b(packet, parsed, schema, old_owned_schema)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            verdict = _receipt("STRICT_RESPONSE_PARSE", str(exc))
+        record = {
+            "packet": copy.deepcopy(packet),
+            "packetSha256": packet_digest,
+            "schema": copy.deepcopy(schema),
+            "schemaSha256": schema_digest,
+            "oldOwnedSchema": copy.deepcopy(old_owned_schema) if stage == CANDIDATE_MODELING else None,
+            "oldOwnedSchemaSha256": old_schema_digest,
+            "rawResponse": raw_text,
+            "rawResponseSha256": raw_digest,
+            "validation": copy.deepcopy(verdict),
+            "recordOwnership": "PROGRAM_GENERATED_STAGE_SAVE",
+            "rawResponseOwnership": "EXTERNAL_STAGE_RAW_RESPONSE",
+        }
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_compact(record), encoding="utf-8")
+        return verdict
+    except (OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        return _receipt("SAVE_REOPEN", str(exc))

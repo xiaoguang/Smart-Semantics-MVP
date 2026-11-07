@@ -1,0 +1,52 @@
+{
+  "status": "CAPACITY_COMPONENT_TRIAL_ONLY_NOT_SENT_NOT_SEMANTICALLY_ACCEPTED",
+  "basisInputSha256": "8a0965a7bc29c44b603b9d6304d256af0d5f89becf6a1dd27a0950c064cb96e4",
+  "basisSchemaSha256": "ae0de75f09178d4ad6b322a9878f7dc1f51e470c9ee840bfa417769da9019636",
+  "actualRequestBytes": 856023,
+  "actualRawSourceBytes": 355930,
+  "fullPriorResultRetained": true,
+  "rawSourceUnchanged": true,
+  "knownUnsupportedCount": 226,
+  "knownUnsupportedReasons": [
+    "NON_LITERAL_ASSIGNMENT"
+  ],
+  "trimmedInputJsonBytes": 665622,
+  "trimmedComponentRequestBytes": 720189,
+  "regroupedTables": {
+    "uses": {
+      "before": 60047,
+      "after": 26407,
+      "recordsEqual": true
+    },
+    "sourceUnits": {
+      "before": 49328,
+      "after": 38414,
+      "recordsEqual": true
+    },
+    "contextLinks": {
+      "before": 42923,
+      "after": 33993,
+      "recordsEqual": true
+    }
+  },
+  "schemaBytes": {
+    "before": 49307,
+    "after": 43455,
+    "perScopeCasesAndRequiredEqual": true
+  },
+  "bodyPresentationBytes": {
+    "json": 395104,
+    "rawCodeBlocks": 368505
+  },
+  "componentTrials": {
+    "keepJsonBodies": 660853,
+    "rawCodeBlocks": 634254
+  },
+  "archiveFilesVerified": 29,
+  "limitations": [
+    "Diagnostic detail removal still needs current semantic-gap preservation; raw code and source roles are not removed.",
+    "All totals retain old other components and wrapper. New M1-M6 prompts/schema/navigation must be measured after assembly.",
+    "New body transport and compact fact map are not implemented or tested with a model.",
+    "No new request sent; no production code or frozen artifacts changed."
+  ]
+}

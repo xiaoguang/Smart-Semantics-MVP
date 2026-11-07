@@ -4,9 +4,9 @@
 
 ## 1. 一个程序，一项新增操作
 
-`source-analysis` 是 Java 分析应用的启动入口名，不是模型，也不是 Skill。模块内 `bin/source-analysis` 薄启动脚本读取 `SOURCE_ANALYSIS_JAVA_HOME`（Java17 的绝对目录）和 `SOURCE_ANALYSIS_CLASSPATH`（已构建应用及依赖的 classpath），然后启动现有 main；缺少配置时退出。它不自动编译/安装、不执行字符串形式的 shell 命令。可继续直接调用 Java main，两种启动方式进入同一解析和执行代码。
+`source-analysis` 是 Java 分析应用的启动入口名，不是模型，也不是 Skill。模块内 `bin/source-analysis` 薄启动脚本读取 `SOURCE_ANALYSIS_JAVA_HOME`（Java17 的绝对目录）和 `SOURCE_ANALYSIS_CLASSPATH`（已构建应用及依赖的 classpath），然后启动现有 main；缺少配置时退出。它按实际路径校验 classpath：恰好允许一个本模块正式 `target/classes`、`target/ontology-runtime/classes` 或两个对应目录下的应用 jar，以及用户 `~/.m2/repository` 或所选 JDK 下的 runtime jar；`source-code-analysis-agent-*.jar` 只能作为唯一正式应用根，不能作为 Maven 或 JDK 依赖。拒绝多个或重复应用根、空项、临时或 workspace 编译覆盖层和其他 class 目录。它不自动编译/安装、不执行字符串形式的 shell 命令。可继续直接调用 Java main，两种启动方式进入同一解析和执行代码；直接调用者须自行保证同样的正式 classpath。
 
-本地已构建应用可由 `mvn -o -q dependency:build-classpath -Dmdep.outputFile=target/source-preparation-classpath.txt` 生成依赖列表，再将 `target/classes` 与该文件中由平台路径分隔符连接的依赖路径组成 `SOURCE_ANALYSIS_CLASSPATH`。这一步只是准备启动环境，不由 Skill 隐式执行；占位配置本身不能直接用于客户源码。
+本地先用所选 Java 17 toolchain 执行完整 Maven `compile` 生命周期，推荐以 `-Dsourceanalysis.build.directory=target/ontology-runtime` 选择隔离的正式输出，再用 `-DincludeScope=runtime dependency:build-classpath` 生成依赖列表，将 `target/ontology-runtime/classes` 与文件中由平台路径分隔符连接的依赖路径组成 `SOURCE_ANALYSIS_CLASSPATH`；不要加入测试依赖。默认输出仍为 `target/classes`。完整生命周期还复制正式注册表、恢复三份旧路径资源，并在普通主编译后受限重编三份摘要绑定源码，具体命令见[运行说明](../../../tools/repository-run/README.md#local-java-17-toolchain)。记录实际 class 与资源摘要；当前收尾验证回执另行记录。这些步骤只是准备启动环境，不由 Skill 隐式执行；占位配置本身不能直接用于客户源码。
 
 仅新增 `prepare-source`。已有 `inspect/artifact` 增加准备结果查询；不新增后续步骤 CLI、不让 `plan-materials` 冒充本操作。
 
@@ -89,7 +89,7 @@ source-analysis --config /absolute/preparation.yaml artifact --run <run-id>
   --key source-preparation-result --max-bytes <明确上限>
 ```
 
-增加查询key：`source-preparation-input`、`source-preparation-inventory`、`source-preparation-issues`、`source-preparation-result`。超过返回容量时沿既有artifact处理明确报超限及保存位置，不静默剪短问题清单后称完整。inspect返回计数、readiness、保存状态、输出位置、基础/新版本及问题总数；完整条目从artifact读取。
+增加查询key：`source-preparation-input`、`source-preparation-inventory`、`source-preparation-issues`、`source-preparation-result`。超过返回容量时沿既有artifact处理明确报超限及保存位置，不静默剪短问题清单后称完整。当前inspect返回run／生命周期、计数、readiness、保存状态、outputRef及可用sourceVersion，**没有独立basePreparation字段**；派生基础及完整详情从准确input／result artifact读取，不将设计期“基础/新版本”概括当已返回字段。
 
 prepare-source提供 `--format json|text`，默认text；Codex使用json。JSON为 `source-preparation-command-result-v1`：`runId? / inspectionStatus? / persistenceStatus / readiness / outputRef? / summary / issueCount / issues / issuesComplete / diagnosticLocations / exitCode`。`issueCount`是全部问题数；`issues`最多列20条，逐条至少含code、相对路径、resolution、allowedActions；`issuesComplete`说明列表是否完整。`diagnosticLocations`是安全的已保存产物定位数组，完整问题记录至少给出`{artifactKey: source-preparation-issues, runId, outputRef}`，不暴露源码或输出的绝对路径。全清单以正式文件为准，不能隐藏未返回数量。
 
@@ -120,9 +120,11 @@ prepare-source提供 `--format json|text`，默认text；Codex使用json。JSON�
 
 CLI和Java组合根都先完成全部来源/复用输入的准入，再进入当前Activity的ModelJobExecutionConfiguration组装或Step07的Provider组装位置。Discovery内部保留防绕过校验，不能以它代替组合根的“零初始化”要求。
 
-## 6. 一个流程 Skill，仅包含源码准备
+## 6. 同一个Skill的源码准备分支
 
 模块内共享文件位于 `skills/source-analysis/SKILL.md`，由用户明确安装/引用；不会自动修改用户全局技能。Skill只是说明，实际操作者是Codex，实际检查器是Java程序。
+
+本节只拥有准备分支；当前同一Skill已另有三技术操作参考，不应再把它概括为整个Skill只能准备源码。后半段本体流程尚未成为可执行Skill，待审扩展见[阶段交接设计](../source-analysis-stage-orchestration.md)，不能仅修改说明便宣称CLI已接通。
 
 Skill必须逐项写明：
 

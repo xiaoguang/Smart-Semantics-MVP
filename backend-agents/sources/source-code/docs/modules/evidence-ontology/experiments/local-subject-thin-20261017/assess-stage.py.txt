@@ -1,0 +1,32 @@
+"""Check the exact returned stage; never repair business output."""
+import hashlib, importlib.util, json, sys
+from pathlib import Path
+B=Path(__file__).resolve().parent;stage=sys.argv[1];assert stage in {'A','B'}
+def load(n,p):
+ s=importlib.util.spec_from_file_location(n,p);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+def read(p):return json.loads(p.read_text())
+def write(p,x):p.write_text(json.dumps(x,ensure_ascii=False,indent=2))
+from receipt_guard import verify_sent
+verify_sent(B/'business'/stage,B.parents[1],B)
+f=load('scene_assess',B/'local_adapter.py');old=load('scene_raw_parser',B.parent/'source-owned-facts-20261017/owned_adapter.py')
+d=B/'business'/stage;r=read(d/'run.json');p=read(d/'logical-reading-packet.json');schema=read(d/'response-schema.json');old_schema=read(d/'old-owned-schema.json');raw=d/'response.txt'
+summary={'stage':stage,'modelState':r['state'],'state':'NOT_ASSESSED','contractValid':False,'semanticReviewed':False,'inputBytes':r['inputBytesIncludingSchema'],'elapsedSeconds':r['elapsedSeconds'],'responseBytes':raw.stat().st_size if raw.exists() else 0}
+if r['state']!='COMPLETED' or not raw.exists():summary.update(state='MODEL_EXECUTION_FAILED',reason=r.get('stopReason'))
+else:
+ try:
+  raw_text=raw.read_bytes().decode('utf-8')
+  stage_name='SUBJECT_OBSERVATIONS' if stage=='A' else 'CANDIDATE_MODELING'
+  one=f.save_reopen(d/'saved',stage_name,p,raw_text,schema,None if stage=='A' else old_schema)
+  two=f.save_reopen(d/'saved',stage_name,p,raw_text,schema,None if stage=='A' else old_schema)
+  assert one.get('valid')==two.get('valid') and one.get('errors')==two.get('errors'),'save-reopen diagnostics drift'
+  write(d/'save-reopen-check.json',{'sameRaw':True,'sameDiagnostics':True,'rawSHA256':hashlib.sha256(raw.read_bytes()).hexdigest()})
+  summary.update(saveReopenEquivalent=True)
+  answer=old.FLOW.V5.parse_response(raw_text);write(d/'response-parsed.json',answer)
+  v=f.validate_stage_a(p,answer,schema) if stage=='A' else f.validate_stage_b(p,answer,schema,old_schema)
+  write(d/'validation.json',v)
+  assert one.get('valid')==v.get('valid') and one.get('errors')==v.get('errors'),'save/validate drift'
+  summary.update(state='CONTRACT_VALID_UNREVIEWED' if v['valid'] else 'INVALID_CONTRACT',contractValid=v['valid'],errors=v.get('errors',[]),errorCount=len(v.get('errors',[])),saveReopenEquivalent=True)
+  if stage=='A':summary.update(subjectCount=sum(len(x['subjects']) for x in answer['scopeObservations'].values()),scopeCount=len(answer['scopeObservations']),readingCount=len(answer['readingReviews']))
+  else:summary.update(categoryCounts={k:len(x) for k,x in answer['response']['ontology'].items()},candidateCount=len(answer['candidateDecisions']))
+ except (ValueError,KeyError,TypeError,AssertionError) as ex:summary.update(state='PARSE_OR_ASSESSMENT_FAILURE',reason=str(ex))
+write(d/'assessment.json',summary);print(json.dumps(summary,ensure_ascii=False,indent=2)[:10000])

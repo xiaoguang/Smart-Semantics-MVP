@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.Set;
 import org.sourceanalysis.app.analysis.interpretation.activity.ActivityReadingProfile;
 import org.sourceanalysis.app.analysis.interpretation.activity.ActivityRetryProfile;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyProfile;
 import org.sourceanalysis.app.artifact.AnalysisRunId;
 
 /** Validated, immutable routing and two-level concurrency values for one analysis run. */
@@ -20,10 +21,13 @@ public record ModelJobExecutionConfiguration(
     AnalysisRunId runId,
     AnalysisRunId reuseFromModelBatchId,
     ActivityRetryProfile activityRetry,
-    ActivityReadingProfile activityReadingProfile) {
+    ActivityReadingProfile activityReadingProfile,
+    OntologyProfile ontologyProfile) {
 
-  private static final Set<String> PHASES =
+  private static final Set<String> LEGACY_PHASES =
       Set.of("activity", "processGroup", "repositorySummary", "report");
+  private static final Set<String> ONTOLOGY_PHASES =
+      Set.of("activity", "processGroup", "repositorySummary", "report", "ontologySingleEntry", "ontologyEntryPair");
 
   public ModelJobExecutionConfiguration {
     if (maxConcurrentJobs < 1) {
@@ -34,9 +38,21 @@ public record ModelJobExecutionConfiguration(
     journalDirectory = Objects.requireNonNull(journalDirectory, "model job journal directory");
     runId = Objects.requireNonNull(runId, "analysis run ID");
     activityRetry = Objects.requireNonNull(activityRetry, "activity retry profile");
+    if (routing.keySet().equals(ONTOLOGY_PHASES) && ontologyProfile == null) {
+      throw new IllegalArgumentException("ontology routing requires an ontology profile");
+    }
     if (runId.equals(reuseFromModelBatchId)) {
       throw new IllegalArgumentException("model job reuse source must be a different run");
     }
+  }
+
+  public ModelJobExecutionConfiguration(
+      int maxConcurrentJobs, Map<String, ModelJobProviderBinding> providers,
+      Map<String, List<String>> routing, Path journalDirectory, AnalysisRunId runId,
+      AnalysisRunId reuseFromModelBatchId, ActivityRetryProfile activityRetry,
+      ActivityReadingProfile activityReadingProfile) {
+    this(maxConcurrentJobs, providers, routing, journalDirectory, runId, reuseFromModelBatchId,
+        activityRetry, activityReadingProfile, null);
   }
 
   /** Creates a fresh execution with no explicit cross-batch reuse source. */
@@ -56,7 +72,7 @@ public record ModelJobExecutionConfiguration(
         runId,
         reuseFromModelBatchId,
         activityRetry,
-        null);
+        null, null);
   }
 
   /** Creates a fresh execution with no explicit cross-batch reuse source. */
@@ -75,7 +91,7 @@ public record ModelJobExecutionConfiguration(
         runId,
         reuseFromModelBatchId,
         ActivityRetryProfile.defaults(),
-        null);
+        null, null);
   }
 
   public ModelJobExecutionConfiguration(
@@ -92,7 +108,7 @@ public record ModelJobExecutionConfiguration(
         runId,
         null,
         ActivityRetryProfile.defaults(),
-        null);
+        null, null);
   }
 
   @Override
@@ -151,11 +167,16 @@ public record ModelJobExecutionConfiguration(
   private static Map<String, List<String>> immutableRoutes(
       Map<String, List<String>> configured, Set<String> providerKeys) {
     Objects.requireNonNull(configured, "model job routing");
-    if (!configured.keySet().equals(PHASES)) {
+    boolean legacy = configured.keySet().equals(LEGACY_PHASES);
+    boolean ontology = configured.keySet().equals(ONTOLOGY_PHASES);
+    if (!legacy && !ontology) {
       throw new IllegalArgumentException("model job routing phases are invalid");
     }
     Map<String, List<String>> copy = new LinkedHashMap<>();
-    for (String phase : List.of("activity", "processGroup", "repositorySummary", "report")) {
+    List<String> phases = ontology
+        ? List.of("activity", "processGroup", "repositorySummary", "report", "ontologySingleEntry", "ontologyEntryPair")
+        : List.of("activity", "processGroup", "repositorySummary", "report");
+    for (String phase : phases) {
       List<String> route = List.copyOf(configured.get(phase));
       if (route.isEmpty()
           || route.stream().anyMatch(key -> !providerKeys.contains(key))

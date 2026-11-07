@@ -14,6 +14,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import org.sourceanalysis.app.analysis.interpretation.BusinessReadingPublicationContract;
+
 import org.sourceanalysis.app.analysis.interpretation.material.SourceReference;
 import org.sourceanalysis.app.analysis.material.publish.CodeReadingMaterialPublisher;
 import org.sourceanalysis.app.artifact.AnalysisStepKey;
@@ -54,6 +56,7 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
   private final CanonicalAnalysisStepArtifactStore inputStepArtifacts;
   private final CanonicalModuleArtifactStore outputArtifacts;
   private final ArtifactControls outputControls;
+  private final boolean semanticPublication;
   private final CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
 
   public CanonicalBusinessProcessPublisher(CanonicalModuleArtifactStore artifacts) {
@@ -61,6 +64,7 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
     this.inputStepArtifacts = null;
     this.outputArtifacts = artifacts;
     this.outputControls = null;
+    this.semanticPublication = false;
   }
 
   /** Uses one module store plus the Step05 analysis-step store for dual-source publication. */
@@ -72,6 +76,7 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
         Objects.requireNonNull(inputStepArtifacts, "input analysis-step artifact store");
     this.outputArtifacts = artifacts;
     this.outputControls = null;
+    this.semanticPublication = false;
   }
 
   public CanonicalBusinessProcessPublisher(
@@ -82,6 +87,7 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
     this.inputStepArtifacts = null;
     this.outputArtifacts = Objects.requireNonNull(outputArtifacts, "output module artifact store");
     this.outputControls = Objects.requireNonNull(outputControls, "output artifact controls");
+    this.semanticPublication = false;
   }
 
   /** Separates historical input stores from the current Step07 output policy. */
@@ -95,6 +101,23 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
         Objects.requireNonNull(inputStepArtifacts, "input analysis-step artifact store");
     this.outputArtifacts = Objects.requireNonNull(outputArtifacts, "output module artifact store");
     this.outputControls = Objects.requireNonNull(outputControls, "output artifact controls");
+    this.semanticPublication = false;
+  }
+
+  private CanonicalBusinessProcessPublisher(CanonicalBusinessProcessPublisher source, boolean semanticPublication) {
+    this.inputArtifacts = source.inputArtifacts;
+    this.inputStepArtifacts = source.inputStepArtifacts;
+    this.outputArtifacts = source.outputArtifacts;
+    this.outputControls = source.outputControls;
+    this.semanticPublication = semanticPublication;
+  }
+
+  public CanonicalBusinessProcessPublisher withSemanticPublication(boolean enabled) {
+    return new CanonicalBusinessProcessPublisher(this, enabled);
+  }
+
+  private String publicationSchema(String artifactType, String legacySchema) {
+    return semanticPublication ? BusinessReadingPublicationContract.processSchema(artifactType) : legacySchema;
   }
 
   @Override
@@ -131,7 +154,7 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
                     AnalysisStepKey.REPOSITORY_KNOWLEDGE,
                     1,
                     "business-process-publisher"),
-                MODULE_VERSION,
+                semanticPublication ? BusinessReadingPublicationContract.PROCESS_PRODUCER : MODULE_VERSION,
                 List.copyOf(upstream.values()),
                 outputControls == null ? activities.receipt().controls() : outputControls,
                 status,
@@ -144,6 +167,32 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
                     sourcesMarkdownPayload(sourcesMarkdown))));
     return new BusinessProcessPublication(
         result.catalog(), coverage, markdown, sources, sourcesMarkdown, installed.reference());
+  }
+
+  @Override
+  public OntologyPublication publish(OntologyDiscoveryResult result) {
+    if (inputStepArtifacts == null) {
+      throw new IllegalArgumentException("ONTOLOGY_STEP05_STORE_REQUIRED");
+    }
+    return new OntologyCatalogPublisher(
+        inputArtifacts,
+        inputStepArtifacts,
+        outputArtifacts,
+        outputControls == null ? result.context().controls() : outputControls)
+        .publish(result);
+  }
+
+  /** Typed P09 forwarding seam; it deliberately does not alter the legacy ontology publication API. */
+  public OntologyPublication publishUses(OntologyUseCatalogInput input) {
+    if (inputStepArtifacts == null) {
+      throw new IllegalArgumentException("ONTOLOGY_STEP05_STORE_REQUIRED");
+    }
+    return new OntologyCatalogPublisher(
+            inputArtifacts,
+            inputStepArtifacts,
+            outputArtifacts,
+            outputControls == null ? input.context().controls() : outputControls)
+        .publishUses(input);
   }
 
   private MaterialUpstream reopenMaterials(ProcessDiscoveryResult result) {
@@ -237,7 +286,7 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
 
   private CanonicalModulePayload catalogPayload(RepositoryBusinessProcessCatalog catalog) {
     ObjectNode value = JsonNodeFactory.instance.objectNode();
-    value.put("schemaVersion", CATALOG_SCHEMA);
+    value.put("schemaVersion", publicationSchema(CATALOG_TYPE, CATALOG_SCHEMA));
     value.put("artifactType", CATALOG_TYPE);
     ArrayNode areas = value.putArray("businessAreas");
     catalog.businessAreas().stream()
@@ -274,13 +323,13 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
         "repository-business-process-catalog.json",
         "repository-business-process-catalog",
         CATALOG_TYPE,
-        CATALOG_SCHEMA,
+        publicationSchema(CATALOG_TYPE, CATALOG_SCHEMA),
         value);
   }
 
   private CanonicalModulePayload coveragePayload(ProcessCoverage coverage) {
     ObjectNode value = JsonNodeFactory.instance.objectNode();
-    value.put("schemaVersion", COVERAGE_SCHEMA);
+    value.put("schemaVersion", publicationSchema(COVERAGE_TYPE, COVERAGE_SCHEMA));
     value.put("artifactType", COVERAGE_TYPE);
     ArrayNode activities = value.putArray("activityDispositions");
     coverage.activityDispositions().stream()
@@ -320,7 +369,7 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
     value.put("coverageStatus", coverage.coverageStatus());
     value.put("semanticDeliveryStatus", coverage.semanticDeliveryStatus());
     return standalonePayload(
-        "process-coverage.json", "process-coverage", COVERAGE_TYPE, COVERAGE_SCHEMA, value);
+        "process-coverage.json", "process-coverage", COVERAGE_TYPE, publicationSchema(COVERAGE_TYPE, COVERAGE_SCHEMA), value);
   }
 
   private CanonicalModulePayload markdownPayload(String markdown) {
@@ -328,9 +377,9 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
     return new CanonicalModulePayload(
         "business-processes.md",
         MARKDOWN_TYPE,
-        MARKDOWN_SCHEMA,
+        publicationSchema(MARKDOWN_TYPE, MARKDOWN_SCHEMA),
         ArtifactId.parse(
-            rawId("business-processes-markdown", MARKDOWN_SCHEMA, MARKDOWN_TYPE, bytes)),
+            rawId("business-processes-markdown", publicationSchema(MARKDOWN_TYPE, MARKDOWN_SCHEMA), MARKDOWN_TYPE, bytes)),
         CanonicalMediaType.TEXT_MARKDOWN,
         ImmutableBytes.copyOf(bytes));
   }
@@ -341,7 +390,7 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
         source -> {
           ObjectNode value = JsonNodeFactory.instance.objectNode();
           value.put("recordType", "SOURCE_REFERENCE");
-          value.put("schemaVersion", SOURCE_REFS_SCHEMA);
+          value.put("schemaVersion", publicationSchema(SOURCE_REFS_TYPE, SOURCE_REFS_SCHEMA));
           value.put("ref", source.ref());
           value.put("file", source.file());
           value.put("startLine", source.startLine());
@@ -358,9 +407,9 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
     return new CanonicalModulePayload(
         "source-refs.jsonl",
         SOURCE_REFS_TYPE,
-        SOURCE_REFS_SCHEMA,
+        publicationSchema(SOURCE_REFS_TYPE, SOURCE_REFS_SCHEMA),
         ArtifactId.parse(
-            jsonlId("business-process-source-refs", SOURCE_REFS_SCHEMA, SOURCE_REFS_TYPE, bytes)),
+            jsonlId("business-process-source-refs", publicationSchema(SOURCE_REFS_TYPE, SOURCE_REFS_SCHEMA), SOURCE_REFS_TYPE, bytes)),
         CanonicalMediaType.APPLICATION_X_NDJSON,
         ImmutableBytes.copyOf(bytes));
   }
@@ -370,11 +419,11 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
     return new CanonicalModulePayload(
         "sources.md",
         SOURCES_MARKDOWN_TYPE,
-        SOURCES_MARKDOWN_SCHEMA,
+        publicationSchema(SOURCES_MARKDOWN_TYPE, SOURCES_MARKDOWN_SCHEMA),
         ArtifactId.parse(
             rawId(
                 "business-process-sources-markdown",
-                SOURCES_MARKDOWN_SCHEMA,
+                publicationSchema(SOURCES_MARKDOWN_TYPE, SOURCES_MARKDOWN_SCHEMA),
                 SOURCES_MARKDOWN_TYPE,
                 bytes)),
         CanonicalMediaType.TEXT_MARKDOWN,

@@ -1,0 +1,74 @@
+{
+  "fixtureKind": "FINITE_ACTUAL_METADATA_PROJECTION",
+  "input": {
+    "bodyStore": [
+      {
+        "bodyRef": "B10~1",
+        "originalBodyRef": "B10",
+        "language": "JAVA",
+        "text": "List<UserBusiness> getBasicDataByKeyIdAndType(\n            @Param(\"keyId\") String keyId,\n            @Param(\"type\") String type);"
+      }
+    ],
+    "sourceUnits": [
+      {
+        "role": "BACKEND_IMPLEMENTATION",
+        "selectionRefs": [],
+        "unitRef": "S5243",
+        "useRefs": [
+          "U122"
+        ],
+        "blocks": [
+          {
+            "blockRef": "part-1",
+            "bodyRef": "B10~1"
+          }
+        ]
+      }
+    ]
+  },
+  "sourceMap": {
+    "sourceKey": "source-basis:b01dfa01f022c25f9ffe43bd556c4b5b94db0dfaf2eff3d3c3f9f24eb56ef269",
+    "originalBodies": [],
+    "projectionSegments": [],
+    "bodyOrigins": [
+      {
+        "bodyRef": "B10",
+        "originalIdentity": "entry:00838ab423a20cf7c8d9e6b123a76441df09ba0a505943856188e746ceee309e\u0000recovered\u0000method:25aff8c7b81325b7043c3aeb287b2c7df16620ecbdcfb9fadd86d075a6efcbfe",
+        "path": "jshERP-boot/src/main/java/com/jsh/erp/datasource/mappers/UserBusinessMapperEx.java",
+        "range": {
+          "path": "jshERP-boot/src/main/java/com/jsh/erp/datasource/mappers/UserBusinessMapperEx.java",
+          "sourceSha256": "850709c59b2466d7ab72fe898b17f83b7f7255ad56f57169696a39a27277f14c",
+          "startOffsetUtf16": 447,
+          "lengthUtf16": 129,
+          "text": "List<UserBusiness> getBasicDataByKeyIdAndType(\n            @Param(\"keyId\") String keyId,\n            @Param(\"type\") String type);"
+        }
+      }
+    ],
+    "readingBlocks": [
+      {
+        "sourceRef": "S5243",
+        "blockRef": "part-1",
+        "bodyRef": "B10~1",
+        "originalBodyRef": "B10",
+        "sourceRange": {
+          "projectedStartOffsetUtf16": 0,
+          "lengthUtf16": 129
+        }
+      }
+    ],
+    "sourceLocators": [
+      {
+        "unitRef": "S5243",
+        "originalIdentity": "entry:50b7073a3ca2bce8612df51fdaa2d22cb22e33c7d5b1bf28c23c532e661c65a7\u0000recovered\u0000method:25aff8c7b81325b7043c3aeb287b2c7df16620ecbdcfb9fadd86d075a6efcbfe",
+        "path": "jshERP-boot/src/main/java/com/jsh/erp/datasource/mappers/UserBusinessMapperEx.java",
+        "range": {
+          "path": "jshERP-boot/src/main/java/com/jsh/erp/datasource/mappers/UserBusinessMapperEx.java",
+          "sourceSha256": "850709c59b2466d7ab72fe898b17f83b7f7255ad56f57169696a39a27277f14c",
+          "startOffsetUtf16": 447,
+          "lengthUtf16": 129,
+          "text": "List<UserBusiness> getBasicDataByKeyIdAndType(\n            @Param(\"keyId\") String keyId,\n            @Param(\"type\") String type);"
+        }
+      }
+    ]
+  }
+}

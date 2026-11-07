@@ -1,0 +1,31 @@
+<style>
+/* Object-level history is not the current relation detail; original data remains intact. */
+#detail:has([data-scoped-detail]) > [data-reviewed-composition] {display:none}
+</style>
+<script>
+(()=>{
+ const source=document.getElementById('semantic-repair-data'),base=document.getElementById('business-view-data');if(!source||!base)return;
+ const repair=JSON.parse(source.textContent),data=JSON.parse(base.textContent),names=new Map((data.objects||[]).map(o=>[o.id||o.key,o.name]));let selected='';
+ const labels={conditions:'条件',actions:'动作',results:'结果',constraints:'约束',limitations:'范围与限制'};
+ const text=(holder,value)=>{const p=document.createElement('p');p.textContent=value;holder.append(p);};
+ const button=(holder,id,label)=>{const b=document.createElement('button');b.type='button';b.dataset.scopedRelation=id;b.textContent=label;holder.append(b);};
+ function append(){
+  const holder=document.getElementById('detail');if(!holder||holder.querySelector('[data-semantic-repair]'))return;
+  const current=holder.querySelector('[data-scoped-detail]');
+  if(current){
+   const explanation=repair.acceptedExplanations.find(x=>x.itemRef===current.dataset.scopedDetail);if(!explanation)return;
+   const s=document.createElement('section');s.dataset.semanticRepair='explanation';const h=document.createElement('h4');h.textContent='本次独立核对的补充';s.append(h);text(s,explanation.value.meaning);text(s,'范围：'+explanation.value.scope);
+   holder.append(s);return;
+  }
+  const relations=repair.newRelations.filter(x=>x.fromRef===selected||x.toRef===selected),facets=repair.newFacets.filter(x=>x.fromRef===selected||x.toRef===selected),boundary=repair.objectBoundaryDecisions.find(x=>x.objectRef===selected);
+  if(!relations.length&&!facets.length&&!boundary)return;
+  const s=document.createElement('section');s.dataset.semanticRepair=selected;const h=document.createElement('h4');h.textContent='本次阅读、核对与采用';s.append(h);
+  if(boundary){text(s,boundary.state==='RESOLVED_AND_ADOPTED'?'对象边界已有明确核对结论':'对象边界尚未完整通过核对');text(s,boundary.scope);text(s,boundary.reason);if(boundary.state!=='RESOLVED_AND_ADOPTED')text(s,'未通过原因：'+boundary.reviewReason);}
+  for(const r of relations)button(s,r.itemRef,'已核关系：'+(names.get(r.fromRef)||r.fromRef)+' → '+(names.get(r.toRef)||r.toRef));
+  for(const f of facets)button(s,f.itemRef,(labels[f.facet]||f.facet)+'：'+f.originalClaim.text);
+  text(s,'以上业务文字来自本次Luna纠正，经独立核对及程序校验后采用；没有由展示层补写业务答案。');holder.append(s);
+ }
+ document.addEventListener('click',event=>{const target=event.target.closest('[data-open],[data-type],[data-node-key]');if(target){selected=target.dataset.open||target.dataset.type||target.dataset.nodeKey||'';queueMicrotask(append);}},true);
+ const holder=document.getElementById('detail');if(holder)new MutationObserver(append).observe(holder,{childList:true});
+})();
+</script>

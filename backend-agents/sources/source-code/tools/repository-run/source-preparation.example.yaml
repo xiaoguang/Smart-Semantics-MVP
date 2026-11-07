@@ -1,6 +1,6 @@
 # Copy this file outside the source tree, then replace every /absolute/... placeholder.
 # Keep preparationWorkspace and runStore outside the source root.
-schemaVersion: source-preparation-config-v1
+schemaVersion: source-preparation-config-with-readiness-and-exclusions
 source:
   kind: DIRECTORY
   identity: example-project
@@ -12,4 +12,4 @@ limits:
 paths:
   preparationWorkspace: /absolute/path/to/analysis/preparations
   runStore: /absolute/path/to/analysis/runs
-policyRegistry: /absolute/path/to/source-code/tools/repository-run/source-preparation-artifact-policy-set-v1.json
+policyRegistry: /absolute/path/to/source-code/tools/repository-run/prepared-source-with-readiness-and-exclusions-policy-set.json

@@ -59,10 +59,9 @@ public final class CodeReadingMaterialReader {
   private static final Set<String> V1_RECORD_TYPES = Set.of("HEADER", "PACKET", "ENTRY_COVERAGE");
   private static final Set<String> V2_RECORD_TYPES =
       Set.of("HEADER", "PACKET", "ENTRY_COVERAGE", "FRONTEND_COVERAGE");
+  private static final String LEGACY_PRODUCER = "code-reading-materials-v1";
   private static final Set<String> PRODUCERS =
-      Set.of(
-          CodeReadingMaterialPublisher.LEGACY_PRODUCER,
-          CodeReadingMaterialPublisher.TECHNICAL_PRODUCER);
+      Set.of(LEGACY_PRODUCER, CodeReadingMaterialPublisher.TECHNICAL_PRODUCER);
 
   private final CanonicalModuleArtifactStore modules;
   private final CanonicalAnalysisStepArtifactStore steps;
@@ -108,7 +107,7 @@ public final class CodeReadingMaterialReader {
       ReopenedAnalysisStepPublication persistence =
           reopen(saved.header().persistencePublication(), AnalysisStepKey.PROVEN_CODE_FACTS);
 
-      if (CodeReadingMaterialPublisher.LEGACY_PRODUCER.equals(saved.producer())) {
+      if (LEGACY_PRODUCER.equals(saved.producer())) {
         ReopenedAnalysisStepPublication source =
             reopen(
                 saved.header().sourceInventory().publication(),
@@ -148,30 +147,30 @@ public final class CodeReadingMaterialReader {
    */
   public CodeReadingMaterialSet reopenTechnical(
       AnalysisStepPublicationReference reference,
-      AnalysisRunId expectedR3,
-      SelectedSourceBasis expectedR0Basis,
-      ApplicationDiscoveryReference expectedR1Discovery,
-      ProgramGraphsReference expectedR1Navigation,
-      AnalysisStepPublicationReference expectedR2Persistence,
-      ArtifactControls r1Controls,
-      ArtifactControls r2Controls,
-      ArtifactControls r3Controls) {
+      AnalysisRunId expectedMaterialRun,
+      SelectedSourceBasis expectedSourceBasis,
+      ApplicationDiscoveryReference expectedDiscoveryReference,
+      ProgramGraphsReference expectedNavigationReference,
+      AnalysisStepPublicationReference expectedPersistenceReference,
+      ArtifactControls collectionControls,
+      ArtifactControls persistenceControls,
+      ArtifactControls materialControls) {
     try {
-      Objects.requireNonNull(expectedR0Basis, "complete R0 source basis");
-      if (expectedR0Basis.kind() != SelectedSourceBasis.Kind.PREPARED_V1) {
+      Objects.requireNonNull(expectedSourceBasis, "complete R0 source basis");
+      if (expectedSourceBasis.kind() != SelectedSourceBasis.Kind.PREPARED_V1) {
         throw invalid();
       }
       return reopenTechnical(
           reference,
-          expectedR3,
-          new VerifiedSourceInventoryReference(expectedR0Basis.preparedSource().publication()),
-          expectedR0Basis,
-          expectedR1Discovery,
-          expectedR1Navigation,
-          expectedR2Persistence,
-          r1Controls,
-          r2Controls,
-          r3Controls);
+          expectedMaterialRun,
+          new VerifiedSourceInventoryReference(expectedSourceBasis.preparedSource().publication()),
+          expectedSourceBasis,
+          expectedDiscoveryReference,
+          expectedNavigationReference,
+          expectedPersistenceReference,
+          collectionControls,
+          persistenceControls,
+          materialControls);
     } catch (RuntimeException failure) {
       if (failure instanceof IllegalArgumentException
           && "CODE_READING_MATERIAL_SET_INVALID".equals(failure.getMessage())) {
@@ -183,48 +182,48 @@ public final class CodeReadingMaterialReader {
 
   private CodeReadingMaterialSet reopenTechnical(
       AnalysisStepPublicationReference reference,
-      AnalysisRunId expectedR3,
-      VerifiedSourceInventoryReference expectedR0,
-      SelectedSourceBasis expectedR0Basis,
-      ApplicationDiscoveryReference expectedR1Discovery,
-      ProgramGraphsReference expectedR1Navigation,
-      AnalysisStepPublicationReference expectedR2Persistence,
-      ArtifactControls r1Controls,
-      ArtifactControls r2Controls,
-      ArtifactControls r3Controls) {
+      AnalysisRunId expectedMaterialRun,
+      VerifiedSourceInventoryReference expectedSourceReference,
+      SelectedSourceBasis expectedSourceBasis,
+      ApplicationDiscoveryReference expectedDiscoveryReference,
+      ProgramGraphsReference expectedNavigationReference,
+      AnalysisStepPublicationReference expectedPersistenceReference,
+      ArtifactControls collectionControls,
+      ArtifactControls persistenceControls,
+      ArtifactControls materialControls) {
     try {
       Objects.requireNonNull(reference, "code reading material publication");
-      Objects.requireNonNull(expectedR3, "R3 run ID");
-      Objects.requireNonNull(expectedR0, "R0 source");
-      Objects.requireNonNull(expectedR1Discovery, "R1 discovery");
-      Objects.requireNonNull(expectedR1Navigation, "R1 navigation");
-      Objects.requireNonNull(expectedR2Persistence, "R2 persistence");
-      Objects.requireNonNull(r1Controls, "R1 controls");
-      Objects.requireNonNull(r2Controls, "R2 controls");
-      Objects.requireNonNull(r3Controls, "R3 controls");
-      ReopenedAnalysisStepPublication source = sourceSteps.reopen(expectedR0.publication());
-      ReopenedAnalysisStepPublication discovery = steps.reopen(expectedR1Discovery.publication());
-      ReopenedAnalysisStepPublication navigation = steps.reopen(expectedR1Navigation.publication());
-      ReopenedAnalysisStepPublication persistence = steps.reopen(expectedR2Persistence);
+      Objects.requireNonNull(expectedMaterialRun, "R3 run ID");
+      Objects.requireNonNull(expectedSourceReference, "R0 source");
+      Objects.requireNonNull(expectedDiscoveryReference, "R1 discovery");
+      Objects.requireNonNull(expectedNavigationReference, "R1 navigation");
+      Objects.requireNonNull(expectedPersistenceReference, "R2 persistence");
+      Objects.requireNonNull(collectionControls, "R1 controls");
+      Objects.requireNonNull(persistenceControls, "R2 controls");
+      Objects.requireNonNull(materialControls, "R3 controls");
+      ReopenedAnalysisStepPublication source = sourceSteps.reopen(expectedSourceReference.publication());
+      ReopenedAnalysisStepPublication discovery = steps.reopen(expectedDiscoveryReference.publication());
+      ReopenedAnalysisStepPublication navigation = steps.reopen(expectedNavigationReference.publication());
+      ReopenedAnalysisStepPublication persistence = steps.reopen(expectedPersistenceReference);
       ReopenedAnalysisStepPublication material = steps.reopen(reference);
-      if (!source.reference().equals(expectedR0.publication())
+      if (!source.reference().equals(expectedSourceReference.publication())
           || source.reference().address().analysisStepKey()
               != AnalysisStepKey.VERIFIED_SOURCE_INVENTORY
-          || !discovery.reference().equals(expectedR1Discovery.publication())
+          || !discovery.reference().equals(expectedDiscoveryReference.publication())
           || discovery.reference().address().analysisStepKey()
               != AnalysisStepKey.APPLICATION_DISCOVERY
-          || !navigation.reference().equals(expectedR1Navigation.publication())
+          || !navigation.reference().equals(expectedNavigationReference.publication())
           || navigation.reference().address().analysisStepKey() != AnalysisStepKey.PROGRAM_GRAPHS
-          || !persistence.reference().equals(expectedR2Persistence)
+          || !persistence.reference().equals(expectedPersistenceReference)
           || persistence.reference().address().analysisStepKey()
               != AnalysisStepKey.PROVEN_CODE_FACTS
           || !material.reference().equals(reference)
           || reference.address().analysisStepKey() != AnalysisStepKey.BUSINESS_FLOWS
-          || !reference.address().runId().equals(expectedR3)
-          || !discovery.receipt().controls().equals(r1Controls)
-          || !navigation.receipt().controls().equals(r1Controls)
-          || !persistence.receipt().controls().equals(r2Controls)
-          || !material.receipt().controls().equals(r3Controls)
+          || !reference.address().runId().equals(expectedMaterialRun)
+          || !discovery.receipt().controls().equals(collectionControls)
+          || !navigation.receipt().controls().equals(collectionControls)
+          || !persistence.receipt().controls().equals(persistenceControls)
+          || !material.receipt().controls().equals(materialControls)
           || source.reference().address().runId().equals(discovery.reference().address().runId())
           || !discovery
               .reference()
@@ -237,9 +236,9 @@ public final class CodeReadingMaterialReader {
               .address()
               .runId()
               .equals(discovery.reference().address().runId())
-          || expectedR3.equals(source.reference().address().runId())
-          || expectedR3.equals(discovery.reference().address().runId())
-          || expectedR3.equals(persistence.reference().address().runId())
+          || expectedMaterialRun.equals(source.reference().address().runId())
+          || expectedMaterialRun.equals(discovery.reference().address().runId())
+          || expectedMaterialRun.equals(persistence.reference().address().runId())
           || !discovery
               .receipt()
               .upstreamAnalysisStepReferences()
@@ -273,24 +272,24 @@ public final class CodeReadingMaterialReader {
       }
       SavedMaterial saved = parse(payload.canonicalUtf8(), schemaVersion);
       if (!CodeReadingMaterialPublisher.TECHNICAL_PRODUCER.equals(saved.producer())
-          || !saved.header().sourceInventory().equals(expectedR0)
-          || !saved.header().navigationPublication().equals(expectedR1Navigation)
-          || !saved.header().persistencePublication().equals(expectedR2Persistence)
-          || !saved.discovery().equals(expectedR1Discovery)) {
+          || !saved.header().sourceInventory().equals(expectedSourceReference)
+          || !saved.header().navigationPublication().equals(expectedNavigationReference)
+          || !saved.header().persistencePublication().equals(expectedPersistenceReference)
+          || !saved.discovery().equals(expectedDiscoveryReference)) {
         throw invalid();
       }
       JavaCodeIndex javaIndex =
-          new JavaCodeIndexReader(steps).reopen(expectedR1Navigation, navigation);
+          new JavaCodeIndexReader(steps).reopen(expectedNavigationReference, navigation);
       PersistenceMaterialIndex persistenceIndex =
           new PersistenceMaterialReader(steps, sourceSteps)
               .reopenTechnical(
-                  expectedR2Persistence,
+                  expectedPersistenceReference,
                   persistence.reference().address().runId(),
-                  expectedR0,
-                  expectedR1Discovery,
-                  expectedR1Navigation,
-                  r1Controls,
-                  r2Controls);
+                  expectedSourceReference,
+                  expectedDiscoveryReference,
+                  expectedNavigationReference,
+                  collectionControls,
+                  persistenceControls);
       if (!saved.header().sourceSnapshotId().equals(javaIndex.snapshotId())
           || !saved.header().sourceSnapshotId().equals(persistenceIndex.header().sourceSnapshotId())
           || !saved
@@ -300,13 +299,13 @@ public final class CodeReadingMaterialReader {
         throw invalid();
       }
       CodeReadingMaterialSet materialSet = hydrate(saved, javaIndex, persistenceIndex);
-      if (expectedR0Basis != null) {
+      if (expectedSourceBasis != null) {
         FrontendHttpIndex frontendIndex =
             reopenFrontendIndex(
                 saved.header().frontendPublication(),
-                expectedR1Discovery.publication().address().runId(),
-                expectedR0Basis,
-                r1Controls);
+                expectedDiscoveryReference.publication().address().runId(),
+                expectedSourceBasis,
+                collectionControls);
         requireFrontendSelection(materialSet, frontendIndex);
       }
       return materialSet;
@@ -321,14 +320,14 @@ public final class CodeReadingMaterialReader {
 
   private FrontendHttpIndex reopenFrontendIndex(
       ModulePublicationReference reference,
-      AnalysisRunId expectedR1,
-      SelectedSourceBasis expectedR0Basis,
-      ArtifactControls r1Controls) {
+      AnalysisRunId expectedCollectionRun,
+      SelectedSourceBasis expectedSourceBasis,
+      ArtifactControls collectionControls) {
     if (modules == null || reference == null) {
       throw invalid();
     }
     return new FrontendHttpIndexModulePublisher(modules)
-        .reopen(reference, expectedR1, expectedR0Basis, r1Controls);
+        .reopen(reference, expectedCollectionRun, expectedSourceBasis, collectionControls);
   }
 
   private static void requireFrontendSelection(

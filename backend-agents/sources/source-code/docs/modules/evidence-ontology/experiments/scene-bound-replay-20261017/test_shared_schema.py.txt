@@ -1,0 +1,31 @@
+"""Regression: identical JSON constraints, shared shape, smaller actual Schema."""
+import copy,json,unittest
+from pathlib import Path
+import test_stage_adapter as t
+
+HERE=Path(__file__).resolve().parent
+
+def expanded(schema):
+    def visit(node,seen=()):
+        if isinstance(node,dict):
+            if '$ref' in node:
+                name=node['$ref'].split('/')[-1]
+                if name in seen:raise AssertionError('unexpected recursive A Schema')
+                assert set(node)=={'$ref'}
+                return visit(schema['$defs'][name],seen+(name,))
+            return {k:visit(v,seen)for k,v in node.items()if k not in {'$defs','$schema','$id','title','description'}}
+        if isinstance(node,list):return [visit(x,seen)for x in node]
+        return copy.deepcopy(node)
+    return visit(schema)
+
+class SharedSchemaTest(unittest.TestCase):
+    def test_actual_a_schema_is_exactly_equivalent_and_under_25000_bytes(self):
+        stage=t._stage(self)
+        original=json.loads((HERE/'original-a-schema.json').read_text())
+        packet=stage.prepare_stage_a(json.loads((t.SOURCE_ROOT/'.workspace/source-owned-facts-20261017/prepared/E116/logical-reading-packet.json').read_text()))
+        candidate=stage.make_stage_a_schema(packet)
+        self.assertEqual(expanded(candidate),expanded(original))
+        self.assertLess(len(json.dumps(candidate,ensure_ascii=False,separators=(',',':')).encode()),25000)
+        self.assertEqual(stage.OWNED.FLOW.V5._provider_schema_errors(candidate),[])
+
+if __name__=='__main__':unittest.main()

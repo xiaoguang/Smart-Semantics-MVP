@@ -35,7 +35,7 @@ final class BusinessProcessMarkdownRenderer {
     boolean readable =
         switch (producerVersion) {
           case "v2", "v3" -> false;
-          case "v4" -> true;
+          case "v4", "reviewed-business-processes-with-source-index" -> true;
           default ->
               throw new IllegalArgumentException("BUSINESS_PROCESS_RENDER_VERSION_UNSUPPORTED");
         };

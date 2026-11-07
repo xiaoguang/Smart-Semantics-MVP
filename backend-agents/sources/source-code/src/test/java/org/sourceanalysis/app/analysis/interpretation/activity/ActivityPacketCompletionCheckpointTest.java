@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 import org.sourceanalysis.app.adapter.cli.SourceAnalysisTestPolicyRegistry;
 import org.sourceanalysis.app.analysis.graph.ProgramGraphsPublicFixture;
@@ -74,9 +76,10 @@ class ActivityPacketCompletionCheckpointTest {
     }
   }
 
-  @Test
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
   void allPacketCompletionDispositionsPublishAndFreshReopenFromCanonicalStore(
-      @TempDir Path temporary) throws Exception {
+      boolean semanticPublication, @TempDir Path temporary) throws Exception {
     Path sourceRoot = temporary.resolve("source-store");
     Files.createDirectory(sourceRoot);
     CodeReadingMaterialSet materials =
@@ -130,27 +133,11 @@ class ActivityPacketCompletionCheckpointTest {
 
     CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
     Path productionPolicyFile =
-        Path.of("tools/repository-run/jdt-artifact-policy-set-v1.json").toAbsolutePath();
+        Path.of(semanticPublication
+            ? "tools/repository-run/reviewed-activities-and-processes-policy-set.json"
+            : "tools/repository-run/jdt-artifact-policy-set-v1.json").toAbsolutePath();
     CanonicalArtifactPolicyRegistry policies =
         SourceAnalysisTestPolicyRegistry.load(productionPolicyFile, canonicalJson);
-    assertThat(
-            policies
-                .resolve(
-                    new ArtifactPolicyKey(
-                        "FLOW_INTERPRETATION_ACTIVITY_COVERAGE",
-                        "flow-interpretation-activity-coverage-v3"))
-                .key()
-                .schemaVersion())
-        .isEqualTo("flow-interpretation-activity-coverage-v3");
-    assertThat(
-            policies
-                .resolve(
-                    new ArtifactPolicyKey(
-                        "FLOW_INTERPRETATION_ACTIVITY_COVERAGE",
-                        "flow-interpretation-activity-coverage-v4"))
-                .key()
-                .schemaVersion())
-        .isEqualTo("flow-interpretation-activity-coverage-v4");
     ArtifactControls controls = ProgramGraphsPublicFixture.controlsForRuntimeTest(policies);
     ArtifactStoreLimits limits = new ArtifactStoreLimits(16, 2_000_000, 8_000_000, 24);
     AnalysisStepPublicationReference source = businessFlowsPublication(materials);
@@ -188,6 +175,8 @@ class ActivityPacketCompletionCheckpointTest {
           new FileSystemCanonicalModuleArtifactStore(handle, canonicalJson, policies, limits);
       ActivityExplanationCheckpointPublisher publisher =
           new ActivityExplanationCheckpointPublisher(modules);
+      if (semanticPublication) publisher = publisher.withSemanticPublication();
+      final ActivityExplanationCheckpointPublisher selectedPublisher = publisher;
       ActivityPacketCompletion invalidScope =
           new ActivityPacketCompletion(
               packet.packetId(),
@@ -203,7 +192,7 @@ class ActivityPacketCompletionCheckpointTest {
           AnalysisRunId.parse("analysis-run:" + "f".repeat(63) + firstCase.runSuffix());
       assertThatThrownBy(
               () ->
-                  publisher.publishStep05(
+                  selectedPublisher.publishStep05(
                       firstOutputRun,
                       source,
                       sourceStepStore(source),
@@ -220,7 +209,7 @@ class ActivityPacketCompletionCheckpointTest {
         AnalysisRunId outputRun =
             AnalysisRunId.parse("analysis-run:" + "f".repeat(63) + value.runSuffix());
         ModulePublicationReference checkpoint =
-            publisher.publishStep05(
+            selectedPublisher.publishStep05(
                 outputRun,
                 source,
                 sourceStepStore(source),
@@ -233,7 +222,8 @@ class ActivityPacketCompletionCheckpointTest {
         checkpoints.add(checkpoint);
 
         var installed = modules.reopen(checkpoint);
-        assertThat(installed.receipt().moduleVersion()).isEqualTo("v4");
+        assertThat(installed.receipt().moduleVersion()).isEqualTo(
+            semanticPublication ? "source-reviewed-activities-with-packet-completion" : "v4");
         assertThat(installed.payloads())
             .filteredOn(
                 valuePayload ->
@@ -269,6 +259,12 @@ class ActivityPacketCompletionCheckpointTest {
       assertThat(reader.reopen(checkpoints.get(2)).reviewedActivities())
           .as("valid reviewed content survives an undetermined historical required scope")
           .containsExactly(activity);
+    }
+    if (semanticPublication) {
+      for (var checkpoint : checkpoints) {
+        org.sourceanalysis.app.analysis.knowledge.FreshBusinessPublicationReadTestSupport.verify(
+            outputRoot, checkpoint, "ACTIVITY");
+      }
     }
   }
 

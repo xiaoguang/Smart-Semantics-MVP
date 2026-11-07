@@ -80,4 +80,11 @@ public final class RunStoreBootstrap {
       RunStoreHandle storeHandle, AnalysisRunId runId) {
     return openAnalysisRunRegistry(storeHandle).reopenPrivateJavaCompilationInput(runId);
   }
+  public static void writePrivateTechnicalFailure(RunStoreHandle store, AnalysisRunId runId, ImmutableBytes bytes) {
+    openAnalysisRunRegistry(store).writePrivateTechnicalFailure(runId, bytes);
+  }
+
+  public static java.util.Optional<ImmutableBytes> reopenPrivateTechnicalFailure(RunStoreHandle store, AnalysisRunId runId) {
+    return openAnalysisRunRegistry(store).reopenPrivateTechnicalFailure(runId);
+  }
 }

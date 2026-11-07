@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "artifact-policy-registry-policy-set-v1",
+  "policies": [
+    {
+      "artifactType": "FLOW_INTERPRETATION_ACTIVITY_COVERAGE",
+      "schemaVersion": "activity-coverage-with-packet-completion",
+      "artifactIdPrefix": "activity-coverage",
+      "mediaType": "application/json",
+      "envelopeKind": "STANDALONE_JSON",
+      "emptyJsonlAllowed": false,
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8"
+    },
+    {
+      "artifactType": "FLOW_INTERPRETATION_ACTIVITY_EXPLANATIONS",
+      "schemaVersion": "source-reviewed-activities",
+      "artifactIdPrefix": "activity-explanations",
+      "mediaType": "application/x-ndjson",
+      "envelopeKind": "CANONICAL_JSONL",
+      "emptyJsonlAllowed": true,
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8"
+    },
+    {
+      "artifactType": "REPOSITORY_KNOWLEDGE_BUSINESS_PROCESSES_MARKDOWN",
+      "schemaVersion": "reviewed-business-process-markdown",
+      "artifactIdPrefix": "business-processes-markdown",
+      "mediaType": "text/markdown",
+      "envelopeKind": "RAW_UTF8",
+      "emptyJsonlAllowed": false,
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8"
+    },
+    {
+      "artifactType": "REPOSITORY_KNOWLEDGE_BUSINESS_PROCESS_CATALOG",
+      "schemaVersion": "reviewed-business-process-catalog",
+      "artifactIdPrefix": "repository-business-process-catalog",
+      "mediaType": "application/json",
+      "envelopeKind": "STANDALONE_JSON",
+      "emptyJsonlAllowed": false,
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8"
+    },
+    {
+      "artifactType": "REPOSITORY_KNOWLEDGE_BUSINESS_PROCESS_SOURCES_MARKDOWN",
+      "schemaVersion": "business-process-source-index",
+      "artifactIdPrefix": "business-process-sources-markdown",
+      "mediaType": "text/markdown",
+      "envelopeKind": "RAW_UTF8",
+      "emptyJsonlAllowed": false,
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8"
+    },
+    {
+      "artifactType": "REPOSITORY_KNOWLEDGE_PROCESS_COVERAGE",
+      "schemaVersion": "reviewed-business-process-coverage",
+      "artifactIdPrefix": "process-coverage",
+      "mediaType": "application/json",
+      "envelopeKind": "STANDALONE_JSON",
+      "emptyJsonlAllowed": false,
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8"
+    },
+    {
+      "artifactType": "REPOSITORY_KNOWLEDGE_SOURCE_REFERENCES",
+      "schemaVersion": "business-process-source-references",
+      "artifactIdPrefix": "business-process-source-refs",
+      "mediaType": "application/x-ndjson",
+      "envelopeKind": "CANONICAL_JSONL",
+      "emptyJsonlAllowed": true,
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8"
+    }
+  ]
+}

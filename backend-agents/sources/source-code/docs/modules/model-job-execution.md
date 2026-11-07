@@ -2,8 +2,14 @@
 
 本页拥有已有Java17 job pool、单一YAML、Provider绑定、逐阶段保存、包级失败处理和跨批复用。业务阅读分别由[Step06](../analysis-steps/06-flow-interpretation.md)、[Activity详细设计](activity-explanation/README.md)和[Step07](../analysis-steps/07-repository-knowledge.md)拥有。
 
+[本体旧v1](evidence-ontology/verification-20261016.md)及v6仍保留精确执行／读取，原真实样本未通过。当前逐用途v8和refinement v9—v11已经消费同一pool／store／journal，原答在规范化前捕获；L/R/C/B单次请求与显式记录纠正分别按准确版本和策略执行，不以旧失败否认现行接线。
 ## 1. 已实现基础与本轮目标
 
+本体当前职责由[正式模块](evidence-ontology/README.md)和[两层设计](evidence-ontology/layered-architecture.md)拥有：第一层L逐用途、R固定来源比较、C共享计算、B业务绑定；第二层复用原答并做有限归一、补读及具名纠正。第一层无隐式修复／审阅／STARTED重放；第二层仅按显式recordCorrectionPolicy与稳定身份三次总启动，不能让换run重置额度。默认Activity／Process协议不变。
+
+现行本体私有冻结v8绑定准确profile、manifest、四kind Schema／prompt及实际前置；第二层plan-v1／config-v9、审定plan-v2／config-v10和记录纠正plan-v3／config-v11均已精确接线，旧v6不暗升。公共repository-run-config-v5、request-v7、output-v11保持；资源和部分Schema类字节进入冻结摘要，清理旧代码／提示前必须核实际兼容消费者。具体字段及版本由本体模块维护，不让用户自由拼接内部任务序列。
+
+准备时缺必需源码零调用；初次请求前冻结配方，依赖真实前置的请求在前置到达后封存实际字节。共享C只有完整输入一致才单飞。完整原答带诊断进入后续，只有有效记录可作合法引用；局部失败保留终态，独立任务继续，共享来源／配置／认证致命错误停止对应范围。旧四kind整答JSON/Schema门及未完成多槽能力按其合同保留；第二层可保留解析合法的Schema失败对象供记录级隔离，但不当作已结构有效或已准入。现行有限接线与实际边界由本体模块拥有，不再统称尚未迁移。
 | 内容 | 当前分支实际状态 | 本次端到端增量 |
 | --- | --- | --- |
 | 材料/模型分离 | 新Step05已直接进入Activity；execution-config-v4/output-v6已实现 | 输入固定，不重新取材；完善范围完成性 |
@@ -95,7 +101,7 @@ sourceAnalysis:
 - timeoutSeconds仍是Provider单attempt超时；maxAttempts不是超时秒数，退避也不占单次调用timeout。有效Retry-After至少被尊重；若服务要求等待大于maxBackoffMillis，则该stage结束为RETRY_DEFERRED并保存earliestRetryAt供显式新batch参考，绝不缩短服务端要求提前发送。
 - reading省略整段时默认128/4/32；显式提供时必须给出全部三个正整数字段，不接受未知字段。32指当前有效scope上限，不累计已被明确替代的历史定义。它们不表达费用预算或行业分类，不能据运行结束推断阅读义务完整。
 
-订阅Provider使用指定Codex登录上下文、ChatGPT auth和read-only sandbox，屏蔽API-key覆盖。显式openaiApi Adapter仍可配置，但只有获准实际运行才启用，不作为订阅失败fallback；不能换模型/账户/effort补成功。同账户/项目的多个key或会话必须放在同一Provider配置下共享cap；两个Provider重复quotaScope仍按现有加载器在启动前拒绝，不新增跨Provider自动合并配额。
+订阅Provider使用指定Codex登录上下文、ChatGPT auth和read-only sandbox，屏蔽API-key覆盖。ontology provided-materials可显式选择`forFastProvidedMaterials`，沿用既有受限进程封套，并在argv中各加入一次`--config service_tier="fast"`和`--enable fast_mode`；历史单参数构造与`forProvidedMaterials`仍不显式选择速度，`forRefinementMaterials`仍使用`--config service_tier="default"`和`--disable fast_mode`。Runtime v12绑定与派发是独立工作，本单元尚未接线。显式openaiApi Adapter仍可配置，但只有获准实际运行才启用，不作为订阅失败fallback；不能换模型/账户/effort补成功。同账户/项目的多个key或会话必须放在同一Provider配置下共享cap；两个Provider重复quotaScope仍按现有加载器在启动前拒绝，不新增跨Provider自动合并配额。
 
 ## 4. 并发如何约束所有attempt
 
@@ -138,7 +144,7 @@ sourceAnalysis:
 
 不建设新的熔断器服务。Provider不可用由现有Coordinator的绑定状态/终止原因控制；普通包失败不能全局stop，真正共享运行安全故障也不能让326包重复发无效请求。
 
-默认transient分类只来自可靠的结构化Provider状态/本地已确认超时终止，不靠中文或英文消息子串识别。当前Codex订阅进程边界没有已验证的typed error code：非零退出的stdout/stderr自由文本统一记UNKNOWN，不自动按限流、容量或配置重试；其他Provider已经提供的可靠typed reason仍按原策略处理。实际response优先、否则stdout/stderr各自在4096字节上限内按原字节保留到私有失败记录，公共异常与普通日志不携带这些原文。
+默认transient分类只来自可靠的结构化Provider状态/本地已确认超时终止，不靠中文或英文消息子串识别。当前Codex订阅进程边界没有已验证的typed error code：非零退出的stdout/stderr自由文本统一记UNKNOWN，不自动按限流、容量或配置重试；其他Provider已经提供的可靠typed reason仍按原策略处理。实际response优先；否则默认路径stdout/stderr各在4096字节上限内保留。ontology provided-materials路径对已结束的失败进程各保留最多1MiB的stdout/stderr（超限首尾各512KiB并插入显式截断标记），修正原2048B首尾丢失中段错误的问题。该变化不扩展超时／IO生命周期；公共异常与普通日志仍不携带这些原文。私有诊断文件的保留完整性不代表取得完整服务端wire或token用量。
 
 ## 7. 私有保存与复用
 
@@ -169,6 +175,48 @@ model-jobs/<batch>/activity/<packet>/<stage-key>/attempt-<n>/
 手动retry只通过显式新batch，按[CLI合同](activity-explanation/integration-contracts.md#6-正式cli与重试)读取失败范围与指定reuse来源。成功slice、成功DRAFT的键保持稳定；失败stage重新attempt序号从新batch的1开始，旧记录原样保留。未改变scope的成功其他包可显式零调用继承。
 
 材料始终属于sourceRunId；modelBatchId拥有新输出。不能删除旧journal、清空FAILED状态或重扫源码来获得新的request身份。batch不是新的ReaderCandidateRound，不能绕过最终内容修订/候选授权。
+
+<a id="历史本体-refinement-的物理启动预算v1生产消费者已接通"></a>
+### 历史本体细化的物理启动预算及生产消费者
+
+`PrivateModelJobResultStore` 现提供仅供内部运行时使用的 `reserveOntologyRefinementStart(planId, requestKey, maxStarts, maxConcurrency)`、`finishOntologyRefinementStart(planId, requestKey)` 和 `ontologyRefinementBudget(planId)`。`planId` 跨 run、phase、initial、review、part 与 PATCH 保持同一精确值；它只以 canonical SHA-256 作为 journal 目录键。`requestKey` 是一项新物理 Provider 尝试的 64 位小写十六进制身份，不能用同一 STARTED 记录重发。
+
+在私有 journal 根目录，单个计划保存为下列不可变事件；所有文件均通过既有 canonical/idempotent 安装与现有禁止链接边界读取：
+
+```text
+ontology-refinement-budgets/<plan-id-sha256>/
+  reservation.lock
+  limits.json
+  starts/<request-key>.json
+  finished/<request-key>.json
+```
+
+第一次 reservation 冻结 `maxStarts`（1–400）和 `maxConcurrency`（1–6）；后续不同限额拒绝。reservation 在 Provider 启动前、同 JVM 互斥和同计划标准文件锁内检查总额及在途数，成功后写入下一个不可变 ordinal。`finish` 只写完成事件来释放在途槽，不降低 `usedStarts`；未知 STARTED 因此在重开后仍占用总额和并发，未知 finish 不会创建启动记录，重复相同 finish 可以幂等。快照从事件重建 `usedStarts` 与 `inFlight`，不依赖 run/batch 可变计数；目录、事件名称、canonical bytes 或冻结限额异常均 fail closed，不实现接管、过期、轮询或自动恢复。
+
+当前`OntologyBusinessRefiner`已有生产消费者：在实际Provider启动前reserve，在该物理尝试形成终态后finish；原始raw／outcome journal与稳定origin继续保留，不确定STARTED不自动重发。当前已核三目标九次旧启动进入稳定三次账本，不能推论全部更早历史已统一入账；历史分散额度的全局原子统一仍按Backlog边界，不以方法已接通关闭全部预算义务。
+
+
+### 分阶段本体的共享启动预算（L/C Runtime有限验收；R/B及新纠正待接）
+
+新页面范围的LOCAL、REFERENCE、COMPUTATION、BUSINESS_BINDING及其具名纠正共用一份预算，不以run、kind、提示或Schema版本重置。当前私有v12的LOCAL／COMPUTATION已完成冻结、实际Store转发、跨进程共额及绕过保护的有限验收；R/B派发及新纠正的完整来源准备尚未接通。正式新业务调用仍未启动，不能由L/C夹具推断全流程495次已端到端验收。旧refinement v1的目录、闭合Schema、400/6及稳定三次历史严格读取，不修改旧限额以容纳新运行。
+
+**范围身份。** Runtime从独立核验的完整`SelectedSourceBasis`的规范SHA，以及页面选择器的完整已生成`entryIds`（在kind与旧显式任务收窄之前）生成cohort。entryIds有序唯一，不能截取395或用整个receipt摘要：receipt还含可随提示改变的材料/任务字段。cohort不含runId、kind、核心99子选、请求/提示/Schema指纹或纠正plan版本。运行私有配置绑定准确journal身份、cohort、总额、并发上界和本次有效并发，重开后重算核对。不同来源/入口范围可以是不同cohort，但不得把同一来源范围换名字当新额度。
+
+**最小存储接口。** 复用`PrivateModelJobResultStore`的同JVM互斥、现成文件锁、规范JSON、幂等不可变事件和链接/目录校验，增加受限的`ReadingBudgetBinding`及明确v2 journal命名空间，不新增第二个Store或调度器。binding由实际Store绑定的工厂从sourceBasis SHA及完整entryIds产生，不能对外任意构造可信收据；传给另一个journal须拒绝。配置总额为正整数，本次运行495；cohort并发上界本次冻结8，本次有效池先6、后续确认稳定可升至8。同cohort改总额或上界拒绝；有效池变化不重置记录。495和395都不是框架常数。
+
+保留`reserveOntologyReadingStart`、`observeOntologyReadingStart`、`finishOntologyReadingStart`、`ontologyReadingBudget`及纠正用`reserveOntologyReadingRecordStart`这些有限职责。reservation先占授权，总额不退；观察到完整响应或`requestStarted=true`失败才登记已观测启动，快照分开报告保守reservation、已观测启动及在途，不能把reservation称为服务端实际次数。`finish`仅在尝试已确认结束并保存结果后释放在途，不返还总额；未知STARTED拒绝finish和重放。Java只能报告可观测Provider/进程尝试，服务内部重连无回执不得推断。
+
+**Store 当前状态。** 已在既有 Store 增加独立 `ontology-reading-budgets-v2` journal 和不可由调用方构造的 binding；首次读取或预留安装并冻结来源、完整入口列表和限额。reservation、observed、finished 均以不可变事件重建；纠正预留同时使用原 stable-record 锁和 attempt/origin 格式。初始化标记写入后的中断或记录不完整时拒绝继续，不自动回收槽位。Store 的直接验证已记录在进度文档；Runtime 和纠正 Provider 接线仍未完成。
+
+**两个实际调用点。** 四kind继续汇入既有`OntologySingleEntryExecutor.executeUses`／`callUse`，仅新增带binding的重载。来源/身份/容量/已有终态/精确复用先核，真实`provider.generate`前reserve；成功或失败结果先保存，再确认finish。旧无binding入口保持历史行为，不用全局配置强迫默认Activity/Process改合同。纠正的第二调用点是`OntologyBusinessRefiner.call`：显式五参数execute重载使用同cohort，旧重载保持v1；物理attemptKey由既有Store从自身真实run、phase、taskKey和实际指纹生成，不接收调用方伪造run。新共享模式的input预算不得超过binding，历史无binding的400/6规则不变。新重载使用同cohort，并持有cohort与现有stable-record锁共同检查总额/在途/累计三次，复用原attempt/origin格式。不可变写入间崩溃时保守占用或明确拒绝，不调用Provider、不退款、不凭新plan获取第四次。历史三次账本仍是独立约束。
+
+**当前有限接线。** `OntologySingleEntryExecutor.executeUses` 的显式三参数重载要求非空 binding；准备身份、已有结果、容量与精确复用检查完成后，只有实际待调用的任务才校验 journal 和有效池上限。实际 Provider 前按 runId、phase、taskRef 和 prepared fingerprint 的规范 SHA 预留，再写 STARTED；返回响应或可信的已启动结构化失败才记录 observed。仅结果已持久化且已知结束才 finish，未知状态、写入故障或无终态证明的异常保守保留占用，不自动重试。旧入口不采用该预算；完整来源范围仍由 Runtime 核验，不能从此有限接线推断 495 已端到端执行。该调用点已通过17项root串行检查及独立Sol复审，两项Important已按真实反例修复。第二调用点Refiner的显式五参数重载也已通过13项直接检查（含旧重载）及独立Sol审查：同run/精确复用不扣额，实际run生成物理身份，预留拒绝局部保存，未知STARTED保持占用。其新Runtime来源/配置准备仍未接通。
+
+**L/C Runtime保护。** 私有v12保存七字段预算；完整入口集合来自页面生成结果，先于kind／旧子选区／核心范围收窄。实际执行按保存的来源和完整集合重新建立同cohort，并检查有效并发不超过`min(8,maxStarts)`。直接Agent在Corpus加载前按已持久化请求的准确配置artifactId/SHA，单次流式扫描原冻结文件到EOF，严格核重复键和额外JSON；比对七字段以及`normalizedConfig.paths.journalDirectory`的真实目录。公开构造的proof不能扩大额度；原文件同字节复制到另一journal也不能通过。该核验跳过大manifest的物化，但每次scoped执行增加一次完整顺序I/O，尚未测整体收益。两个真实绕过反例、八项新旧执行／保存／重开控制均通过，独立Sol原两Important关闭；不因此宣称R/B、新纠正或全范围语义已验收。
+
+**同一逻辑任务的未知启动保护（修正目标，尚待验收）。** 物理 requestKey 继续绑定 run、phase、taskRef 和实际请求指纹，以便每次授权尝试独立记账；另在同一 v2 预留事件保存 logicalRequestKey，普通阅读只由 phase 与稳定 taskRef 生成，不含 run、提示或模型配置。已有同 logicalRequestKey 且未 finish 的预留时，新 run 也必须在 Provider 前拒绝；其他独立任务仍可占用剩余并发槽。逻辑在途、总额或并发不足属于本次任务的准入阻断，保存未启动的局部结果；不能让预期预留拒绝抛出并抹掉整个批次的独立返回。损坏journal、错误来源/身份仍拒绝受影响范围。已知结束后，新的明确授权尝试可以获得新物理 requestKey，但总额不返还。Store 的两参数预留重载以 requestKey 作为默认逻辑键并仍写入明确字段；新的四kind边界必须传稳定逻辑键。v2事件缺少此字段时拒绝，不从物理请求键伪造跨run逻辑身份。此前v2只有中性夹具记录、没有真实业务调用，旧v1历史合同继续严格读取。纠正逻辑键由稳定记录身份域分隔生成，三次历史和同目标在途限制同时成立。此处只在原 journal 与锁内增加一个小字段和比较，不新建队列、恢复系统或全局缓存。真实反例已确认：总并发仍有空位时，换 run 会重发同一未知 STARTED；不能用“占满所有并发槽”来掩盖这个缺口。
+
+**验收。** 小限额夹具证明跨run/kind/请求变更累加、最后一次允许后下一次零Provider、重开保数、终态失败只释放在途、不确定状态继续占用、错误journal及限额漂移拒绝；配置495/8可绑定，旧401/7仍拒绝。稳定三次旧历史加新纠正仍不能第四次。完整接线还须从真实v12 frozen到两个Provider边界验证；Store单测通过不能冒充运行保护。只使用scripted Provider，核验时新增业务调用为0。
 
 ## 8. 聚合、失败清单与下游
 

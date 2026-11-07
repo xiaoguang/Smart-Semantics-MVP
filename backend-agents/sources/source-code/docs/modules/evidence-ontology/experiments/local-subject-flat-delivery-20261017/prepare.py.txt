@@ -1,0 +1,89 @@
+"""Experiment JSON assembly only; no production adapters or answer rewriting."""
+import copy, hashlib, importlib.util, json, re, shutil, subprocess
+from pathlib import Path
+HERE=Path(__file__).resolve().parent; ROOT=HERE.parents[1]
+assert not (HERE/'business/run.json').exists(),'Cannot rewrite a sent experiment'
+OLD=HERE.parent/'local-subject-ontology-20261017'
+def read(p): return json.loads(p.read_text())
+def write(p,v): p.write_text(json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(',',':')))
+def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+def load(n,p):
+ s=importlib.util.spec_from_file_location(n,p);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+packet=read(OLD/'prepared/B/logical-reading-packet.json')
+original=read(HERE.parent/'source-owned-facts-20261017/prepared/E116/logical-reading-packet.json')
+actual_a=read(OLD/'business/A/response-parsed.json')
+assert actual_a==json.loads((OLD/'business/A/response.txt').read_text())
+for key in original: assert packet[key]==original[key],key
+assert packet['observationStageResult']==actual_a
+catalog=packet['candidateCatalog']; candidates=[x['candidateRef'] for x in catalog['candidates']]
+catalog['candidates']=[{k:v for k,v in x.items() if k not in ('expectedObservationRef','readingItemRef','role','subjectIndex')} for x in catalog['candidates']]
+catalog['manualReview']={k:catalog['manualReview'][k] for k in ('approved','rawResponseSha256')}
+packet['stage']='INLINE_CANDIDATE_MODELING'
+s=read(OLD/'business/B/schema-canonical.json');defs=copy.deepcopy(s['$defs'])
+string={'type':'string','minLength':1}
+def obj(props): return {'type':'object','additionalProperties':False,'properties':props,'required':list(props)}
+def arr(item): return {'type':'array','items':item}
+def ref(name): return {'$ref':'#/$defs/'+name}
+facts=arr({'type':'integer','minimum':0,'maximum':len(packet['sourceFacts'])-1})
+# Existing nine-category semantic fields remain; only identity/address representation changes.
+defs['v5ObjectRef']=copy.deepcopy(string)
+defs['v5RelationRef']=copy.deepcopy(string)
+defs['v5PropertyRef']=copy.deepcopy(string)
+definition=copy.deepcopy(defs['v5Definition'])
+definition['properties']['modelingKind']={'type':'string','enum':['ENTITY','SUBTYPE','ROLE','GENERAL']}
+definition['properties']['factIndices']=facts;definition['required'].append('factIndices')
+defs['inlineDefinition']=definition
+for before,after in [('fromObservationRef','fromEntityRef'),('toObservationRef','toEntityRef')]:
+ defs['relation']['properties'][after]=copy.deepcopy(string)
+ del defs['relation']['properties'][before]
+ defs['relation']['required']=[after if x==before else x for x in defs['relation']['required']]
+defs['inlineCandidateDecision']={'anyOf':[
+ obj({'candidateDisposition':{'type':'string','enum':['RETAINED','CORRECTED']},'definition':ref('inlineDefinition'),'reason':string}),
+ obj({'candidateDisposition':{'type':'string','const':'MERGED'},'representativeCandidateRef':{'type':'string','enum':candidates},'reason':string,'factIndices':facts}),
+ obj({'candidateDisposition':{'type':'string','enum':['EXCLUDED','UNKNOWN']},'reason':string,'factIndices':facts,'limitations':arr(string)})]}
+rootprops={'taskRef':{'type':'string','const':packet['task']['taskRef']},'stage':{'type':'string','const':'INLINE_CANDIDATE_MODELING'},
+ 'candidateDecisions':obj({c:ref('inlineCandidateDecision') for c in candidates}),
+ 'additionalEntities':arr(obj({'localId':string,'definition':ref('inlineDefinition')}))}
+for key in ['ontology','conditions','sourceBindings','valueStages','quantityComparisons','valueSummaries','orderingClaims','unknowns','scopeAssessment']:
+ rootprops[key]=copy.deepcopy(s['properties']['response']['properties'][key])
+schema={'$schema':'https://json-schema.org/draft/2020-12/schema','$id':'urn:sourceanalysis:local-subject-inline-delivery-experiment-v1',**obj(rootprops)}
+# Keep only reachable existing schema definitions; no alternate semantic validator.
+def refs(x):
+ if isinstance(x,dict):
+  if '$ref' in x: yield x['$ref'].split('/')[-1]
+  for v in x.values(): yield from refs(v)
+ elif isinstance(x,list):
+  for v in x: yield from refs(v)
+needed=set(refs(schema));todo=list(needed)
+while todo:
+ for key in refs(defs[todo.pop()]):
+  if key not in needed:needed.add(key);todo.append(key)
+schema['$defs']={k:defs[k] for k in sorted(needed)}
+preflight=load('flat_existing_checks',HERE.parent/'source-owned-facts-20261017/owned_adapter.py')
+assert not preflight.FLOW.V5._provider_schema_errors(schema)
+prompt=ROOT/'docs/modules/evidence-ontology/local-subject-flat-prompts-20261017.md'
+sections={m.group(1):m.group(2).strip() for m in re.finditer(r'^## (COMMON|B|OUTPUT)\n(.*?)(?=^## |\Z)',prompt.read_text(),re.S|re.M)}
+parts=[sections[k] for k in ['COMMON','B','OUTPUT']]
+transport=load('flat_existing_transport',HERE.parent/'source-first-remediation-20261017/row_transport.py')
+wire=transport.encode_packet(packet); assert transport.decode_packet(wire)==packet
+prepared=HERE/'prepared';prepared.mkdir(exist_ok=True)
+for n,v in [('logical-reading-packet.json',packet),('reading-packet.json',wire),('response-schema.json',schema)]:write(prepared/n,v)
+(prepared/'instructions.txt').write_text('\n\n'.join(parts))
+src=HERE/'presenter-input/B';src.mkdir(parents=True,exist_ok=True)
+for n in ['reading-packet.json','response-schema.json','instructions.txt']:shutil.copyfile(prepared/n,src/n)
+previous=HERE.parent/'source-first-remediation-20261017';cp=(previous/'provider-test-classpath.txt').read_text().strip()
+subprocess.run(['/Library/Java/JavaVirtualMachines/openjdk-17.jdk/Contents/Home/bin/java','-cp',str(previous/'response-v4/presenter-classes')+':'+cp,'MeasureFrozenRequests',str(src.parent),str(HERE/'actual')],check=True,cwd=str(ROOT))
+measurement=read(HERE/'actual/measurements.json')[0]
+assert measurement['withinKnownProcessCharacterLimit'] and measurement['withinFrozenInputByteLimit']
+def occurrences(v,t):
+ if v==t:return 1
+ if isinstance(v,dict):return sum(occurrences(x,t) for x in v.values())
+ if isinstance(v,list):return sum(occurrences(x,t) for x in v)
+ return 0
+assert occurrences(packet,actual_a)==1
+breakdown={**measurement,'sourceRawUtf8Bytes':sum(len(x['exactText'].encode()) for x in packet['bodies']),'promptPartBytes':[len(x.encode()) for x in parts],
+ 'candidates':len(candidates),'sourceFieldsPreserved':True,'fullActualAOccursOnce':True,'manualFindingsIncluded':False,'newBusinessCalls':1,'previousABBusinessCalls':2}
+write(HERE/'input-breakdown.json',breakdown)
+freeze={'ready':True,'schemaProfile':schema['$id'],'files':{str(p):sha(p) for p in [Path(__file__),prompt,prepared/'logical-reading-packet.json',prepared/'instructions.txt',prepared/'response-schema.json',HERE/'actual/B/request.txt',HERE/'actual/B/input-canonical.json',HERE/'actual/B/schema-canonical.json',OLD/'business/A/response.txt',OLD/'business/A/response-parsed.json',HERE.parent/'source-owned-facts-20261017/prepared/E116/logical-reading-packet.json']}}
+write(HERE/'freeze.json',freeze)
+print(json.dumps(breakdown,ensure_ascii=False,indent=2))

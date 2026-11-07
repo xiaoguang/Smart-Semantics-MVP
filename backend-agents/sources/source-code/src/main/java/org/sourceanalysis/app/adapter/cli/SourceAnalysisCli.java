@@ -103,9 +103,59 @@ public final class SourceAnalysisCli {
     Objects.requireNonNull(output, "output");
     Objects.requireNonNull(errors, "errors");
     try {
+      if (arguments.length > 0) {
+        switch (arguments[0]) {
+          case "--help", "-h" -> {
+            if (arguments.length != 1) {
+              throw new IllegalArgumentException("discovery arguments are invalid");
+            }
+            output.println("Source Code Analysis Agent");
+            output.println("  source-analysis --help | -h");
+            output.println("  source-analysis --version | -V");
+            output.println("  source-analysis capabilities [--format json]");
+            output.println("  source-analysis --config ABSOLUTE_CONFIG OPERATION [OPTIONS]");
+            output.println("Use capabilities for configured operations and their prerequisites.");
+            output.flush();
+            return 0;
+          }
+          case "--version", "-V" -> {
+            if (arguments.length != 1) {
+              throw new IllegalArgumentException("discovery arguments are invalid");
+            }
+            String version = SourceAnalysisCli.class.getPackage().getImplementationVersion();
+            output.println(
+                version == null || version.isBlank()
+                    ? "Source Code Analysis Agent development (version not embedded)"
+                    : "Source Code Analysis Agent " + version);
+            output.flush();
+            return 0;
+          }
+          case "capabilities" -> {
+            if (arguments.length != 1
+                && !(arguments.length == 3
+                    && "--format".equals(arguments[1])
+                    && "json".equals(arguments[2]))) {
+              throw new IllegalArgumentException("discovery arguments are invalid");
+            }
+            output.println(SourceAnalysisCliCapabilities.json());
+            output.flush();
+            return 0;
+          }
+          default -> {
+            // All other forms go through the existing configured parser.
+          }
+        }
+      }
       ConfiguredArguments configured = ConfiguredArguments.parse(arguments);
       if ("plan-materials".equals(configured.operation())) {
         throw new IllegalArgumentException("configured operation is unsupported");
+      }
+      // Ontology v5 is a separate persisted request branch.  It must be selected before the
+      // historical technical/configured translators so ontology targets never become a second
+      // flag-only technical route.
+      if (OntologyConfiguredRuntime.handles(configured.config())) {
+        return OntologyConfiguredRuntime.execute(
+            configured.config(), configured.operation(), configured.options(), output, errors);
       }
       if (TechnicalAnalysisConfiguredRuntime.isTechnicalOperation(configured.operation())) {
         return TechnicalAnalysisConfiguredRuntime.execute(
@@ -381,6 +431,9 @@ public final class SourceAnalysisCli {
     @Option(names = "--activity-model-batch", paramLabel = "RUN_ID")
     private String activityModelBatchId;
 
+    @Option(names = "--first-round-model-batch", paramLabel = "RUN_ID")
+    private String firstRoundModelBatchId;
+
     private final RepositoryAnalysisAgent agent;
     private final Function<ArtifactId, AnalysisRunRequest> requestFactory;
     private final LocalSourceCapture localSourceCapture;
@@ -450,12 +503,17 @@ public final class SourceAnalysisCli {
     }
 
     private int executeSelectedStep() {
+      AnalysisExecutionIntent intent = selectedIntent();
+      String upstream =
+          "ontology-catalog".equals(targetStep)
+              ? firstRoundModelBatchId
+              : activityModelBatchId;
       AnalysisRunReference executed =
           agent.executeStep(
               new AnalysisStepExecutionRequest(
                   AnalysisRunId.parse(requireRunId()),
-                  selectedIntent(),
-                  activityModelBatchId == null ? null : AnalysisRunId.parse(activityModelBatchId),
+                  intent,
+                  upstream == null ? null : AnalysisRunId.parse(upstream),
                   materialId));
       output.printf("runId=%s%n", executed.runId().value());
       output.printf("lifecycleState=%s%n", executed.lifecycleState());
@@ -469,9 +527,25 @@ public final class SourceAnalysisCli {
       if ("repository-knowledge".equals(targetStep)) {
         return AnalysisExecutionIntent.DISCOVER_PROCESSES;
       }
+      if ("ontology-single".equals(targetStep)) {
+        if (materialId != null || activityModelBatchId != null || firstRoundModelBatchId != null) {
+          throw new CommandLine.ParameterException(
+              new CommandLine(this),
+              "ontology-single cannot use material, Activity, or first-round batch options");
+        }
+        return AnalysisExecutionIntent.RECOGNIZE_ONTOLOGY;
+      }
+      if ("ontology-catalog".equals(targetStep)) {
+        if (materialId != null || activityModelBatchId != null || firstRoundModelBatchId == null) {
+          throw new CommandLine.ParameterException(
+              new CommandLine(this),
+              "ontology-catalog requires --first-round-model-batch only");
+        }
+        return AnalysisExecutionIntent.CONSOLIDATE_ONTOLOGY;
+      }
       throw new CommandLine.ParameterException(
           new CommandLine(this),
-          "execute-step --target must be flow-interpretation or repository-knowledge");
+          "execute-step --target must be flow-interpretation, repository-knowledge, ontology-single, or ontology-catalog");
     }
 
     private int inspect() {

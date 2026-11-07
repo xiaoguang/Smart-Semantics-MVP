@@ -1,0 +1,81 @@
+<style>
+.node[data-support-object] rect {fill:#f1f4f3;stroke:#7b9291;stroke-dasharray:4 3}
+.node .support-role-badge {font-size:10px;fill:#516d6c;pointer-events:none}
+.inventory-review-note {border-left:3px solid #7b9291;padding-left:12px}
+</style>
+<script>
+(()=>{
+ const layer=JSON.parse(document.getElementById('inventory-review-data').textContent);
+ const data=JSON.parse(document.getElementById('business-view-data').textContent);
+ const names=new Map((data.objects||[]).map(o=>[o.id||o.key,o.name]));
+ const selected=new Map(layer.targets.map(t=>[t.objectRef,t]));
+ const label=ref=>names.get(ref)||ref;
+ const p=(box,text)=>{const el=document.createElement('p');el.textContent=text;box.append(el);return el;};
+ const h=(box,text)=>{const el=document.createElement('h4');el.textContent=text;box.append(el);};
+ const button=(box,ref,text)=>{const b=document.createElement('button');b.type='button';b.dataset.open=ref;b.textContent=text||label(ref);box.append(b);return b;};
+ function paint(){
+  for(const node of document.querySelectorAll('#graph [data-node-key]')){
+   const ref=node.dataset.nodeKey;if(!selected.has(ref))continue;
+   node.dataset.supportObject=ref;
+   if(!node.querySelector('[data-support-badge]')){
+    const badge=document.createElementNS('http://www.w3.org/2000/svg','text');badge.dataset.supportBadge='true';
+    badge.classList.add('support-role-badge');badge.setAttribute('text-anchor','middle');badge.setAttribute('y','24');
+    badge.textContent='支持资料 · 归属未定';node.append(badge);
+   }
+  }
+ }
+ let active='';
+ function append(){
+  const holder=document.getElementById('detail');if(!holder||!active||holder.querySelector('[data-inventory-review]'))return;
+  const target=selected.get(active),panels=layer.associationPanels.filter(x=>x.entryObjectRef===active);
+  const sourcePanels=layer.associationPanels.filter(x=>x.supportObjectRef===active);
+  const conditions=layer.conditionContexts.filter(x=>[x.sourceRecordRef,x.partRef,x.wholeRef].includes(active));
+  const held=layer.heldPanelProposals.filter(x=>x.entryObjectRef===active||x.supportObjectRef===active);
+  if(!target&&!panels.length&&!sourcePanels.length&&!conditions.length&&!held.length)return;
+  const box=document.createElement('section');box.dataset.inventoryReview=active;box.className='inventory-review-note';
+  if(target){
+   h(box,'对象身份与归属分别说明');p(box,'定位方式：'+target.identity);
+   p(box,'当前作为支持资料展示；本次没有新增父子归属，也没有认定它不属于任何对象。');
+  }
+  if(panels.length){
+   h(box,'沿原有联系查看支持资料');
+   for(const item of panels){
+    const row=document.createElement('div');row.dataset.associationSupport=item.supportObjectRef;
+    const b=button(row,item.supportObjectRef);b.dataset.supportLink=item.supportObjectRef;
+    p(row,'复用当前目录的关联入口，不代表组成或本体合并。');
+    for(const rel of item.relations)button(row,rel.id||rel.key,rel.name||rel.id||rel.key);
+    box.append(row);
+   }
+  }
+  if(sourcePanels.length){
+   h(box,'相关查看入口');for(const item of sourcePanels)button(box,item.entryObjectRef);
+  }
+  if(conditions.length){
+   h(box,'条件保留在原操作中');p(box,'以下条件从原联系逐项取回，尚未自动认定为组成关系的成立条件。');
+   for(const row of conditions){
+    const d=document.createElement('details');d.dataset.conditionRef=row.conditionRef;
+    const summary=document.createElement('summary');summary.textContent=row.conditionRef+' · 查看原操作和条件';d.append(summary);
+    button(d,row.sourceRecordRef);const value=row.originalCondition;
+    p(d,typeof value==='string'?value:value.when||value.text||value.meaning||JSON.stringify(value));
+    for(const a of row.originalActions){p(d,'原操作：'+(typeof a==='string'?a:a.title||a.meaning||JSON.stringify(a)));}
+    p(d,'本次保留原条件及用途；未新增组成条件判断。');box.append(d);
+   }
+  }
+  for(const item of held){
+   const row=p(box,'原答建议关联查看“'+label(item.supportObjectRef)+'”，但当前目录缺少与“'+label(item.entryObjectRef)+'”的直接关系，本副本未新增该入口。');
+   row.dataset.heldSupport=item.supportObjectRef;
+  }
+  holder.append(box);
+ }
+ const note=document.createElement('p');note.className='lead';note.id='zero-model-experiment-notice';
+ note.textContent='零模型薄验证副本：只整理条件和辅助资料入口，原对象、连线及采用状态保持；未新增库存父归属。';
+ document.querySelector('header').append(note);
+ document.addEventListener('click',event=>{
+  const el=event.target.closest('[data-open],[data-type],[data-node-key],[data-relation-key]');
+  if(el){active=el.dataset.open||el.dataset.type||el.dataset.nodeKey||el.dataset.relationKey||'';queueMicrotask(append);}
+ },true);
+ const detail=document.getElementById('detail');if(detail)new MutationObserver(append).observe(detail,{childList:true});
+ const graph=document.getElementById('graph');if(graph)new MutationObserver(paint).observe(graph,{childList:true});
+ paint();
+})();
+</script>

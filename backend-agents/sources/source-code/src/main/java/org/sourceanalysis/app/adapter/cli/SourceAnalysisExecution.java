@@ -499,13 +499,13 @@ final class SourceAnalysisExecution {
     }
     ObjectNode old = readState(configuration.stateFile(), configuration.canonicalJson());
     AnalysisRunId sourceRunId = AnalysisRunId.parse(stateText(old, "runId"));
-    RepositoryRunStateV3.DiscoveredMaterialCheckpoint discovered =
-        RepositoryRunStateV3.discoverMaterialCheckpoint(
+    LegacyFlowMaterialRunStateCodec.DiscoveredMaterialCheckpoint discovered =
+        LegacyFlowMaterialRunStateCodec.discoverMaterialCheckpoint(
             configuration.runStore(), sourceRunId, configuration.canonicalJson());
     try (RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore())) {
       CanonicalModuleArtifactStore modules = moduleArtifacts(configuration, store);
       CanonicalAnalysisStepArtifactStore steps = stepArtifacts(configuration, store);
-      RepositoryRunStateV3.exportV2ToV3(
+      LegacyFlowMaterialRunStateCodec.exportReviewedFlowMaterials(
           configuration.stateFile(),
           outputState,
           configuration.baseConfigurationSha256().value(),
@@ -516,7 +516,7 @@ final class SourceAnalysisExecution {
           discovered.moduleVersion(),
           configuration.canonicalJson());
       BusinessMaterialBuildResult materials =
-          RepositoryRunStateV3.reopenV3Materials(
+          LegacyFlowMaterialRunStateCodec.reopenFlowMaterials(
               outputState, modules, configuration.canonicalJson());
       output.printf("sourceRunId=%s%n", sourceRunId.value());
       output.printf("businessMaterialCount=%d%n", materials.materialSet().materials().size());
@@ -530,7 +530,7 @@ final class SourceAnalysisExecution {
       AnalysisRunId reuseFromModelBatchId,
       AnalysisRunId requestedRunId,
       PrintWriter output) {
-    RepositoryRunStateV3.SavedState state = loadV3State(configuration);
+    LegacyFlowMaterialRunStateCodec.SavedState state = loadFlowMaterialState(configuration);
     try (RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore())) {
       CanonicalModuleArtifactStore modules = inputModuleArtifacts(configuration, store);
       SelectedSourceBasis verifiedBasis =
@@ -631,8 +631,8 @@ final class SourceAnalysisExecution {
       executeReuseOnlyActivities(configuration, reuseFromModelBatchId, requestedRunId, output);
       return;
     }
-    if (RepositoryRunStateV4.SCHEMA_VERSION.equals(materialStateSchema(configuration))) {
-      executeStep05Activities(
+    if (SavedCodeReadingMaterialRunStateCodec.SCHEMA_VERSION.equals(materialStateSchema(configuration))) {
+      executeCodeReadingActivities(
           configuration,
           reuseFromModelBatchId,
           retryFailedFromModelBatchId,
@@ -644,7 +644,7 @@ final class SourceAnalysisExecution {
     if (retryFailedFromModelBatchId != null || packetId != null) {
       throw failure("STEP05_ACTIVITY_SCOPE_REQUIRES_STEP05_MATERIALS");
     }
-    RepositoryRunStateV3.SavedState state = loadV3State(configuration);
+    LegacyFlowMaterialRunStateCodec.SavedState state = loadFlowMaterialState(configuration);
     try (RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore())) {
       CanonicalModuleArtifactStore inputModules = inputModuleArtifacts(configuration, store);
       CanonicalModuleArtifactStore outputModules = moduleArtifacts(configuration, store);
@@ -732,24 +732,24 @@ final class SourceAnalysisExecution {
       AnalysisRunId reuseFromModelBatchId,
       AnalysisRunId requestedRunId,
       PrintWriter output) {
-    if (!RepositoryRunStateV4.SCHEMA_VERSION.equals(materialStateSchema(configuration))) {
+    if (!SavedCodeReadingMaterialRunStateCodec.SCHEMA_VERSION.equals(materialStateSchema(configuration))) {
       throw failure("STEP05_ACTIVITY_SCOPE_REQUIRES_STEP05_MATERIALS");
     }
-    RepositoryRunStateV4.SavedState state =
-        RepositoryRunStateV4.load(configuration.stateFile(), configuration.canonicalJson());
+    SavedCodeReadingMaterialRunStateCodec.SavedState state =
+        SavedCodeReadingMaterialRunStateCodec.load(configuration.stateFile(), configuration.canonicalJson());
     if (!state.materialProfile().equals(configuration.readingMaterialProfile())) {
       throw failure("MATERIALS_STATE_CONFIGURATION_MISMATCH");
     }
     try (RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore())) {
       CanonicalAnalysisStepArtifactStore sourceSteps = inputStepArtifacts(configuration, store);
       CanonicalModuleArtifactStore outputModules = moduleArtifacts(configuration, store);
-      SelectedSourceBasis verifiedBasis = verifyConfiguredStep05Source(configuration, store, state);
+      SelectedSourceBasis verifiedBasis = verifyConfiguredCodeReadingSource(configuration, store, state);
       if (verifiedBasis != null) {
         requireConfiguredAnalysisSourceBasis(configuration, store, reuseFromModelBatchId);
       }
       ModelJobsConfiguration modelJobs = configuration.requireModelJobsForStorage();
       CodeReadingMaterialSet materials =
-          RepositoryRunStateV4.reopen(
+          SavedCodeReadingMaterialRunStateCodec.reopen(
               configuration.stateFile(), sourceSteps, configuration.canonicalJson());
       java.util.concurrent.atomic.AtomicReference<ActivityExplanationResult> completed =
           new java.util.concurrent.atomic.AtomicReference<>();
@@ -760,7 +760,7 @@ final class SourceAnalysisExecution {
                     || request.exactMaterialId() != null) {
                   throw failure("ANALYSIS_EXECUTION_INTENT_INVALID");
                 }
-                validateStep05ReuseBatch(
+                validateCodeReadingReuseBatch(
                     store, modelJobs, state, request.runId(), reuseFromModelBatchId);
                 AnalysisRunOutput sourceOutput =
                     RunStoreBootstrap.reopenAnalysisRunOutput(store, reuseFromModelBatchId)
@@ -776,7 +776,7 @@ final class SourceAnalysisExecution {
                             activityInputModuleArtifacts(
                                 configuration, store, reuseFromModelBatchId))
                         .reopen(sourceOutput.activityCheckpoint());
-                writeStep05ReuseOnlyModelJobExecutionConfiguration(
+                writeCodeReadingReuseOnlyModelJobExecutionConfiguration(
                     configuration, modelJobs, state, request.runId(), reuseFromModelBatchId);
                 ActivityExplanationResult unpersisted =
                     reuseOnlyHistoricalActivities(
@@ -793,7 +793,7 @@ final class SourceAnalysisExecution {
                         .packetCompletion()
                         .orElseThrow(() -> failure("ACTIVITY_PACKET_COMPLETION_NOT_READY"));
                 org.sourceanalysis.app.artifact.ModulePublicationReference checkpoint =
-                    new ActivityExplanationCheckpointPublisher(outputModules)
+                    activityCheckpointPublisher(configuration, outputModules)
                         .publishStep05(
                             request.runId(),
                             state.readingMaterialCheckpoint(),
@@ -814,7 +814,7 @@ final class SourceAnalysisExecution {
                         unpersisted.unexplainedActivityEntries(),
                         packetCompletion,
                         checkpoint);
-                writeStep05ActivityBatchResult(
+                writeCodeReadingActivityBatchResult(
                     configuration,
                     modelJobs,
                     state,
@@ -827,7 +827,7 @@ final class SourceAnalysisExecution {
                 reportPacketCompletion(output, packetCompletion);
                 completed.set(activities);
                 return withSelectedSourceBasis(
-                    AnalysisRunOutput.step05Activities(
+                    AnalysisRunOutput.codeReadingActivities(
                         state.sourceRunId(),
                         state.readingMaterialCheckpoint(),
                         checkpoint,
@@ -872,7 +872,7 @@ final class SourceAnalysisExecution {
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState materialsState,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
       CodeReadingMaterialSet materials,
       AnalysisRunId sourceBatchId,
       AnalysisRunOutput sourceOutput,
@@ -893,7 +893,7 @@ final class SourceAnalysisExecution {
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState materialsState,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
       CodeReadingMaterialSet materials,
       AnalysisRunId sourceBatchId,
       AnalysisRunOutput sourceOutput,
@@ -906,17 +906,17 @@ final class SourceAnalysisExecution {
       throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
     }
     while (true) {
-      java.util.Optional<Step05ActivityBatchAdoption> adoption =
-          readStep05ActivityBatchAdoption(
+      java.util.Optional<SavedActivityBatchAdoption> adoption =
+          readCodeReadingActivityBatchAdoption(
               modelJobs, materialsState, verifiedBatchId, verifiedOutput, verifiedActivities);
       if (adoption.isEmpty()) {
         break;
       }
-      Step05ActivityBatchAdoption declared = adoption.orElseThrow();
+      SavedActivityBatchAdoption declared = adoption.orElseThrow();
       if (!visited.add(declared.modelBatchId())) {
         throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
       }
-      validateStep05ReuseBatch(
+      validateCodeReadingReuseBatch(
           store, modelJobs, materialsState, verifiedBatchId, declared.modelBatchId());
       AnalysisRunOutput originOutput =
           RunStoreBootstrap.reopenAnalysisRunOutput(store, declared.modelBatchId())
@@ -937,12 +937,12 @@ final class SourceAnalysisExecution {
       verifiedOutput = originOutput;
       verifiedActivities = originActivities;
     }
-    java.util.Optional<Step05ActivityBatchCarryForward> carry =
+    java.util.Optional<SavedActivityBatchCarryForward> carry =
         readStep05ActivityBatchCarryForward(
             modelJobs, materialsState, verifiedBatchId, verifiedOutput, verifiedActivities);
     ActivityExplanationResult audited =
         carry.isPresent()
-            ? auditCarriedStep05Activities(
+            ? auditCarriedCodeReadingActivities(
                 configuration,
                 store,
                 modelJobs,
@@ -966,17 +966,17 @@ final class SourceAnalysisExecution {
         sourceActivities.checkpoint());
   }
 
-  private static ActivityExplanationResult auditCarriedStep05Activities(
+  private static ActivityExplanationResult auditCarriedCodeReadingActivities(
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState materialsState,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
       CodeReadingMaterialSet materials,
       AnalysisRunId batchId,
       ActivityExplanationResult batchActivities,
-      Step05ActivityBatchCarryForward carry,
+      SavedActivityBatchCarryForward carry,
       Set<AnalysisRunId> visited) {
-    validateStep05ReuseBatch(store, modelJobs, materialsState, batchId, carry.modelBatchId());
+    validateCodeReadingReuseBatch(store, modelJobs, materialsState, batchId, carry.modelBatchId());
     AnalysisRunOutput originOutput =
         RunStoreBootstrap.reopenAnalysisRunOutput(store, carry.modelBatchId())
             .orElseThrow(() -> failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID"));
@@ -1022,7 +1022,7 @@ final class SourceAnalysisExecution {
                         : originByPacket.get(item.packetId()))
             .toList();
     if (combined.stream().anyMatch(Objects::isNull)
-        || !sameStep05PacketCompletion(
+        || !sameCodeReadingPacketCompletion(
             JSON.valueToTree(combined), batchActivities.packetCompletion().orElseThrow())) {
       throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
     }
@@ -1089,21 +1089,21 @@ final class SourceAnalysisExecution {
     return selectedById.equals(originById);
   }
 
-  private static java.util.Optional<Step05ActivityBatchAdoption> readStep05ActivityBatchAdoption(
+  private static java.util.Optional<SavedActivityBatchAdoption> readCodeReadingActivityBatchAdoption(
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState materialsState,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
       AnalysisRunId batchId,
       AnalysisRunOutput output,
       ActivityExplanationResult activities) {
     Path path = step05ActivityBatchResultPath(modelJobs, batchId);
     try {
       ObjectNode execution = readModelJobExecutionConfiguration(modelJobs, batchId);
-      requireStep05ModelJobExecutionConfiguration(execution);
+      requireCodeReadingModelJobExecutionConfiguration(execution);
       boolean reuseOnly =
           "REUSE_ONLY".equals(stateText(stateObject(execution, "executionScope"), "mode"));
       if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
         if (reuseOnly
-            || expectsMixedStep05Record(
+            || expectsMixedCodeReadingActivityRecord(
                 execution, activities.packetCompletion().map(List::size).orElse(0))) {
           throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
         }
@@ -1116,8 +1116,8 @@ final class SourceAnalysisExecution {
       ObjectNode record = readState(path, new CanonicalJsonCodec());
       String schemaVersion = stateText(record, "schemaVersion");
       ObjectNode execution = readModelJobExecutionConfiguration(modelJobs, batchId);
-      requireStep05ModelJobExecutionConfiguration(execution);
-      if (expectsMixedStep05Record(
+      requireCodeReadingModelJobExecutionConfiguration(execution);
+      if (expectsMixedCodeReadingActivityRecord(
               execution, activities.packetCompletion().map(List::size).orElse(0))
           != "activity-batch-result-v3".equals(schemaVersion)) {
         throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
@@ -1136,8 +1136,8 @@ final class SourceAnalysisExecution {
                 "totalPacketCount",
                 "unprocessedEntries",
                 "unprocessedEntryCount"));
-        requireStep05ActivityBatchIdentity(record, materialsState, batchId, output);
-        requireStep05ActivityBatchSummary(record);
+        requireCodeReadingActivityBatchIdentity(record, materialsState, batchId, output);
+        requireCodeReadingActivityBatchSummary(record);
         if ("REUSE_ONLY".equals(stateText(stateObject(execution, "executionScope"), "mode"))) {
           throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
         }
@@ -1145,9 +1145,9 @@ final class SourceAnalysisExecution {
       }
       if (!"activity-batch-result-v2".equals(schemaVersion)) {
         if ("activity-batch-result-v3".equals(schemaVersion)) {
-          requireStep05ActivityBatchIdentity(record, materialsState, batchId, output);
-          requireStep05ActivityBatchSummary(record);
-          if (!sameStep05PacketCompletion(
+          requireCodeReadingActivityBatchIdentity(record, materialsState, batchId, output);
+          requireCodeReadingActivityBatchSummary(record);
+          if (!sameCodeReadingPacketCompletion(
               record.path("packetCompletion"), activities.packetCompletion().orElseThrow())) {
             throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
           }
@@ -1174,9 +1174,9 @@ final class SourceAnalysisExecution {
               "totalPacketCount",
               "unprocessedEntries",
               "unprocessedEntryCount"));
-      requireStep05ActivityBatchIdentity(record, materialsState, batchId, output);
-      requireStep05ActivityBatchSummary(record);
-      if (!sameStep05PacketCompletion(
+      requireCodeReadingActivityBatchIdentity(record, materialsState, batchId, output);
+      requireCodeReadingActivityBatchSummary(record);
+      if (!sameCodeReadingPacketCompletion(
           record.path("packetCompletion"), activities.packetCompletion().orElseThrow())) {
         throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
       }
@@ -1189,8 +1189,8 @@ final class SourceAnalysisExecution {
       }
       AnalysisRunId adoptedFrom = AnalysisRunId.parse(stateText(record, "adoptedFromModelBatchId"));
       org.sourceanalysis.app.artifact.ModulePublicationReference adoptedCheckpoint =
-          RepositoryRunStateV3.loadCheckpoint(stateObject(record, "adoptedActivityCheckpoint"));
-      return java.util.Optional.of(new Step05ActivityBatchAdoption(adoptedFrom, adoptedCheckpoint));
+          LegacyFlowMaterialRunStateCodec.loadCheckpoint(stateObject(record, "adoptedActivityCheckpoint"));
+      return java.util.Optional.of(new SavedActivityBatchAdoption(adoptedFrom, adoptedCheckpoint));
     } catch (LauncherException invalid) {
       if ("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID".equals(invalid.code())) {
         throw invalid;
@@ -1201,18 +1201,18 @@ final class SourceAnalysisExecution {
     }
   }
 
-  private static java.util.Optional<Step05ActivityBatchCarryForward>
+  private static java.util.Optional<SavedActivityBatchCarryForward>
       readStep05ActivityBatchCarryForward(
           ModelJobsConfiguration modelJobs,
-          RepositoryRunStateV4.SavedState materialsState,
+          SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
           AnalysisRunId batchId,
           AnalysisRunOutput output,
           ActivityExplanationResult activities) {
     Path path = step05ActivityBatchResultPath(modelJobs, batchId);
     if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
       ObjectNode execution = readModelJobExecutionConfiguration(modelJobs, batchId);
-      requireStep05ModelJobExecutionConfiguration(execution);
-      if (expectsMixedStep05Record(
+      requireCodeReadingModelJobExecutionConfiguration(execution);
+      if (expectsMixedCodeReadingActivityRecord(
           execution, activities.packetCompletion().map(List::size).orElse(0))) {
         throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
       }
@@ -1242,11 +1242,11 @@ final class SourceAnalysisExecution {
               "totalPacketCount",
               "unprocessedEntries",
               "unprocessedEntryCount"));
-      requireStep05ActivityBatchIdentity(record, materialsState, batchId, output);
-      requireStep05ActivityBatchSummary(record);
+      requireCodeReadingActivityBatchIdentity(record, materialsState, batchId, output);
+      requireCodeReadingActivityBatchSummary(record);
       if (!record.path("adoptedFromModelBatchId").isNull()
           || !record.path("adoptedActivityCheckpoint").isNull()
-          || !sameStep05PacketCompletion(
+          || !sameCodeReadingPacketCompletion(
               record.path("packetCompletion"), activities.packetCompletion().orElseThrow())) {
         throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
       }
@@ -1271,7 +1271,7 @@ final class SourceAnalysisExecution {
         throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
       }
       ObjectNode execution = readModelJobExecutionConfiguration(modelJobs, batchId);
-      requireStep05ModelJobExecutionConfiguration(execution);
+      requireCodeReadingModelJobExecutionConfiguration(execution);
       ObjectNode scope = stateObject(execution, "executionScope");
       Set<String> scopedPacketIds = new HashSet<>();
       JsonNode scoped = scope.path("packetIds");
@@ -1292,16 +1292,16 @@ final class SourceAnalysisExecution {
         throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
       }
       return java.util.Optional.of(
-          new Step05ActivityBatchCarryForward(
+          new SavedActivityBatchCarryForward(
               AnalysisRunId.parse(stateText(record, "carriedFromModelBatchId")),
-              RepositoryRunStateV3.loadCheckpoint(stateObject(record, "carriedActivityCheckpoint")),
+              LegacyFlowMaterialRunStateCodec.loadCheckpoint(stateObject(record, "carriedActivityCheckpoint")),
               Set.copyOf(selectedIds)));
     } catch (RuntimeException invalid) {
       throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID", invalid);
     }
   }
 
-  private static boolean expectsMixedStep05Record(ObjectNode execution, int totalPacketCount) {
+  private static boolean expectsMixedCodeReadingActivityRecord(ObjectNode execution, int totalPacketCount) {
     if (!STEP05_MODEL_JOB_EXECUTION_CONFIGURATION_SCHEMA.equals(
             stateText(execution, "schemaVersion"))
         || execution.path("reuseFromModelBatchId").isNull()
@@ -1316,9 +1316,9 @@ final class SourceAnalysisExecution {
         && packetIds.size() < totalPacketCount;
   }
 
-  private static void requireStep05ActivityBatchIdentity(
+  private static void requireCodeReadingActivityBatchIdentity(
       ObjectNode record,
-      RepositoryRunStateV4.SavedState materialsState,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
       AnalysisRunId batchId,
       AnalysisRunOutput output) {
     if (!batchId.value().equals(stateText(record, "modelBatchId"))
@@ -1326,17 +1326,17 @@ final class SourceAnalysisExecution {
         || !materialsState
             .readingMaterialCheckpoint()
             .equals(
-                RepositoryRunStateV4.loadCheckpoint(
+                SavedCodeReadingMaterialRunStateCodec.loadCheckpoint(
                     stateObject(record, "readingMaterialCheckpoint")))
         || !output
             .activityCheckpoint()
             .equals(
-                RepositoryRunStateV3.loadCheckpoint(stateObject(record, "activityCheckpoint")))) {
+                LegacyFlowMaterialRunStateCodec.loadCheckpoint(stateObject(record, "activityCheckpoint")))) {
       throw failure("ACTIVITY_BATCH_RESULT_ADOPTION_INVALID");
     }
   }
 
-  private static void requireStep05ActivityBatchSummary(ObjectNode record) {
+  private static void requireCodeReadingActivityBatchSummary(ObjectNode record) {
     for (String field :
         List.of(
             "totalPacketCount",
@@ -1357,7 +1357,7 @@ final class SourceAnalysisExecution {
     }
   }
 
-  private static boolean sameStep05PacketCompletion(
+  private static boolean sameCodeReadingPacketCompletion(
       JsonNode saved, List<ActivityPacketCompletion> published) {
     if (!saved.isArray() || saved.size() != published.size()) {
       return false;
@@ -1389,11 +1389,11 @@ final class SourceAnalysisExecution {
     }
   }
 
-  private record Step05ActivityBatchAdoption(
+  private record SavedActivityBatchAdoption(
       AnalysisRunId modelBatchId,
       org.sourceanalysis.app.artifact.ModulePublicationReference activityCheckpoint) {}
 
-  private record Step05ActivityBatchCarryForward(
+  private record SavedActivityBatchCarryForward(
       AnalysisRunId modelBatchId,
       org.sourceanalysis.app.artifact.ModulePublicationReference activityCheckpoint,
       Set<String> selectedPacketIds) {}
@@ -1451,22 +1451,22 @@ final class SourceAnalysisExecution {
     }
   }
 
-  private static void executeStep05Activities(
+  private static void executeCodeReadingActivities(
       RepositoryRunConfiguration configuration,
       AnalysisRunId reuseFromModelBatchId,
       AnalysisRunId retryFailedFromModelBatchId,
       String packetId,
       AnalysisRunId requestedRunId,
       PrintWriter output) {
-    RepositoryRunStateV4.SavedState state =
-        RepositoryRunStateV4.load(configuration.stateFile(), configuration.canonicalJson());
+    SavedCodeReadingMaterialRunStateCodec.SavedState state =
+        SavedCodeReadingMaterialRunStateCodec.load(configuration.stateFile(), configuration.canonicalJson());
     if (!state.materialProfile().equals(configuration.readingMaterialProfile())) {
       throw failure("MATERIALS_STATE_CONFIGURATION_MISMATCH");
     }
     try (RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore())) {
       CanonicalAnalysisStepArtifactStore sourceSteps = inputStepArtifacts(configuration, store);
       CanonicalModuleArtifactStore outputModules = moduleArtifacts(configuration, store);
-      SelectedSourceBasis verifiedBasis = verifyConfiguredStep05Source(configuration, store, state);
+      SelectedSourceBasis verifiedBasis = verifyConfiguredCodeReadingSource(configuration, store, state);
       if (verifiedBasis != null) {
         if (reuseFromModelBatchId != null) {
           requireConfiguredAnalysisSourceBasis(configuration, store, reuseFromModelBatchId);
@@ -1479,10 +1479,10 @@ final class SourceAnalysisExecution {
       ModelJobsConfiguration modelJobs = configuration.requireModelJobsForExecution();
       modelJobs.requireActivityCapacity();
       CodeReadingMaterialSet materials =
-          RepositoryRunStateV4.reopen(
+          SavedCodeReadingMaterialRunStateCodec.reopen(
               configuration.stateFile(), sourceSteps, configuration.canonicalJson());
       Set<String> selectedPacketIds =
-          selectedStep05Packets(
+          selectedCodeReadingPackets(
               configuration,
               store,
               outputModules,
@@ -1496,7 +1496,7 @@ final class SourceAnalysisExecution {
       ActivityExplanationResult carryForward =
           reuseFromModelBatchId == null
               ? null
-              : reopenStep05ActivitiesForReuse(configuration, store, state, reuseFromModelBatchId);
+              : reopenCodeReadingActivitiesForReuse(configuration, store, state, reuseFromModelBatchId);
       if (carryForward != null) {
         AnalysisRunOutput reusableOutput =
             RunStoreBootstrap.reopenAnalysisRunOutput(store, reuseFromModelBatchId)
@@ -1507,7 +1507,7 @@ final class SourceAnalysisExecution {
                     .map(CodeReadingMaterialSet.Packet::packetId)
                     .collect(java.util.stream.Collectors.toSet())
                 : selectedPacketIds;
-        if (readStep05ActivityBatchAdoption(
+        if (readCodeReadingActivityBatchAdoption(
                 modelJobs, state, reuseFromModelBatchId, reusableOutput, carryForward)
             .isPresent()) {
           boolean completedAdoptedPacketSelected =
@@ -1549,9 +1549,9 @@ final class SourceAnalysisExecution {
                     || request.exactMaterialId() != null) {
                   throw failure("ANALYSIS_EXECUTION_INTENT_INVALID");
                 }
-                validateStep05ReuseBatch(
+                validateCodeReadingReuseBatch(
                     store, modelJobs, state, request.runId(), reuseFromModelBatchId);
-                writeStep05ModelJobExecutionConfiguration(
+                writeCodeReadingModelJobExecutionConfiguration(
                     configuration,
                     modelJobs,
                     state,
@@ -1583,7 +1583,7 @@ final class SourceAnalysisExecution {
                         .packetCompletion()
                         .orElseThrow(() -> failure("ACTIVITY_PACKET_COMPLETION_NOT_READY"));
                 org.sourceanalysis.app.artifact.ModulePublicationReference checkpoint =
-                    new ActivityExplanationCheckpointPublisher(outputModules)
+                    activityCheckpointPublisher(configuration, outputModules)
                         .publishStep05(
                             request.runId(),
                             state.readingMaterialCheckpoint(),
@@ -1610,7 +1610,7 @@ final class SourceAnalysisExecution {
                         && selectedPacketIds.size() < materials.packets().size();
                 ObjectNode batchResult =
                     mixedRetry
-                        ? writeStep05ActivityBatchResult(
+                        ? writeCodeReadingActivityBatchResult(
                             configuration,
                             modelJobs,
                             state,
@@ -1622,7 +1622,7 @@ final class SourceAnalysisExecution {
                             null,
                             reuseFromModelBatchId,
                             carryForward.checkpoint())
-                        : writeStep05ActivityBatchResult(
+                        : writeCodeReadingActivityBatchResult(
                             configuration,
                             modelJobs,
                             state,
@@ -1653,7 +1653,7 @@ final class SourceAnalysisExecution {
                     step05ActivityBatchComplete(
                         materials.coverage(), activities.coverage(), packetCompletion);
                 return withSelectedSourceBasis(
-                    AnalysisRunOutput.step05Activities(
+                    AnalysisRunOutput.codeReadingActivities(
                         state.sourceRunId(),
                         state.readingMaterialCheckpoint(),
                         checkpoint,
@@ -1788,15 +1788,15 @@ final class SourceAnalysisExecution {
             "activity-batch-" + sha256(batchId.value().getBytes(StandardCharsets.UTF_8)) + ".json");
   }
 
-  private static ObjectNode writeStep05ActivityBatchResult(
+  private static ObjectNode writeCodeReadingActivityBatchResult(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState state,
+      SavedCodeReadingMaterialRunStateCodec.SavedState state,
       AnalysisRunId batchId,
       CodeReadingMaterialSet materials,
       ActivityExplanationResult activities,
       Set<String> selectedPacketIds) {
-    return writeStep05ActivityBatchResult(
+    return writeCodeReadingActivityBatchResult(
         configuration,
         modelJobs,
         state,
@@ -1808,17 +1808,17 @@ final class SourceAnalysisExecution {
         null);
   }
 
-  private static ObjectNode writeStep05ActivityBatchResult(
+  private static ObjectNode writeCodeReadingActivityBatchResult(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState state,
+      SavedCodeReadingMaterialRunStateCodec.SavedState state,
       AnalysisRunId batchId,
       CodeReadingMaterialSet materials,
       ActivityExplanationResult activities,
       Set<String> selectedPacketIds,
       AnalysisRunId adoptedFromModelBatchId,
       org.sourceanalysis.app.artifact.ModulePublicationReference adoptedActivityCheckpoint) {
-    return writeStep05ActivityBatchResult(
+    return writeCodeReadingActivityBatchResult(
         configuration,
         modelJobs,
         state,
@@ -1832,10 +1832,10 @@ final class SourceAnalysisExecution {
         null);
   }
 
-  private static ObjectNode writeStep05ActivityBatchResult(
+  private static ObjectNode writeCodeReadingActivityBatchResult(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState state,
+      SavedCodeReadingMaterialRunStateCodec.SavedState state,
       AnalysisRunId batchId,
       CodeReadingMaterialSet materials,
       ActivityExplanationResult activities,
@@ -1859,8 +1859,8 @@ final class SourceAnalysisExecution {
     result.put("sourceRunId", state.sourceRunId().value());
     result.set(
         "readingMaterialCheckpoint",
-        RepositoryRunStateV4.checkpointJson(state.readingMaterialCheckpoint()));
-    result.set("activityCheckpoint", RepositoryRunStateV3.checkpointJson(activities.checkpoint()));
+        SavedCodeReadingMaterialRunStateCodec.checkpointJson(state.readingMaterialCheckpoint()));
+    result.set("activityCheckpoint", LegacyFlowMaterialRunStateCodec.checkpointJson(activities.checkpoint()));
     result.set(
         "packetCompletion",
         JSON.valueToTree(
@@ -1874,7 +1874,7 @@ final class SourceAnalysisExecution {
       result.put("adoptedFromModelBatchId", adoptedFromModelBatchId.value());
       result.set(
           "adoptedActivityCheckpoint",
-          RepositoryRunStateV3.checkpointJson(adoptedActivityCheckpoint));
+          LegacyFlowMaterialRunStateCodec.checkpointJson(adoptedActivityCheckpoint));
     }
     if (carriedFromModelBatchId != null) {
       if (selectedPacketIds.isEmpty() || selectedPacketIds.size() >= materials.packets().size()) {
@@ -1883,7 +1883,7 @@ final class SourceAnalysisExecution {
       result.put("carriedFromModelBatchId", carriedFromModelBatchId.value());
       result.set(
           "carriedActivityCheckpoint",
-          RepositoryRunStateV3.checkpointJson(carriedActivityCheckpoint));
+          LegacyFlowMaterialRunStateCodec.checkpointJson(carriedActivityCheckpoint));
       ArrayNode selected = result.putArray("selectedPacketIds");
       selectedPacketIds.stream().sorted().forEach(selected::add);
     }
@@ -2021,12 +2021,12 @@ final class SourceAnalysisExecution {
         .forEach(details::add);
   }
 
-  private static Set<String> selectedStep05Packets(
+  private static Set<String> selectedCodeReadingPackets(
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
       CanonicalModuleArtifactStore outputModules,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState state,
+      SavedCodeReadingMaterialRunStateCodec.SavedState state,
       CodeReadingMaterialSet materials,
       AnalysisRunId reuseFrom,
       AnalysisRunId requestedRunId,
@@ -2035,7 +2035,7 @@ final class SourceAnalysisExecution {
     if (retryFrom == null) {
       return selectedInitialPackets(packetId);
     }
-    validateStep05ReuseBatch(store, modelJobs, state, requestedRunId, retryFrom);
+    validateCodeReadingReuseBatch(store, modelJobs, state, requestedRunId, retryFrom);
     AnalysisRunOutput prior =
         RunStoreBootstrap.reopenAnalysisRunOutput(store, retryFrom)
             .orElseThrow(() -> failure("ACTIVITY_RETRY_SOURCE_OUTPUT_MISSING"));
@@ -2048,7 +2048,7 @@ final class SourceAnalysisExecution {
                 activityInputModuleArtifacts(configuration, store, retryFrom))
             .reopen(prior.activityCheckpoint());
     if (reuseFrom != null) {
-      validateStep05ReuseBatch(store, modelJobs, state, requestedRunId, reuseFrom);
+      validateCodeReadingReuseBatch(store, modelJobs, state, requestedRunId, reuseFrom);
       AnalysisRunOutput reuseOutput =
           RunStoreBootstrap.reopenAnalysisRunOutput(store, reuseFrom)
               .orElseThrow(() -> failure("MODEL_REUSE_SOURCE_OUTPUT_MISSING"));
@@ -2081,10 +2081,10 @@ final class SourceAnalysisExecution {
             : expandSharedEntryPackets(materials.coverage(), Set.of(packetId)));
   }
 
-  private static ActivityExplanationResult reopenStep05ActivitiesForReuse(
+  private static ActivityExplanationResult reopenCodeReadingActivitiesForReuse(
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
-      RepositoryRunStateV4.SavedState state,
+      SavedCodeReadingMaterialRunStateCodec.SavedState state,
       AnalysisRunId reuseFrom) {
     AnalysisRunOutput output =
         RunStoreBootstrap.reopenAnalysisRunOutput(store, reuseFrom)
@@ -2208,10 +2208,10 @@ final class SourceAnalysisExecution {
     return java.util.Collections.unmodifiableSet(selected);
   }
 
-  static SelectedSourceBasis verifyConfiguredStep05Source(
+  static SelectedSourceBasis verifyConfiguredCodeReadingSource(
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
-      RepositoryRunStateV4.SavedState state) {
+      SavedCodeReadingMaterialRunStateCodec.SavedState state) {
     if (configuration.sourceSelection() != null) {
       SelectedSourceBasis expectedBasis =
           requireConfiguredAnalysisSourceBasis(configuration, store, state.sourceRunId());
@@ -2247,8 +2247,8 @@ final class SourceAnalysisExecution {
       String focusQuestion,
       AnalysisRunId requestedRunId,
       PrintWriter output) {
-    if (RepositoryRunStateV4.SCHEMA_VERSION.equals(materialStateSchema(configuration))) {
-      executeStep05BusinessProcesses(
+    if (SavedCodeReadingMaterialRunStateCodec.SCHEMA_VERSION.equals(materialStateSchema(configuration))) {
+      executeCodeReadingBusinessProcesses(
           configuration,
           activityModelBatchId,
           reuseFromModelBatchId,
@@ -2258,7 +2258,7 @@ final class SourceAnalysisExecution {
           output);
       return;
     }
-    RepositoryRunStateV3.SavedState materialState = loadV3State(configuration);
+    LegacyFlowMaterialRunStateCodec.SavedState materialState = loadFlowMaterialState(configuration);
     try (RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore())) {
       CanonicalModuleArtifactStore inputModules = inputModuleArtifacts(configuration, store);
       CanonicalModuleArtifactStore outputModules = moduleArtifacts(configuration, store);
@@ -2343,6 +2343,7 @@ final class SourceAnalysisExecution {
                             artifactControls(outputRequest),
                             execution,
                             readingRequest.profile())
+                        .withSemanticPublication(configuration.usesSemanticBusinessPublications())
                         .execute(readingRequest);
                 completedProcesses.set(result);
                 return withSelectedSourceBasis(
@@ -2390,7 +2391,7 @@ final class SourceAnalysisExecution {
     }
   }
 
-  private static void executeStep05BusinessProcesses(
+  private static void executeCodeReadingBusinessProcesses(
       RepositoryRunConfiguration configuration,
       AnalysisRunId activityModelBatchId,
       AnalysisRunId reuseFromModelBatchId,
@@ -2401,15 +2402,15 @@ final class SourceAnalysisExecution {
     if (catalogFromModelBatchId != null) {
       throw failure("PROCESS_CATALOG_INPUT_REQUIRES_MATCHING_ACTIVITY_SOURCE");
     }
-    RepositoryRunStateV4.SavedState state =
-        RepositoryRunStateV4.load(configuration.stateFile(), configuration.canonicalJson());
+    SavedCodeReadingMaterialRunStateCodec.SavedState state =
+        SavedCodeReadingMaterialRunStateCodec.load(configuration.stateFile(), configuration.canonicalJson());
     if (!state.materialProfile().equals(configuration.readingMaterialProfile())) {
       throw failure("MATERIALS_STATE_CONFIGURATION_MISMATCH");
     }
     try (RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore())) {
       CanonicalAnalysisStepArtifactStore inputSteps = inputStepArtifacts(configuration, store);
       CanonicalModuleArtifactStore outputModules = moduleArtifacts(configuration, store);
-      SelectedSourceBasis verifiedBasis = verifyConfiguredStep05Source(configuration, store, state);
+      SelectedSourceBasis verifiedBasis = verifyConfiguredCodeReadingSource(configuration, store, state);
       if (verifiedBasis != null) {
         requireConfiguredAnalysisSourceBasis(configuration, store, activityModelBatchId);
         if (reuseFromModelBatchId != null) {
@@ -2418,7 +2419,7 @@ final class SourceAnalysisExecution {
       }
       ModelJobsConfiguration modelJobs = configuration.requireModelJobsForExecution();
       CodeReadingMaterialSet materials =
-          RepositoryRunStateV4.reopen(
+          SavedCodeReadingMaterialRunStateCodec.reopen(
               configuration.stateFile(), inputSteps, configuration.canonicalJson());
       java.util.concurrent.atomic.AtomicReference<BusinessProcessWorkflowResult> completed =
           new java.util.concurrent.atomic.AtomicReference<>();
@@ -2429,10 +2430,10 @@ final class SourceAnalysisExecution {
                     || !activityModelBatchId.equals(request.upstreamRunId())) {
                   throw failure("ANALYSIS_EXECUTION_INTENT_INVALID");
                 }
-                validateStep05ReuseBatch(
+                validateCodeReadingReuseBatch(
                     store, modelJobs, state, request.runId(), reuseFromModelBatchId);
                 ProcessDiscoveryRequest readingRequest =
-                    assembleStep05ProcessDiscoveryRequest(
+                    assembleCodeReadingProcessDiscoveryRequest(
                         configuration,
                         store,
                         outputModules,
@@ -2444,9 +2445,9 @@ final class SourceAnalysisExecution {
                         focusQuestion);
                 validateProcessReuseActivity(
                     modelJobs, readingRequest.activities().checkpoint(), reuseFromModelBatchId);
-                validateStep05ProcessReuseReadingInputs(
+                validateCodeReadingProcessReuseInputs(
                     configuration, modelJobs, reuseFromModelBatchId, readingRequest);
-                writeStep05ProcessModelJobExecutionConfiguration(
+                writeCodeReadingProcessModelJobExecutionConfiguration(
                     configuration,
                     modelJobs,
                     state,
@@ -2470,10 +2471,11 @@ final class SourceAnalysisExecution {
                             artifactControls(outputRequest),
                             execution,
                             readingRequest.profile())
+                        .withSemanticPublication(configuration.usesSemanticBusinessPublications())
                         .execute(readingRequest);
                 completed.set(result);
                 return withSelectedSourceBasis(
-                    AnalysisRunOutput.step05Processes(
+                    AnalysisRunOutput.codeReadingProcesses(
                         state.sourceRunId(),
                         state.readingMaterialCheckpoint(),
                         readingRequest.activities().checkpoint(),
@@ -2515,12 +2517,12 @@ final class SourceAnalysisExecution {
     }
   }
 
-  static ProcessDiscoveryRequest assembleStep05ProcessDiscoveryRequest(
+  static ProcessDiscoveryRequest assembleCodeReadingProcessDiscoveryRequest(
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
       CanonicalModuleArtifactStore activityModules,
       CanonicalAnalysisStepArtifactStore inputSteps,
-      RepositoryRunStateV4.SavedState materialState,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materialState,
       CodeReadingMaterialSet materials,
       AnalysisRunId activityModelBatchId,
       AnalysisRunId outputRunId,
@@ -2565,7 +2567,7 @@ final class SourceAnalysisExecution {
       CanonicalModuleArtifactStore inputModules,
       CanonicalAnalysisStepArtifactStore analysisSteps,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV3.SavedState materialState,
+      LegacyFlowMaterialRunStateCodec.SavedState materialState,
       AnalysisRunId activityModelBatchId,
       AnalysisRunId outputRunId,
       AnalysisRunId catalogFromModelBatchId,
@@ -2629,13 +2631,13 @@ final class SourceAnalysisExecution {
     ObjectNode execution = readModelJobExecutionConfiguration(modelJobs, reuseFromModelBatchId);
     JsonNode saved = execution.path("activityCheckpoint");
     if (!saved.isObject()
-        || !activityCheckpoint.equals(RepositoryRunStateV3.loadCheckpoint((ObjectNode) saved))) {
+        || !activityCheckpoint.equals(LegacyFlowMaterialRunStateCodec.loadCheckpoint((ObjectNode) saved))) {
       throw failure("MODEL_REUSE_ACTIVITY_MISMATCH");
     }
   }
 
   static VerifiedSourceInventoryReference processSourceInventory(
-      CanonicalAnalysisStepArtifactStore analysisSteps, RepositoryRunStateV3.SavedState materials) {
+      CanonicalAnalysisStepArtifactStore analysisSteps, LegacyFlowMaterialRunStateCodec.SavedState materials) {
     ReopenedAnalysisStepPublication flows =
         analysisSteps.reopen(materials.businessFlows().publication());
     if (!materials.businessFlows().publication().equals(flows.reference())
@@ -2660,7 +2662,7 @@ final class SourceAnalysisExecution {
       RunStoreHandle store,
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV3.SavedState materials,
+      LegacyFlowMaterialRunStateCodec.SavedState materials,
       org.sourceanalysis.app.artifact.ModulePublicationReference activityCheckpoint,
       AnalysisRunId catalogFromModelBatchId) {
     if (catalogFromModelBatchId == null) {
@@ -2682,10 +2684,10 @@ final class SourceAnalysisExecution {
           || !materials
               .materialsCheckpoint()
               .equals(
-                  RepositoryRunStateV3.loadCheckpoint(
+                  LegacyFlowMaterialRunStateCodec.loadCheckpoint(
                       stateObject(execution, "materialsCheckpoint")))
           || !activityCheckpoint.equals(
-              RepositoryRunStateV3.loadCheckpoint(stateObject(execution, "activityCheckpoint")))) {
+              LegacyFlowMaterialRunStateCodec.loadCheckpoint(stateObject(execution, "activityCheckpoint")))) {
         throw failure("PROCESS_CATALOG_INPUT_MISMATCH");
       }
     } catch (LauncherException invalid) {
@@ -2726,7 +2728,7 @@ final class SourceAnalysisExecution {
     }
   }
 
-  static void validateStep05ProcessReuseReadingInputs(
+  static void validateCodeReadingProcessReuseInputs(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
       AnalysisRunId reuseFromModelBatchId,
@@ -2735,7 +2737,7 @@ final class SourceAnalysisExecution {
       return;
     }
     ObjectNode execution = readModelJobExecutionConfiguration(modelJobs, reuseFromModelBatchId);
-    requireStep05ModelJobExecutionConfiguration(execution);
+    requireCodeReadingModelJobExecutionConfiguration(execution);
     if (!"BUSINESS_PROCESSES".equals(stateText(stateObject(execution, "executionScope"), "mode"))
         || !sourceInventoryReferenceJson(readingRequest.sourceInventoryReference())
             .equals(execution.path("sourceInventoryReference"))
@@ -3040,10 +3042,10 @@ final class SourceAnalysisExecution {
     }
   }
 
-  static RepositoryRunStateV3.SavedState loadV3State(RepositoryRunConfiguration configuration) {
-    RepositoryRunStateV3.SavedState state;
+  static LegacyFlowMaterialRunStateCodec.SavedState loadFlowMaterialState(RepositoryRunConfiguration configuration) {
+    LegacyFlowMaterialRunStateCodec.SavedState state;
     try {
-      state = RepositoryRunStateV3.load(configuration.stateFile(), configuration.canonicalJson());
+      state = LegacyFlowMaterialRunStateCodec.load(configuration.stateFile(), configuration.canonicalJson());
     } catch (IllegalArgumentException invalid) {
       if (invalid.getMessage() != null
           && invalid.getMessage().startsWith("MATERIALS_STATE_V3_INVALID")) {
@@ -3188,7 +3190,7 @@ final class SourceAnalysisExecution {
   static SelectedSourceBasis verifyConfiguredMaterialSource(
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
-      RepositoryRunStateV3.SavedState state) {
+      LegacyFlowMaterialRunStateCodec.SavedState state) {
     if (configuration.sourceSelection() != null) {
       SelectedSourceBasis expectedBasis =
           requireConfiguredAnalysisSourceBasis(configuration, store, state.sourceRunId());
@@ -3197,7 +3199,7 @@ final class SourceAnalysisExecution {
       return requireMaterialProvenance(
           expectedBasis,
           () -> {
-            RepositoryRunStateV3.verifyMaterialLink(state, steps, modules);
+            LegacyFlowMaterialRunStateCodec.verifyMaterialLink(state, steps, modules);
             return actualLegacyMaterialBasis(
                 configuration, steps, processSourceInventory(steps, state));
           });
@@ -3208,7 +3210,7 @@ final class SourceAnalysisExecution {
     RegisteredSourceCapture capture =
         new LocalGitSourceRegistry(configuration.captureWorkspace())
             .reopen(source.request().sourceRegistrationId());
-    RepositoryRunStateV3.verifyConfiguredSource(
+    LegacyFlowMaterialRunStateCodec.verifyConfiguredSource(
         state,
         source.request().sourceRegistrationId(),
         capture,
@@ -3224,8 +3226,8 @@ final class SourceAnalysisExecution {
   private static void verifySavedM10MaterialLink(
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
-      RepositoryRunStateV3.SavedState state) {
-    RepositoryRunStateV3.verifyMaterialLink(
+      LegacyFlowMaterialRunStateCodec.SavedState state) {
+    LegacyFlowMaterialRunStateCodec.verifyMaterialLink(
         state,
         inputStepArtifacts(configuration, store),
         inputModuleArtifacts(configuration, store));
@@ -3276,7 +3278,7 @@ final class SourceAnalysisExecution {
   static void validateReuseBatch(
       RunStoreHandle store,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV3.SavedState materials,
+      LegacyFlowMaterialRunStateCodec.SavedState materials,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId) {
     if (reuseFromModelBatchId == null) {
@@ -3301,16 +3303,16 @@ final class SourceAnalysisExecution {
         || !materials
             .materialsCheckpoint()
             .equals(
-                RepositoryRunStateV3.loadCheckpoint(
+                LegacyFlowMaterialRunStateCodec.loadCheckpoint(
                     stateObject(execution, "materialsCheckpoint")))) {
       throw failure("MODEL_REUSE_MATERIALS_MISMATCH");
     }
   }
 
-  static void validateStep05ReuseBatch(
+  static void validateCodeReadingReuseBatch(
       RunStoreHandle store,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState materials,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId) {
     if (reuseFromModelBatchId == null) {
@@ -3326,26 +3328,26 @@ final class SourceAnalysisExecution {
       throw failure("MODEL_REUSE_SOURCE_NOT_STOPPED");
     }
     ObjectNode prior = readModelJobExecutionConfiguration(modelJobs, reuseFromModelBatchId);
-    requireStep05ModelJobExecutionConfiguration(prior);
+    requireCodeReadingModelJobExecutionConfiguration(prior);
     if (!materials.sourceRunId().value().equals(stateText(prior, "sourceRunId"))
         || !materials
             .readingMaterialCheckpoint()
             .equals(
-                RepositoryRunStateV4.loadCheckpoint(
+                SavedCodeReadingMaterialRunStateCodec.loadCheckpoint(
                     stateObject(prior, "readingMaterialCheckpoint")))) {
       throw failure("MODEL_REUSE_MATERIALS_MISMATCH");
     }
   }
 
-  private static void writeStep05ModelJobExecutionConfiguration(
+  private static void writeCodeReadingModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState materials,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId,
       AnalysisRunId retryFailedFromModelBatchId,
       Set<String> selectedPacketIds) {
-    writeStep05ModelJobExecutionConfiguration(
+    writeCodeReadingModelJobExecutionConfiguration(
         configuration,
         modelJobs,
         materials,
@@ -3357,13 +3359,13 @@ final class SourceAnalysisExecution {
         selectedPacketIds);
   }
 
-  private static void writeStep05ReuseOnlyModelJobExecutionConfiguration(
+  private static void writeCodeReadingReuseOnlyModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState materials,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId) {
-    writeStep05ModelJobExecutionConfiguration(
+    writeCodeReadingModelJobExecutionConfiguration(
         configuration,
         modelJobs,
         materials,
@@ -3375,10 +3377,10 @@ final class SourceAnalysisExecution {
         Set.of());
   }
 
-  private static void writeStep05ModelJobExecutionConfiguration(
+  private static void writeCodeReadingModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState materials,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId,
       AnalysisRunId retryFailedFromModelBatchId,
@@ -3391,7 +3393,7 @@ final class SourceAnalysisExecution {
     record.put("sourceRunId", materials.sourceRunId().value());
     record.set(
         "readingMaterialCheckpoint",
-        RepositoryRunStateV4.checkpointJson(materials.readingMaterialCheckpoint()));
+        SavedCodeReadingMaterialRunStateCodec.checkpointJson(materials.readingMaterialCheckpoint()));
     record.put("materialBasisSha256", materials.materialBasisSha256());
     if (reuseFromModelBatchId == null) {
       record.putNull("reuseFromModelBatchId");
@@ -3427,10 +3429,10 @@ final class SourceAnalysisExecution {
         "MODEL_EXECUTION_CONFIGURATION_WRITE_FAILED");
   }
 
-  static void writeStep05ProcessModelJobExecutionConfiguration(
+  static void writeCodeReadingProcessModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState materials,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
       ProcessDiscoveryRequest readingRequest,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId) {
@@ -3449,11 +3451,11 @@ final class SourceAnalysisExecution {
     record.put("sourceRunId", materials.sourceRunId().value());
     record.set(
         "readingMaterialCheckpoint",
-        RepositoryRunStateV4.checkpointJson(materials.readingMaterialCheckpoint()));
+        SavedCodeReadingMaterialRunStateCodec.checkpointJson(materials.readingMaterialCheckpoint()));
     record.put("materialBasisSha256", materials.materialBasisSha256());
     record.set(
         "activityCheckpoint",
-        RepositoryRunStateV3.checkpointJson(readingRequest.activities().checkpoint()));
+        LegacyFlowMaterialRunStateCodec.checkpointJson(readingRequest.activities().checkpoint()));
     if (reuseFromModelBatchId == null) {
       record.putNull("reuseFromModelBatchId");
     } else {
@@ -3504,7 +3506,7 @@ final class SourceAnalysisExecution {
     return value;
   }
 
-  private static void requireStep05ModelJobExecutionConfiguration(ObjectNode execution) {
+  private static void requireCodeReadingModelJobExecutionConfiguration(ObjectNode execution) {
     String schemaVersion = stateText(execution, "schemaVersion");
     boolean current = STEP05_MODEL_JOB_EXECUTION_CONFIGURATION_SCHEMA.equals(schemaVersion);
     if (!current
@@ -3687,7 +3689,7 @@ final class SourceAnalysisExecution {
   static void writeModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV3.SavedState materials,
+      LegacyFlowMaterialRunStateCodec.SavedState materials,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId,
       String scopeMode,
@@ -3699,7 +3701,7 @@ final class SourceAnalysisExecution {
     record.put("sourceRunId", materials.sourceRunId().value());
     record.set(
         "materialsCheckpoint",
-        RepositoryRunStateV3.checkpointJson(materials.materialsCheckpoint()));
+        LegacyFlowMaterialRunStateCodec.checkpointJson(materials.materialsCheckpoint()));
     if (reuseFromModelBatchId == null) {
       record.putNull("reuseFromModelBatchId");
     } else {
@@ -3730,7 +3732,7 @@ final class SourceAnalysisExecution {
   static void writeProcessModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV3.SavedState materials,
+      LegacyFlowMaterialRunStateCodec.SavedState materials,
       org.sourceanalysis.app.artifact.ModulePublicationReference activityCheckpoint,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId) {
@@ -3740,8 +3742,8 @@ final class SourceAnalysisExecution {
     record.put("sourceRunId", materials.sourceRunId().value());
     record.set(
         "materialsCheckpoint",
-        RepositoryRunStateV3.checkpointJson(materials.materialsCheckpoint()));
-    record.set("activityCheckpoint", RepositoryRunStateV3.checkpointJson(activityCheckpoint));
+        LegacyFlowMaterialRunStateCodec.checkpointJson(materials.materialsCheckpoint()));
+    record.set("activityCheckpoint", LegacyFlowMaterialRunStateCodec.checkpointJson(activityCheckpoint));
     if (reuseFromModelBatchId == null) {
       record.putNull("reuseFromModelBatchId");
     } else {
@@ -3777,7 +3779,7 @@ final class SourceAnalysisExecution {
   static void writeProcessModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV3.SavedState materials,
+      LegacyFlowMaterialRunStateCodec.SavedState materials,
       org.sourceanalysis.app.artifact.ModulePublicationReference activityCheckpoint,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId,
@@ -3802,8 +3804,8 @@ final class SourceAnalysisExecution {
     record.put("sourceRunId", materials.sourceRunId().value());
     record.set(
         "materialsCheckpoint",
-        RepositoryRunStateV3.checkpointJson(materials.materialsCheckpoint()));
-    record.set("activityCheckpoint", RepositoryRunStateV3.checkpointJson(activityCheckpoint));
+        LegacyFlowMaterialRunStateCodec.checkpointJson(materials.materialsCheckpoint()));
+    record.set("activityCheckpoint", LegacyFlowMaterialRunStateCodec.checkpointJson(activityCheckpoint));
     if (reuseFromModelBatchId == null) {
       record.putNull("reuseFromModelBatchId");
     } else {
@@ -4382,6 +4384,12 @@ final class SourceAnalysisExecution {
       throw failure("CONFIGURATION_INVALID");
     }
     return List.copyOf(selected);
+  }
+
+  private static ActivityExplanationCheckpointPublisher activityCheckpointPublisher(
+      RepositoryRunConfiguration configuration, CanonicalModuleArtifactStore outputModules) {
+    ActivityExplanationCheckpointPublisher publisher = new ActivityExplanationCheckpointPublisher(outputModules);
+    return configuration.usesSemanticBusinessPublications() ? publisher.withSemanticPublication() : publisher;
   }
 
   static CanonicalArtifactPolicyRegistry loadPolicies(

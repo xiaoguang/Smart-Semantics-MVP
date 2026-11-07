@@ -49,8 +49,6 @@ public final class PersistenceMaterialPublisher {
   private static final String PRODUCER = "persistence-analysis-v1";
   private static final String TECHNICAL_MODULE_VERSION = "v2";
   private static final String TECHNICAL_PRODUCER = "persistence-analysis-v2";
-  private static final String TECHNICAL_V3_MODULE_VERSION = "v3";
-  private static final String TECHNICAL_V3_PRODUCER = "persistence-analysis-v3";
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private static final Comparator<String> UTF8_ORDER = PersistenceMaterialPublisher::compareUtf8;
 
@@ -102,7 +100,7 @@ public final class PersistenceMaterialPublisher {
               AnalysisStepKey.PROVEN_CODE_FACTS,
               4,
               "persistence-analysis");
-      CanonicalModulePayload payload = indexPayload(index, PRODUCER, SCHEMA_VERSION);
+      CanonicalModulePayload payload = indexPayload(index, PRODUCER);
       List<ArtifactReference> upstream =
           upstreamPayloadReferences(sourceStep, discoveryStep, navigationStep);
       var module =
@@ -156,57 +154,15 @@ public final class PersistenceMaterialPublisher {
       org.sourceanalysis.app.artifact.AnalysisRunId destinationRunId,
       VerifiedSourceInventoryReference source,
       ApplicationDiscoveryReference discovery,
-      ArtifactControls r1Controls,
-      ArtifactControls r2Controls,
+      ArtifactControls collectionControls,
+      ArtifactControls persistenceControls,
       PersistenceMaterialIndex index) {
-    return publishTechnicalVersioned(
-        destinationRunId,
-        source,
-        discovery,
-        r1Controls,
-        r2Controls,
-        index,
-        TECHNICAL_MODULE_VERSION,
-        TECHNICAL_PRODUCER,
-        SCHEMA_VERSION);
-  }
-
-  /** Installs the v3 technical producer, whose persisted index schema is v2. */
-  public AnalysisStepPublicationReference publishTechnicalV3(
-      org.sourceanalysis.app.artifact.AnalysisRunId destinationRunId,
-      VerifiedSourceInventoryReference source,
-      ApplicationDiscoveryReference discovery,
-      ArtifactControls r1Controls,
-      ArtifactControls r2Controls,
-      PersistenceMaterialIndex index) {
-    return publishTechnicalVersioned(
-        destinationRunId,
-        source,
-        discovery,
-        r1Controls,
-        r2Controls,
-        index,
-        TECHNICAL_V3_MODULE_VERSION,
-        TECHNICAL_V3_PRODUCER,
-        TECHNICAL_SCHEMA_VERSION);
-  }
-
-  private AnalysisStepPublicationReference publishTechnicalVersioned(
-      org.sourceanalysis.app.artifact.AnalysisRunId destinationRunId,
-      VerifiedSourceInventoryReference source,
-      ApplicationDiscoveryReference discovery,
-      ArtifactControls r1Controls,
-      ArtifactControls r2Controls,
-      PersistenceMaterialIndex index,
-      String moduleVersion,
-      String producer,
-      String schemaVersion) {
     try {
       Objects.requireNonNull(destinationRunId, "R2 destination run ID");
       Objects.requireNonNull(source, "verified source inventory");
       Objects.requireNonNull(discovery, "application discovery");
-      Objects.requireNonNull(r1Controls, "R1 execution controls");
-      Objects.requireNonNull(r2Controls, "R2 execution controls");
+      Objects.requireNonNull(collectionControls, "R1 execution controls");
+      Objects.requireNonNull(persistenceControls, "R2 execution controls");
       Objects.requireNonNull(index, "persistence material index");
       ReopenedAnalysisStepPublication sourceStep =
           reopen(source.publication(), AnalysisStepKey.VERIFIED_SOURCE_INVENTORY, sourceSteps);
@@ -218,21 +174,21 @@ public final class PersistenceMaterialPublisher {
               AnalysisStepKey.PROGRAM_GRAPHS,
               steps);
       requireTechnicalPredecessors(
-          destinationRunId, sourceStep, discoveryStep, navigationStep, r1Controls);
+          destinationRunId, sourceStep, discoveryStep, navigationStep, collectionControls);
 
       AnalysisStepModuleAddress address =
           new AnalysisStepModuleAddress(
               destinationRunId, AnalysisStepKey.PROVEN_CODE_FACTS, 4, "persistence-analysis");
-      CanonicalModulePayload payload = indexPayload(index, producer, schemaVersion);
+      CanonicalModulePayload payload = indexPayload(index, TECHNICAL_PRODUCER);
       List<ArtifactReference> upstream =
           upstreamPayloadReferences(sourceStep, discoveryStep, navigationStep);
       var module =
           modules.install(
               new ModuleInstallRequest(
                   address,
-                  moduleVersion,
+                  TECHNICAL_MODULE_VERSION,
                   upstream,
-                  r2Controls,
+                  persistenceControls,
                   ModuleCompletionStatus.SUCCEEDED,
                   List.of(),
                   List.of(payload)));
@@ -246,7 +202,7 @@ public final class PersistenceMaterialPublisher {
                       sourceStep.reference(),
                       discoveryStep.reference(),
                       navigationStep.reference()),
-                  r2Controls,
+                  persistenceControls,
                   ModuleCompletionStatus.SUCCEEDED,
                   List.of(),
                   List.of(stepPayload(payload)),
@@ -254,7 +210,7 @@ public final class PersistenceMaterialPublisher {
       ReopenedAnalysisStepPublication reopened = steps.reopen(step.reference());
       if (!reopened.reference().equals(step.reference())
           || reopened.semanticPayloads().size() != 1
-          || !reopened.receipt().controls().equals(r2Controls)) {
+          || !reopened.receipt().controls().equals(persistenceControls)) {
         throw invalid();
       }
       return step.reference();
@@ -291,13 +247,13 @@ public final class PersistenceMaterialPublisher {
       ReopenedAnalysisStepPublication source,
       ReopenedAnalysisStepPublication discovery,
       ReopenedAnalysisStepPublication navigation,
-      ArtifactControls r1Controls) {
+      ArtifactControls collectionControls) {
     if (source.reference().address().runId().equals(discovery.reference().address().runId())
         || !discovery.reference().address().runId().equals(navigation.reference().address().runId())
         || destinationRunId.equals(source.reference().address().runId())
         || destinationRunId.equals(discovery.reference().address().runId())
-        || !discovery.receipt().controls().equals(r1Controls)
-        || !navigation.receipt().controls().equals(r1Controls)
+        || !discovery.receipt().controls().equals(collectionControls)
+        || !navigation.receipt().controls().equals(collectionControls)
         || !discovery.receipt().upstreamAnalysisStepReferences().equals(List.of(source.reference()))
         || !navigation
             .receipt()
@@ -324,12 +280,11 @@ public final class PersistenceMaterialPublisher {
     return reopened;
   }
 
-  private CanonicalModulePayload indexPayload(
-      PersistenceMaterialIndex index, String producer, String schemaVersion) {
+  private CanonicalModulePayload indexPayload(PersistenceMaterialIndex index, String producer) {
     StringBuilder content = new StringBuilder();
     for (IndexRecord record : records(index, producer)) {
       ObjectNode line = JsonNodeFactory.instance.objectNode();
-      line.put("schemaVersion", schemaVersion);
+      line.put("schemaVersion", SCHEMA_VERSION);
       line.put("recordType", record.type());
       line.put("key", record.key());
       line.set("payload", record.payload());
@@ -343,7 +298,7 @@ public final class PersistenceMaterialPublisher {
         ImmutableBytes.copyOf(content.toString().getBytes(StandardCharsets.UTF_8));
     String prefix =
         modules
-            .resolveArtifactPolicy(new ArtifactPolicyKey(ARTIFACT_TYPE, schemaVersion))
+            .resolveArtifactPolicy(new ArtifactPolicyKey(ARTIFACT_TYPE, SCHEMA_VERSION))
             .artifactIdPrefix();
     ArtifactId artifactId =
         ArtifactId.parse(
@@ -352,13 +307,13 @@ public final class PersistenceMaterialPublisher {
                 + sha256(
                     concatenate(
                         frame("canonical-jsonl-artifact-id-v1"),
-                        frame(schemaVersion),
+                        frame(SCHEMA_VERSION),
                         frame(ARTIFACT_TYPE),
                         frame(bytes.copyToByteArray()))));
     return new CanonicalModulePayload(
         FILE_NAME,
         ARTIFACT_TYPE,
-        schemaVersion,
+        SCHEMA_VERSION,
         artifactId,
         CanonicalMediaType.APPLICATION_X_NDJSON,
         bytes);

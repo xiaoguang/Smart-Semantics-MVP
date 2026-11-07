@@ -1,6 +1,6 @@
 # Java 代码导航
 
-> 2026-09-29实施中：本步骤与Step02在只负责后端的`collect-code`（R2）中共用JDT会话，前端另由R1采集。逐调用绑定归属、外部边界和查询失败的窄修正已有直接测试，新Java索引v3的fixture发布／重开也已验证；固定客户源码的具名错边定向测试通过，但全量R2在339入口导航循环后发布失败，没有可验收的Step03索引，不能宣称全量准确性通过。不重开发通用导航/多态裁决、Fact/Proof。[详细接线](../modules/technical-analysis/cli-and-runtime.md)、[JDT内部合同](../modules/java-code-engines/jdt-engine.md#3-jdtnavigationresolver让jdt决定调用连接谁)。
+> 2026-09-26旧接线目标：本步骤与Step02组成合并`collect-code`并共用session。2026-09-29已批准的四独立命令目标将后端`collect-code`命名为R2；除来源/保存归属外，明确纳入**现有JDT模块内的逐调用错边修正和外部边界分类**。这是尚未实现的目标，不重开发通用导航/多态裁决、Fact/Proof。 [详细接线](../modules/technical-analysis/cli-and-runtime.md)、[JDT内部合同](../modules/java-code-engines/jdt-engine.md#3-jdtnavigationresolver让jdt决定调用连接谁)。
 
 > [总体设计](../DESIGN.md)；固定 key：`program-graphs`，目录：`steps/03-program-graphs/`。本页拥有当前 JDT 导航的职责和验收。历史图算法已退出新生产；保留其历史读取，不要求新运行制造图、Fact 或 Proof。
 
@@ -37,19 +37,19 @@
 
 ## 4. 输出：共享方法，入口拥有调用
 
-当前模块地址仍是 `PROGRAM_GRAPHS / module 7 / java-code-index`；唯一当前语义文件是 `java-code-index.jsonl`，schema `java-code-index-v2`，沿用既有 step receipt。四命令目标新生产采用index v3/技术Step03 module producer v4（Core协议v4）；现存index v2按原版本严格重开，不重写旧边。新CALL的外部身份、逐调用失败、未确认观察与可展开候选必须能被publisher/reader及Step04/05区分，不能把旧v2记录缺失的新字段默认读成已确认。
+当前模块地址仍是 `PROGRAM_GRAPHS / module 7 / java-code-index`；唯一当前语义文件是 `java-code-index.jsonl`，以现行 Java 导航索引契约沿用步骤收据。独立采集目标使用带逐调用绑定及观察的格式，和 Core 对端一起启用。旧索引按原合同严格重开。新CALL的外部身份、逐调用失败、未确认观察与可展开候选必须能被publisher/reader及Step04/05区分，旧记录没有观察字段时，按原能力披露。
 
 | 记录 | 内容 | 下一消费者 |
 | --- | --- | --- |
 | ENGINE | snapshot、descriptor、有效工具信息；既有 technicalEnhancements 原义保留 | reader 核对来源和能力 |
 | TYPE / METHOD | 类型声明、完整方法正文、参数、controls/exits | Step04 关联 Mapper；Step05 取完整单元 |
-| CALL | `{entryId, call}`；当前保存每入口目标/参数/展开结果；目标v3另保存工具确认程度、外部身份或查询失败，并把未确认候选与可展开目标隔开 | Step05 连贯组织阅读材料；Step04仅接确认的Mapper边 |
+| CALL | `{entryId, call}`；当前保存每入口目标/参数/展开结果；目标逐调用观察格式另保存工具确认程度、外部身份或查询失败，并把未确认候选与可展开目标隔开 | Step05 连贯组织阅读材料；Step04仅接确认的Mapper边 |
 | ENTRY_MEMBERSHIP | seed、收集状态/原因、methodKeys/callKeys、限制 | Step05 完整入口分母 |
 | DIAGNOSTIC | 实际工具/文件问题 | 下游如实保留受影响范围 |
 
 CALL 记录以 entryId 与物理 callKey 组合定位。源码固有字段在不同入口必须一致，展开状态可以不同。METHOD 重复但正文冲突、CALL owner 错误、缺失 membership 引用均拒绝。详细 framed identity 和字段由共同合同维护。
 
-保存的 `technicalEnhancements=NOT_PRODUCED` 只是 index v2 的既有字段，不意味着 Step04 还要安装空 Fact accounting。新索引不引用退役 graph/Fact producer，也不伪造可达性/SQL执行证明。
+保存的 `technicalEnhancements=NOT_PRODUCED` 是原 Java 索引的既有字段，不意味着 Step04 还要安装空 Fact accounting。新索引不引用退役 graph/Fact producer，也不伪造可达性/SQL执行证明。
 
 ## 5. 模型与下游职责
 
@@ -70,14 +70,14 @@ Step04 消费已经得到的 Mapper 声明，不重新导航。Step05 消费不�
 
 工具、源码、语言级别或有效导航基础改变才使索引失效。模型、Prompt、并发、XML 插件开关与模型输出路径不是 Java 索引失效条件。显式重做 Step04–05可复用兼容索引；这不是跨运行自动恢复命令。
 
-目标区分源码版本和`javaAnalysisBasis`：只补classpath也会改变后者，旧索引保留供查看，不自动成为修正版。四命令目标index v3同时保存ENGINE中的basis与准备来源，以及已批准的CALL逐调用身份与边界状态。跨运行发布必须把R0 Step01与`source-preparation-result.json` / `SOURCE_PREPARATION_RESULT` / `source-preparation-result-v1`的准确 snapshot 引用绑定；`source-inventory.jsonl`的 inventory 引用即使属于同一个R0，也不能代替 snapshot。目标R2先由Step02核对环境，再具名验证Mapper、logger.error、重载、嵌套调用、合法多态、已确认外部及查询失败；发现残余错误时保留工具观察，不添加自研裁决器。就绪采集与验收限制见[Step02 Java环境](../modules/technical-analysis/java-readiness.md)。
+目标区分源码版本和`javaAnalysisBasis`：只补classpath也会改变后者，旧索引保留供查看，不自动成为修正版。独立采集目标的逐调用观察索引同时保存ENGINE中的basis与准备来源，以及已批准的CALL逐调用身份与边界状态。跨运行发布必须绑定已准备源码步骤与 `source-preparation-result.json` 的准确快照引用；`source-inventory.jsonl`的 inventory 引用即使属于同一准备运行，也不能代替 snapshot。独立后端采集先核对环境，再具名验证Mapper、logger.error、重载、嵌套调用、合法多态、已确认外部及查询失败；发现残余错误时保留工具观察，不添加自研裁决器。就绪采集与验收限制见[Step02 Java环境](../modules/technical-analysis/java-readiness.md)。
 
 ## 7. 直接测试与实际成熟度
 
 直接测试只覆盖本次改动：精确重载位置、中文/emoji/CRLF切片、interface 多候选、必要 implementation、构造/延迟调用、循环、共享方法与入口独立 CALL、真实 query cache 次数、空/失败区分、保存重开、损坏拒绝。普通测试使用冻结 fixture/录制工具响应；真实 JDT 单独授权且重型命令串行。
 
-跨运行发布测试使用 prepared-source v3 R0 和独立技术 R1 Step02；即使同一 R0 的 `source-inventory.jsonl` ref 与索引自洽，也必须拒绝把它当作 `source-preparation-result.json` 的 verified-snapshot ref。
+跨运行发布测试使用已准备源码及独立技术采集引用。即使同一准备运行的 `source-inventory.jsonl` ref 与索引自洽，也必须拒绝把它当作 `source-preparation-result.json` 的 verified-snapshot ref。
 
-当前 JDT LS/Core、缓存、index v2、01–05接线已实现。2026-09-18 固定 jshERP 新验收取得 9,189 方法、51,675 入口归属调用；326 入口中325取得材料，`/plugin/files` definition 查询超时形成1个明确未收集。28,033次真实RPC、115,250次缓存命中。数字来自[交付核验](../supplements/jdt-persistence-reading-materials-delivery.md)，不是本轮重跑结果。
+当前 JDT LS/Core、缓存、Java 导航索引及技术接力已实现。2026-09-18 固定 jshERP 新验收取得 9,189 方法、51,675 入口归属调用；326 入口中325取得材料，`/plugin/files` definition 查询超时形成1个明确未收集。28,033次真实RPC、115,250次缓存命中。数字来自[交付核验](../supplements/jdt-persistence-reading-materials-delivery.md)，不是本轮重跑结果。
 
 旧五图、CodeStructure、Fact依赖和图生成算法的完整历史正文可在 Git 提交 `5ceb111` 的同一文件查阅；历史 wire/receipt reader 仍按原版本校验。它们不再是当前 Step03 的实现待办或验收条件。

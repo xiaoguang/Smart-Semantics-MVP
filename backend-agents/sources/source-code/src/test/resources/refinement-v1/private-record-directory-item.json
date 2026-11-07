@@ -1,0 +1,365 @@
+{
+  "fixtureKind": "SYNTHETIC_RECORD_DIRECTORY_VERIFIED_PROJECTION",
+  "item": {
+    "itemKind": "SINGLE_RESPONSE",
+    "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+    "kind": "LOCAL",
+    "sourceKind": "PRIVATE_EXPERIMENT_V2",
+    "normalizedPayload": {
+      "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+      "kind": "LOCAL",
+      "ontology": {
+        "entities": [
+          {
+            "behavior": [
+              {
+                "conditions": [],
+                "evidence": [
+                  {
+                    "kind": "QUOTE",
+                    "sourceRef": "S5386",
+                    "blockRef": "part-16",
+                    "quote": "billMain.type = '出库'"
+                  },
+                  {
+                    "kind": "QUOTE",
+                    "sourceRef": "S5386",
+                    "blockRef": "part-16",
+                    "quote": "billMain.subType = '其它'"
+                  }
+                ],
+                "inputs": [
+                  "info JSON",
+                  "rows JSON"
+                ],
+                "operation": "保存主表和明细",
+                "result": "形成其它出库业务记录"
+              }
+            ],
+            "businessName": "其它出库单",
+            "conditions": [],
+            "discriminator": {
+              "pageConditions": [
+                {
+                  "evidence": [
+                    {
+                      "kind": "QUOTE",
+                      "sourceRef": "S5386",
+                      "blockRef": "part-16",
+                      "quote": "prefixNo: 'QTCK'"
+                    }
+                  ],
+                  "expression": "页面前缀为QTCK",
+                  "meaning": "当前页面实例为其它出库"
+                }
+              ],
+              "reason": "当前用途页面固定为其它出库",
+              "scope": "U145",
+              "typeValues": []
+            },
+            "evidence": [
+              {
+                "kind": "QUOTE",
+                "sourceRef": "S5386",
+                "blockRef": "part-16",
+                "quote": "name: \"OtherOutModal\""
+              },
+              {
+                "kind": "QUOTE",
+                "sourceRef": "S5386",
+                "blockRef": "part-16",
+                "quote": "billMain.subType = '其它'"
+              }
+            ],
+            "instanceLocator": {
+              "evidence": [
+                {
+                  "kind": "QUOTE",
+                  "sourceRef": "S5443",
+                  "blockRef": "part-1",
+                  "quote": "depotHeadMapper.selectByExample(dhExample)"
+                }
+              ],
+              "fields": [
+                {
+                  "context": {
+                    "scopeExpression": "DepotHead",
+                    "sourceRef": "S5469"
+                  },
+                  "expression": "number"
+                }
+              ],
+              "kind": "BUSINESS_NUMBER",
+              "limitations": [],
+              "scope": "按单据编号定位主表",
+              "uniqueness": "NOT_ESTABLISHED"
+            },
+            "limitations": [
+              "运行时单据实例未知"
+            ],
+            "meaning": "记录一次其它出库业务及其主表信息",
+            "modelingKind": "BUSINESS_ENTITY",
+            "nature": "BUSINESS_INTERPRETATION",
+            "parentEntity": {
+              "reason": null,
+              "ref": {
+                "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+                "category": "entities",
+                "path": "/ontology/entities/0"
+              },
+              "state": "RESOLVED"
+            },
+            "responsibility": "承载其它出库单的类型、编号、状态、金额及来源字段",
+            "role": "CURRENT",
+            "localKey": "l0e"
+          },
+          {
+            "behavior": [],
+            "businessName": "其它出库明细",
+            "conditions": [],
+            "discriminator": {
+              "pageConditions": [],
+              "reason": "由rows JSON逐行保存",
+              "scope": "其它出库单",
+              "typeValues": []
+            },
+            "evidence": [
+              {
+                "kind": "QUOTE",
+                "sourceRef": "S5750",
+                "blockRef": "part-1",
+                "quote": "insert into jsh_depot_item (header_id, material_id, material_extend_id, material_unit, sku, oper_number,"
+              }
+            ],
+            "instanceLocator": {
+              "evidence": [
+                {
+                  "kind": "QUOTE",
+                  "sourceRef": "S5469",
+                  "blockRef": "part-1",
+                  "quote": "depotItem.setHeaderId(headerId);"
+                }
+              ],
+              "fields": [
+                {
+                  "context": {
+                    "scopeExpression": "DepotItem",
+                    "sourceRef": "S5469"
+                  },
+                  "expression": "headerId"
+                },
+                {
+                  "context": {
+                    "scopeExpression": "DepotItem",
+                    "sourceRef": "S5469"
+                  },
+                  "expression": "id"
+                }
+              ],
+              "kind": "INTERNAL_ID",
+              "limitations": [],
+              "scope": "当前单据明细",
+              "uniqueness": "KNOWN_UNIQUE"
+            },
+            "limitations": [],
+            "meaning": "其它出库单中的商品、仓库、数量和金额明细",
+            "modelingKind": "BUSINESS_ENTITY",
+            "nature": "BUSINESS_INTERPRETATION",
+            "parentEntity": {
+              "reason": null,
+              "ref": {
+                "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+                "category": "entities",
+                "path": "/ontology/entities/0"
+              },
+              "state": "RESOLVED"
+            },
+            "responsibility": "记录本次出库的商品和数量",
+            "role": "DETAIL",
+            "localKey": "l1e"
+          }
+        ],
+        "relations": [
+          {
+            "businessName": "其它出库单包含出库明细",
+            "cardinality": {
+              "from": {
+                "maximum": {
+                  "reason": null,
+                  "state": "KNOWN",
+                  "value": {
+                    "kind": "UNBOUNDED"
+                  }
+                },
+                "minimum": {
+                  "reason": null,
+                  "state": "KNOWN",
+                  "value": 0
+                },
+                "scope": "其它出库单"
+              },
+              "to": {
+                "maximum": {
+                  "reason": null,
+                  "state": "KNOWN",
+                  "value": {
+                    "kind": "UNBOUNDED"
+                  }
+                },
+                "minimum": {
+                  "reason": null,
+                  "state": "KNOWN",
+                  "value": 0
+                },
+                "scope": "其它出库明细"
+              }
+            },
+            "carrier": {
+              "reason": null,
+              "state": "KNOWN",
+              "value": {
+                "context": {
+                  "scopeExpression": "DepotItem",
+                  "sourceRef": "S5469"
+                },
+                "expression": "headerId"
+              }
+            },
+            "conditions": [],
+            "evidence": [
+              {
+                "kind": "QUOTE",
+                "sourceRef": "S5469",
+                "blockRef": "part-1",
+                "quote": "depotItem.setHeaderId(headerId);"
+              },
+              {
+                "kind": "QUOTE",
+                "sourceRef": "S5750",
+                "blockRef": "part-1",
+                "quote": "insert into jsh_depot_item (header_id, material_id, material_extend_id, material_unit, sku, oper_number,"
+              }
+            ],
+            "fromEntityRef": {
+              "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+              "category": "entities",
+              "path": "/ontology/entities/0"
+            },
+            "limitations": [],
+            "meaning": "明细通过headerId归属于其它出库单",
+            "mechanism": "保存主表后取得headId，再批量插入明细",
+            "nature": "SOURCE_IMPLEMENTATION",
+            "optional": {
+              "reason": null,
+              "state": "KNOWN",
+              "value": false
+            },
+            "relationKind": "CONTAINS",
+            "toEntityRef": {
+              "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+              "category": "entities",
+              "path": "/ontology/entities/1"
+            },
+            "localKey": "l0rel"
+          }
+        ]
+      }
+    },
+    "raw": {
+      "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384/round-3/call/response.json",
+      "bytes": 43816,
+      "sha256": "8bdc27af21abedec3fd308f03b3297528bc485eaff6f9b5ee1ca3c6b2a4bc6f3",
+      "exists": true
+    },
+    "actualRequest": {
+      "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384/round-3/call/actual-request.json",
+      "bytes": 799963,
+      "sha256": "002ed609845c103d4be7cd44f8b11cb292013d7db8edf4bcfb9f7240f8f3a890",
+      "exists": true
+    },
+    "schema": {
+      "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384/round-3/call/actual-request.json",
+      "bytes": 799963,
+      "sha256": "002ed609845c103d4be7cd44f8b11cb292013d7db8edf4bcfb9f7240f8f3a890",
+      "exists": true,
+      "jsonPointer": "/schema"
+    },
+    "sourceMap": {
+      "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384/source-map.json",
+      "bytes": 1126981,
+      "sha256": "97c688c77ef5a9a5aef39c96e3e7724b3185af3ede3729600d2d6133a9ac6756",
+      "exists": true
+    },
+    "sourceIdentity": {
+      "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+      "kind": "LOCAL",
+      "inputOrigin": "PRIVATE_EXPERIMENT_V2",
+      "scopeMode": "ORIGINAL_FROZEN_USE_SCOPE",
+      "descriptor": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/report/tasks/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384.json",
+        "bytes": 172768,
+        "sha256": "d7e0cbaaa4fb819b4b340369e4734ad421f92b2d3468c9ef6ed76180005a521c",
+        "exists": true
+      },
+      "sourceMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384/source-map.json",
+      "citationMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384/normalized-correction-3/citation-map.json",
+      "referenceMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384/normalized-correction-3/reference-map.json"
+    },
+    "normalizedResponse": {
+      "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384/normalized-correction-3/candidate.json",
+      "bytes": 77752,
+      "sha256": "d225a29cc4ddcb381099d1364ae8515ab8acf0ed473600e2e78e8717f6cb123f",
+      "exists": true
+    },
+    "validation": {
+      "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384/normalized-correction-3/validation-continuous-quote-v1.json",
+      "bytes": 20546,
+      "sha256": "3db853e4203f2f3d67ebc39d8ac1e9d808418dd290223bbb4f63bab6e5346025",
+      "exists": true
+    },
+    "legacyValidation": {
+      "validationPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384/normalized-correction-3/validation-continuous-quote-v1.json",
+      "validationSha256": "3db853e4203f2f3d67ebc39d8ac1e9d808418dd290223bbb4f63bab6e5346025",
+      "admissionState": "WITHHELD",
+      "validReferenceCatalog": [
+        {
+          "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+          "category": "entities",
+          "path": "/ontology/entities/0"
+        },
+        {
+          "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+          "category": "entities",
+          "path": "/ontology/entities/1"
+        },
+        {
+          "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+          "category": "relations",
+          "path": "/ontology/relations/0"
+        }
+      ]
+    },
+    "recordDirectory": [
+      {
+        "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+        "category": "entities",
+        "path": "/ontology/entities/0"
+      },
+      {
+        "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+        "category": "entities",
+        "path": "/ontology/entities/1"
+      },
+      {
+        "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+        "category": "relations",
+        "path": "/ontology/relations/0"
+      },
+      {
+        "taskRef": "ontology-use-local-305dbffc8c243ef1ed68fedda889fb50a4f8588de19fd19c4f626ab401d31384",
+        "category": "entities",
+        "path": "/ontology/entities/999"
+      }
+    ]
+  }
+}

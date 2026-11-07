@@ -4,6 +4,8 @@
 
 ## 1. 为什么存在
 
+显式本体分支按实际页面和请求用途组织同源完整证据，保存局部业务识别的具体定义、来源观察、原答及诊断。后继引用核对、计算解释和场景绑定使用真实前置。当前分支支持每条关系绑定具体端点，历史合同仍由各自 reader 识别。二层校准从首轮实际结果接续，已有具名审阅和零启动依据迁移的正式交付。[本体设计](../modules/evidence-ontology/README.md) · [正式交付](../reviews/evidence-ontology-zero-start-history-migration-delivery-20261106.md)
+
 Step05已保存完整Java与可选XML/SQL材料。Step06解释“这个入口附近有哪些业务行为、触发/拒绝条件是什么、对象怎样改变、结果和未知范围是什么”。它不把HTTP入口直接当端到端过程；Step07才负责跨入口过程发现与重建。
 
 一个新增单据技术包可能经过许多通用Service，并涉及不同类型分支。Activity可以是多个局部业务范围，一个entry也可以被多个Activity引用；不强制一个包只出一个Activity，不按固定行业字典拆分。
@@ -61,7 +63,7 @@ ReviewedActivity业务字段保持：name、businessPurpose、participants、bus
 两集合不相交；未知key/ref拒绝
 ```
 
-MODEL_NOT_EXPLAINED只表示合法REVIEW明确未解释，不是来源缺失、容量失败或retry耗尽。包级还必须关闭所有必需slice；一个slice成功不能把同entry其他失败范围标为完整。当前coverage-v3只有entry级处置，完整阅读细节在私有记录。本次目标coverage-v4增加最小packetCompletion，不复制逐unit台账；普通未选辅助源码不等于必需失败，历史无法判断则明确UNDETERMINED。
+MODEL_NOT_EXPLAINED只表示合法REVIEW明确未解释，不是来源缺失、容量失败或retry耗尽。包级还必须关闭所有必需slice；一个slice成功不能把同entry其他失败范围标为完整。历史覆盖仅有入口处置，完整阅读细节在私有记录。现行活动发布另存逐包完成情况；普通未选辅助源码不等于必需失败，历史无法判断则明确UNDETERMINED。
 
 例如旧已审“批量强制结单”保留“逐项状态必须等于3，否则抛异常；通过后设为2；更新数量大于0才返回成功信息；状态正式含义待确认”。这比方法名翻译具体，但它仍是局部Activity，不能直接宣布完整订单生命周期。
 
@@ -75,7 +77,7 @@ DRAFT成功立即保存；REVIEW失败只retry REVIEW。每attempt有新request�
 
 ## 7. 发布与下游
 
-M11地址保持 `module11/activity-explainer`，当前module v3只有 `activity-explanations.jsonl` 与 `activity-coverage.json`，schema为explanations-v2/coverage-v3。来源映射实际在Activity行和运行的readingMaterialCheckpoint，不在coverage的materialSource对象。本次覆盖升v4、producer升v4，正文v2保持。材料属于sourceRunId，模型输出属于各自modelBatchId；精确字段见接入合同。
+活动发布的固定模块地址为 `module11/activity-explainer`，保存 `activity-explanations.jsonl` 与 `activity-coverage.json`。当前读取路径区分历史流程材料、已保存阅读材料和带逐包完成情况的活动产物。来源由活动行及运行的阅读材料检查点绑定，材料拥有者与模型批次分别记录。[接入合同](../modules/activity-explanation/integration-contracts.md)
 
 部分成功M11可读，但activityBatchComplete=false及必需范围检查阻止自动下游；共享来源/结构损坏则不安装不可信aggregate。Step07只按显式来源读取旧M10或新Step05，卡片导航不能代替完整Activity与源码，也不能因此重新跑本步。
 
@@ -83,7 +85,7 @@ M11地址保持 `module11/activity-explainer`，当前module v3只有 `activity-
 
 ## 8. 当前成熟度与直接验收
 
-已实现：新材料投影、XML依赖、阅读/slice、阶段保存和retry、M11 v3/output-v6、正式CLI及Step07来源接线。真实325包生成418条，1个原导航缺口仍在。旧提交544测试通过不覆盖未验证修复草稿；剩余包括阅读计划正确复用、必需范围、公开部分成功、错误分类、先校验后SUCCESS和可配置reading上限。
+已实现保存材料投影、XML 依赖、切片、阶段保存和重试、带逐包完成情况的活动发布、CLI 及过程消费。历史实测生成 418 条活动，原导航缺口仍由该样本的处置记录表达。阅读计划复用、错误分类及业务完整性按实际路径单独核对。
 
 本次目标先离线核对418条的原阅读计划和成功阶段，以显式只复用的新批次形成可靠范围记录，不改旧正文。Step07只增加同入口导航关系，模型可将相近切片作为同一阶段的多个资料；不按名称删除、不把18条统计切片当18步办理流程。不自动重跑Activity。
 

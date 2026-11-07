@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "ontology-refinement-canonical-base-v1",
+  "fixtureKind": "SYNTHETIC_VERIFIED_TYPED_PROJECTION",
+  "inputOrigin": "CANONICAL_PUBLICATION",
+  "sourceBasis": {
+    "kind": "PREPARED_V1",
+    "snapshotId": "snapshot:1111111111111111111111111111111111111111111111111111111111111111",
+    "effectiveScopeDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "preparedSource": {
+      "sourceVersionId": "snapshot:1111111111111111111111111111111111111111111111111111111111111111",
+      "publication": {
+        "address": {
+          "runId": "analysis-run:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "analysisStepKey": "verified-source-inventory"
+        },
+        "analysisStepArtifactRoot": "analysis-step-root:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "analysisStepReceiptId": "analysis-step-receipt:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "analysisStepReceiptSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "schemaBundleRef": {
+        "artifactId": "schema-bundle:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "artifactPolicyRegistryRef": {
+        "artifactId": "artifact-policy-registry:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    "legacyCapture": null
+  },
+  "checkpoint": {
+    "producer": "ontology-use-checkpoint-v2",
+    "publicationRef": "ontology-checkpoint/formal-20261020",
+    "sourceKey": "jshERP"
+  },
+  "records": [
+    {
+      "recordKey": {
+        "taskRef": "ontology-use-local-canonical-l",
+        "category": "entities",
+        "path": "/ontology/entities/0",
+        "responseFingerprint": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "kind": "LOCAL",
+      "sourceKind": "CANONICAL_PUBLICATION",
+      "legacyValidation": {
+        "contractComplete": true,
+        "validReferences": true,
+        "admissionState": "WITHHELD"
+      },
+      "payload": {
+        "kind": "LOCAL",
+        "ontology": {
+          "entities": [
+            {
+              "localKey": "e_bill",
+              "businessName": "库存业务单据",
+              "role": "CURRENT",
+              "meaning": "被独立查询、组装和返回的库存业务单据"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

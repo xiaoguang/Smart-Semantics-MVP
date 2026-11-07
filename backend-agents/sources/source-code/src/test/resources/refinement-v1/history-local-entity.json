@@ -1,0 +1,32 @@
+{
+  "behavior": [],
+  "businessName": "合成实体标签",
+  "conditions": [],
+  "discriminator": {
+    "pageConditions": [],
+    "reason": "仅用于有限历史回放的合成区分字段",
+    "scope": "fixture-only",
+    "typeValues": []
+  },
+  "evidence": [],
+  "instanceLocator": {
+    "evidence": [],
+    "fields": [],
+    "kind": "BUSINESS_NUMBER",
+    "limitations": [],
+    "scope": "fixture-only",
+    "uniqueness": "NOT_ESTABLISHED"
+  },
+  "limitations": [],
+  "meaning": "仅用于有限历史回放的合成实体定义",
+  "modelingKind": "BUSINESS_ENTITY",
+  "nature": "SOURCE_IMPLEMENTATION",
+  "parentEntity": {
+    "reason": "仅用于有限历史回放的合成父子关系占位",
+    "ref": null,
+    "state": "NOT_APPLICABLE"
+  },
+  "responsibility": "仅用于有限历史回放的合成责任字段",
+  "role": "CURRENT",
+  "localKey": "synthetic_entity"
+}

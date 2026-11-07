@@ -398,7 +398,7 @@ public final class ActivityReadingCoordinator {
         throw new ActivityExplanationException("ACTIVITY_READING_PLAN_REUSE_INVALID");
       }
       if (historicalV1) {
-        requireHistoricalPagedV1(
+        requireHistoricalPagedSelection(
             view,
             saved,
             full,
@@ -410,7 +410,7 @@ public final class ActivityReadingCoordinator {
             profile);
       } else {
         if (onlineCoordinator != null) {
-          onlineCoordinator.requireV2SavedScopeState(
+          onlineCoordinator.requireSavedScopeDecisionHistory(
               view,
               profile,
               saved,
@@ -423,7 +423,7 @@ public final class ActivityReadingCoordinator {
               unread,
               slices);
         } else {
-          requireHistoricalPagedV2(
+          requireHistoricalPagedScopeHistory(
               view,
               saved,
               full,
@@ -491,7 +491,7 @@ public final class ActivityReadingCoordinator {
     return List.copyOf(shown);
   }
 
-  private static void requireHistoricalPagedV1(
+  private static void requireHistoricalPagedSelection(
       ActivityMaterialView view,
       ObjectNode saved,
       ObjectNode full,
@@ -577,7 +577,7 @@ public final class ActivityReadingCoordinator {
    * profile. The stored scopes are the historical capacity outcome; this path therefore verifies
    * their definitions and frozen packets rather than re-evaluating them.
    */
-  private static void requireHistoricalPagedV2(
+  private static void requireHistoricalPagedScopeHistory(
       ActivityMaterialView view,
       ObjectNode saved,
       ObjectNode full,
@@ -589,7 +589,7 @@ public final class ActivityReadingCoordinator {
       List<String> savedUnread,
       List<ActivityReadingPlan.Slice> savedSlices) {
     if ("DIRECT".equals(saved.path("mode").asText())) {
-      requireDirectV2ScopeState(view, saved, shownPages, savedSelected, savedUnread, savedSlices);
+      requireDirectScopeDecisionHistory(view, saved, shownPages, savedSelected, savedUnread, savedSlices);
       return;
     }
     if (!("SELECTED".equals(saved.path("mode").asText())
@@ -604,7 +604,7 @@ public final class ActivityReadingCoordinator {
     List<List<JsonNode>> historicalPages = Collections.nCopies(pageCount, List.of());
     for (JsonNode rawDecision : saved.path("decisions")) {
       ObjectNode decision = requireObject(rawDecision);
-      if (!isV2Decision(decision)) {
+      if (!hasScopeLifecycleDecisionFields(decision)) {
         throw new ActivityExplanationException("ACTIVITY_READING_PLAN_REUSE_INVALID");
       }
       DecisionApplication applied =
@@ -681,7 +681,7 @@ public final class ActivityReadingCoordinator {
         .anyMatch(definition -> matchesHistoricalSliceDefinition(full, savedSlice, definition));
   }
 
-  private void requireV2SavedScopeState(
+  private void requireSavedScopeDecisionHistory(
       ActivityMaterialView view,
       ActivityReadingProfile profile,
       ObjectNode saved,
@@ -697,14 +697,14 @@ public final class ActivityReadingCoordinator {
       throw new ActivityExplanationException("ACTIVITY_READING_PLAN_REUSE_INVALID");
     }
     if ("DIRECT".equals(saved.path("mode").asText())) {
-      requireDirectV2ScopeState(view, saved, shownPages, savedSelected, savedUnread, savedSlices);
+      requireDirectScopeDecisionHistory(view, saved, shownPages, savedSelected, savedUnread, savedSlices);
       return;
     }
     Set<String> selected = new LinkedHashSet<>(entryMethods);
     ReadingScopeState scopeState = ReadingScopeState.empty();
     for (JsonNode rawDecision : saved.path("decisions")) {
       ObjectNode decision = requireObject(rawDecision);
-      if (!isV2Decision(decision)) {
+      if (!hasScopeLifecycleDecisionFields(decision)) {
         throw new ActivityExplanationException("ACTIVITY_READING_PLAN_REUSE_INVALID");
       }
       DecisionApplication applied =
@@ -755,7 +755,7 @@ public final class ActivityReadingCoordinator {
     }
   }
 
-  private static void requireDirectV2ScopeState(
+  private static void requireDirectScopeDecisionHistory(
       ActivityMaterialView view,
       ObjectNode saved,
       List<String> shownPages,
@@ -803,7 +803,7 @@ public final class ActivityReadingCoordinator {
   }
 
   /** Derives v1's final same-key scope declarations without applying a current reading profile. */
-  static HistoricalV1ScopeObligations finalV1ScopeObligations(ActivityReadingPlan plan) {
+  static HistoricalSelectionObligations finalHistoricalSelectionObligations(ActivityReadingPlan plan) {
     ObjectNode saved = plan.toPrivateRecord();
     if (!"activity-reading-plan-v1".equals(requiredText(saved, "schemaVersion"))) {
       throw new ActivityExplanationException("ACTIVITY_READING_PLAN_REUSE_INVALID");
@@ -844,7 +844,7 @@ public final class ActivityReadingCoordinator {
         matchingSlices.put(definition.getKey(), savedSlice);
       }
     }
-    return new HistoricalV1ScopeObligations(
+    return new HistoricalSelectionObligations(
         List.copyOf(finalDefinitions.keySet()), Map.copyOf(matchingSlices));
   }
 
@@ -1427,7 +1427,7 @@ public final class ActivityReadingCoordinator {
         }
         throw invalidShape;
       }
-      if (!isV2Decision(decision)) {
+      if (!hasScopeLifecycleDecisionFields(decision)) {
         if (retryOrFail(decisionKey, attempt, maxAttempts, "RESPONSE_SCHEMA_INVALID", true, true)) {
           continue;
         }
@@ -1485,7 +1485,7 @@ public final class ActivityReadingCoordinator {
         Collections.unmodifiableSet(new LinkedHashSet<>(nextSelected)), nextScopeState);
   }
 
-  private static boolean isV2Decision(ObjectNode decision) {
+  private static boolean hasScopeLifecycleDecisionFields(ObjectNode decision) {
     return Set.of(
             "requestedNavigationPages",
             "requestedUnitKeys",
@@ -2173,9 +2173,9 @@ public final class ActivityReadingCoordinator {
   private record ScopeSupersession(
       String sliceKey, List<String> replacementSliceKeys, String reason) {}
 
-  static record HistoricalV1ScopeObligations(
+  static record HistoricalSelectionObligations(
       List<String> requiredSliceKeys, Map<String, ActivityReadingPlan.Slice> matchingSlicesByKey) {
-    HistoricalV1ScopeObligations {
+    HistoricalSelectionObligations {
       requiredSliceKeys = List.copyOf(requiredSliceKeys);
       matchingSlicesByKey = Map.copyOf(matchingSlicesByKey);
     }

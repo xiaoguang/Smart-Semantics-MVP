@@ -17,13 +17,18 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -44,6 +49,11 @@ public final class NodeFrontendSyntaxTool implements FrontendSyntaxTool {
 
   private static final String REQUEST_SCHEMA = "frontend-syntax-request-v1";
   private static final String RESPONSE_SCHEMA = "frontend-syntax-v1";
+  private static final String PROJECTION_REQUEST_SCHEMA = "frontend-source-projection-request-v1";
+  private static final String PROJECTION_RESPONSE_SCHEMA = "frontend-source-projection-v1";
+  private static final String PROJECTION_OPERATION = "PROJECT_SOURCE";
+  private static final int MAX_PROJECTION_REQUEST_BYTES = 2 * 1024 * 1024;
+  private static final long MAXIMUM_SAFE_INTEGER = 9_007_199_254_740_991L;
   private static final int MAX_STDERR_BYTES = 16 * 1024;
   private static final long FORCE_STOP_WAIT_MILLIS = 250L;
   private static final ObjectMapper JSON =
@@ -81,6 +91,320 @@ public final class NodeFrontendSyntaxTool implements FrontendSyntaxTool {
     String request = requestJson(input.sourceTexts(), configuration, documents);
     ProcessOutput response = runHelper(request);
     return parseResponse(response.stdout(), documents);
+  }
+
+  /**
+   * Projects only the caller-selected verified source ranges through the helper's closed projection
+   * protocol. This path deliberately does not use the legacy scan request or response protocol.
+   */
+  public FrontendSourceProjection project(
+      VerifiedSourceTextSet sourceTexts, List<FrontendSourceProjection.Slice> slices) {
+    Objects.requireNonNull(sourceTexts, "verified source texts");
+    Objects.requireNonNull(slices, "projection slices");
+    if (slices.isEmpty()) {
+      return new FrontendSourceProjection(List.of());
+    }
+
+    Map<String, VerifiedSourceTextDocument> documents = verifiedDocuments(sourceTexts);
+    Map<String, ProjectionInput> inputsByBodyRef = new LinkedHashMap<>();
+    List<ProjectionInput> inputs = new ArrayList<>();
+    for (FrontendSourceProjection.Slice slice : slices) {
+      if (slice == null) {
+        throw new IllegalArgumentException("projection slice must be present");
+      }
+      VerifiedSourceTextDocument verifiedDocument = documents.get(slice.path());
+      if (verifiedDocument == null || !verifiedDocument.sha256().value().equals(slice.sourceSha256())) {
+        throw sourceMismatch();
+      }
+      SourceDocument document =
+          new SourceDocument(
+              verifiedDocument.path(),
+              verifiedDocument.sha256().value(),
+              strictVerifiedUtf8(verifiedDocument.rawUtf8().copyToByteArray()));
+      String exactText = exactSliceText(document, slice.range());
+      ProjectionInput input =
+          new ProjectionInput(
+              slice.bodyRef(), slice.language(), exactText, sha256Utf8(exactText));
+      if (inputsByBodyRef.put(input.bodyRef(), input) != null) {
+        throw new IllegalArgumentException("projection body references must be unique");
+      }
+      inputs.add(input);
+    }
+
+    String request = projectionRequestJson(inputs);
+    if (request.getBytes(StandardCharsets.UTF_8).length > MAX_PROJECTION_REQUEST_BYTES) {
+      throw protocolInvalid();
+    }
+    ProcessOutput response = runHelper(request);
+    return parseProjectionResponse(response.stdout(), inputsByBodyRef, inputs);
+  }
+
+  private static Map<String, VerifiedSourceTextDocument> verifiedDocuments(
+      VerifiedSourceTextSet sourceTexts) {
+    Map<String, VerifiedSourceTextDocument> documents = new HashMap<>();
+    for (VerifiedSourceTextDocument document : sourceTexts.documents()) {
+      if (documents.put(document.path(), document) != null) {
+        throw sourceMismatch();
+      }
+    }
+    return documents;
+  }
+
+  private static String exactSliceText(SourceDocument document, SourceRange range) {
+    long end = (long) range.startOffsetUtf16() + range.lengthUtf16();
+    if (end > document.sourceText().length()
+        || splitsSurrogatePair(document.sourceText(), range.startOffsetUtf16())
+        || splitsSurrogatePair(document.sourceText(), (int) end)) {
+      throw sourceMismatch();
+    }
+    return document.sourceText().substring(range.startOffsetUtf16(), (int) end);
+  }
+
+  private static String projectionRequestJson(List<ProjectionInput> inputs) {
+    ObjectNode request = JsonNodeFactory.instance.objectNode();
+    request.put("schemaVersion", PROJECTION_REQUEST_SCHEMA);
+    request.put("operation", PROJECTION_OPERATION);
+    ArrayNode bodies = request.putArray("bodies");
+    for (ProjectionInput input : inputs) {
+      ObjectNode body = bodies.addObject();
+      body.put("bodyRef", input.bodyRef());
+      body.put("language", input.language());
+      body.put("exactText", input.exactText());
+      body.put("bodyDigest", input.bodyDigest());
+    }
+    try {
+      return JSON.writeValueAsString(request);
+    } catch (IOException impossible) {
+      throw new IllegalStateException("frontend source projection request could not be encoded", impossible);
+    }
+  }
+
+  private static FrontendSourceProjection parseProjectionResponse(
+      byte[] stdout,
+      Map<String, ProjectionInput> inputsByBodyRef,
+      List<ProjectionInput> requestedOrder) {
+    try {
+      ObjectNode response = exactObject(JSON.readTree(strictUtf8(stdout)), "schemaVersion", "bodies");
+      if (!PROJECTION_RESPONSE_SCHEMA.equals(requiredText(response, "schemaVersion"))) {
+        throw protocolInvalid();
+      }
+      Map<String, FrontendSourceProjection.Body> bodiesByBodyRef = new LinkedHashMap<>();
+      for (JsonNode node : array(response, "bodies")) {
+        FrontendSourceProjection.Body body = readProjectionBody(object(node), inputsByBodyRef);
+        if (bodiesByBodyRef.put(body.bodyRef(), body) != null) {
+          throw protocolInvalid();
+        }
+      }
+      if (!bodiesByBodyRef.keySet().equals(inputsByBodyRef.keySet())) {
+        throw protocolInvalid();
+      }
+      List<FrontendSourceProjection.Body> ordered = new ArrayList<>();
+      for (ProjectionInput input : requestedOrder) {
+        ordered.add(bodiesByBodyRef.get(input.bodyRef()));
+      }
+      return new FrontendSourceProjection(ordered);
+    } catch (FrontendHttpDiscoveryException failure) {
+      throw failure;
+    } catch (IOException | RuntimeException failure) {
+      throw protocolInvalid();
+    }
+  }
+
+  private static FrontendSourceProjection.Body readProjectionBody(
+      ObjectNode node, Map<String, ProjectionInput> inputsByBodyRef) {
+    ObjectNode body =
+        exactObject(
+            node,
+            "bodyRef",
+            "bodyDigest",
+            "retainedSpans",
+            "movedSpans",
+            "assignments",
+            "unsupported");
+    String bodyRef = requiredText(body, "bodyRef");
+    ProjectionInput input = inputsByBodyRef.get(bodyRef);
+    if (input == null || !input.bodyDigest().equals(requiredDigest(body, "bodyDigest"))) {
+      throw protocolInvalid();
+    }
+    List<FrontendSourceProjection.Span> retained = readProjectionSpans(array(body, "retainedSpans"));
+    List<FrontendSourceProjection.Span> moved = readProjectionSpans(array(body, "movedSpans"));
+    List<FrontendSourceProjection.LiteralAssignment> assignments =
+        readProjectionAssignments(array(body, "assignments"));
+    List<FrontendSourceProjection.Unsupported> unsupported =
+        readProjectionUnsupported(array(body, "unsupported"));
+    validateProjectionRanges(input.exactText(), retained, moved, assignments, unsupported);
+    return new FrontendSourceProjection.Body(
+        bodyRef, input.bodyDigest(), retained, moved, assignments, unsupported);
+  }
+
+  private static List<FrontendSourceProjection.Span> readProjectionSpans(ArrayNode nodes) {
+    List<FrontendSourceProjection.Span> spans = new ArrayList<>();
+    for (JsonNode node : nodes) {
+      ObjectNode span = exactObject(node, "startOffsetUtf16", "lengthUtf16", "kind");
+      spans.add(
+          new FrontendSourceProjection.Span(
+              requiredInt(span, "startOffsetUtf16"),
+              requiredInt(span, "lengthUtf16"),
+              requiredText(span, "kind")));
+    }
+    return List.copyOf(spans);
+  }
+
+  private static List<FrontendSourceProjection.LiteralAssignment> readProjectionAssignments(
+      ArrayNode nodes) {
+    List<FrontendSourceProjection.LiteralAssignment> assignments = new ArrayList<>();
+    for (JsonNode node : nodes) {
+      ObjectNode assignment =
+          exactObject(node, "ownerKey", "target", "value", "sourceSpan", "conditional");
+      JsonNode conditional = assignment.get("conditional");
+      if (conditional == null || !conditional.isBoolean()) {
+        throw protocolInvalid();
+      }
+      assignments.add(
+          new FrontendSourceProjection.LiteralAssignment(
+              requiredText(assignment, "ownerKey"),
+              requiredText(assignment, "target"),
+              projectionScalar(assignment.get("value")),
+              readProjectionSpan(object(assignment.get("sourceSpan"))),
+              conditional.booleanValue()));
+    }
+    return List.copyOf(assignments);
+  }
+
+  private static List<FrontendSourceProjection.Unsupported> readProjectionUnsupported(
+      ArrayNode nodes) {
+    List<FrontendSourceProjection.Unsupported> unsupported = new ArrayList<>();
+    for (JsonNode node : nodes) {
+      ObjectNode entry = exactObject(node, "code", "span", "detail");
+      unsupported.add(
+          new FrontendSourceProjection.Unsupported(
+              requiredText(entry, "code"),
+              readProjectionSpan(object(entry.get("span"))),
+              requiredText(entry, "detail")));
+    }
+    return List.copyOf(unsupported);
+  }
+
+  private static FrontendSourceProjection.Span readProjectionSpan(ObjectNode node) {
+    ObjectNode span = exactObject(node, "startOffsetUtf16", "lengthUtf16", "kind");
+    return new FrontendSourceProjection.Span(
+        requiredInt(span, "startOffsetUtf16"),
+        requiredInt(span, "lengthUtf16"),
+        requiredText(span, "kind"));
+  }
+
+  private static JsonNode projectionScalar(JsonNode value) {
+    if (value == null) {
+      throw protocolInvalid();
+    }
+    if (value.isTextual()) {
+      return JsonNodeFactory.instance.textNode(value.textValue());
+    }
+    if (value.isBoolean()) {
+      return JsonNodeFactory.instance.booleanNode(value.booleanValue());
+    }
+    if (value.isNull()) {
+      return JsonNodeFactory.instance.nullNode();
+    }
+    if (value.isIntegralNumber()
+        && value.canConvertToLong()
+        && value.longValue() >= -MAXIMUM_SAFE_INTEGER
+        && value.longValue() <= MAXIMUM_SAFE_INTEGER) {
+      return JsonNodeFactory.instance.numberNode(value.longValue());
+    }
+    throw protocolInvalid();
+  }
+
+  private static void validateProjectionRanges(
+      String exactText,
+      List<FrontendSourceProjection.Span> retained,
+      List<FrontendSourceProjection.Span> moved,
+      List<FrontendSourceProjection.LiteralAssignment> assignments,
+      List<FrontendSourceProjection.Unsupported> unsupported) {
+    List<FrontendSourceProjection.Span> partition = new ArrayList<>(retained);
+    partition.addAll(moved);
+    partition.sort(Comparator.comparingInt(FrontendSourceProjection.Span::startOffsetUtf16));
+    int cursor = 0;
+    for (FrontendSourceProjection.Span span : partition) {
+      validateProjectionSpan(exactText, span);
+      if (span.startOffsetUtf16() != cursor) {
+        throw protocolInvalid();
+      }
+      cursor = Math.addExact(cursor, span.lengthUtf16());
+    }
+    if (cursor != exactText.length()) {
+      throw protocolInvalid();
+    }
+    for (FrontendSourceProjection.LiteralAssignment assignment : assignments) {
+      validateProjectionSpan(exactText, assignment.sourceSpan());
+    }
+    for (FrontendSourceProjection.Unsupported entry : unsupported) {
+      validateProjectionSpan(exactText, entry.span());
+    }
+  }
+
+  private static void validateProjectionSpan(String exactText, FrontendSourceProjection.Span span) {
+    long end = (long) span.startOffsetUtf16() + span.lengthUtf16();
+    if (end > exactText.length()
+        || splitsSurrogatePair(exactText, span.startOffsetUtf16())
+        || splitsSurrogatePair(exactText, (int) end)) {
+      throw protocolInvalid();
+    }
+  }
+
+  private static ObjectNode exactObject(JsonNode node, String... fields) {
+    ObjectNode object = object(node);
+    if (object.size() != fields.length) {
+      throw protocolInvalid();
+    }
+    Set<String> expected = Set.of(fields);
+    if (expected.size() != fields.length || !object.fieldNames().hasNext()) {
+      throw protocolInvalid();
+    }
+    java.util.Iterator<String> names = object.fieldNames();
+    while (names.hasNext()) {
+      if (!expected.contains(names.next())) {
+        throw protocolInvalid();
+      }
+    }
+    for (String field : fields) {
+      if (!object.has(field)) {
+        throw protocolInvalid();
+      }
+    }
+    return object;
+  }
+
+  private static String requiredDigest(ObjectNode object, String field) {
+    String digest = requiredText(object, field);
+    if (!digest.matches("[0-9a-f]{64}")) {
+      throw protocolInvalid();
+    }
+    return digest;
+  }
+
+  private static boolean splitsSurrogatePair(String source, int offset) {
+    return offset > 0
+        && offset < source.length()
+        && Character.isHighSurrogate(source.charAt(offset - 1))
+        && Character.isLowSurrogate(source.charAt(offset));
+  }
+
+  private static String sha256Utf8(String text) {
+    try {
+      return HexFormat.of()
+          .formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException(impossible);
+    }
+  }
+
+  private static String strictVerifiedUtf8(byte[] bytes) {
+    try {
+      return strictUtf8(bytes);
+    } catch (CharacterCodingException invalid) {
+      throw sourceMismatch();
+    }
   }
 
   private ProcessOutput runHelper(String request) {
@@ -346,10 +670,6 @@ public final class NodeFrontendSyntaxTool implements FrontendSyntaxTool {
     for (JsonNode node : array(payload, "wrapperPath")) {
       wrappers.add(readWrapper(object(node), documents));
     }
-    List<FrontendSupportingSourceUnit> supportingSourceUnits = new ArrayList<>();
-    for (JsonNode node : optionalArray(payload, "supportingSourceUnits")) {
-      supportingSourceUnits.add(readSupportingSourceUnit(object(node), documents));
-    }
     List<FrontendArgumentBinding> bindings = new ArrayList<>();
     for (JsonNode node : array(payload, "argumentBindings")) {
       bindings.add(readBinding(object(node)));
@@ -365,7 +685,6 @@ public final class NodeFrontendSyntaxTool implements FrontendSyntaxTool {
         nullableText(payload, "resolvedPath"),
         null,
         wrappers,
-        supportingSourceUnits,
         bindings,
         nullableText(payload, "diagnosticCode"),
         nullableText(payload, "baseUrlExpression"),
@@ -391,24 +710,6 @@ public final class NodeFrontendSyntaxTool implements FrontendSyntaxTool {
         sourceUnitKind,
         requiredText(payload, "fromUnit"),
         requiredText(payload, "toUnit"));
-  }
-
-  private static FrontendSupportingSourceUnit readSupportingSourceUnit(
-      ObjectNode payload, Map<String, SourceDocument> documents) {
-    String path = requiredText(payload, "sourcePath");
-    SourceDocument document = sourceDocument(documents, path, requiredText(payload, "sourceHash"));
-    FrontendWrapperCall.SourceUnitKind sourceUnitKind;
-    try {
-      sourceUnitKind =
-          FrontendWrapperCall.SourceUnitKind.valueOf(requiredText(payload, "sourceUnitKind"));
-    } catch (IllegalArgumentException invalid) {
-      throw protocolInvalid();
-    }
-    return new FrontendSupportingSourceUnit(
-        path,
-        document.sourceHash(),
-        range(object(payload.get("sourceUnitRange")), document),
-        sourceUnitKind);
   }
 
   private static FrontendArgumentBinding readBinding(ObjectNode payload) {
@@ -487,17 +788,6 @@ public final class NodeFrontendSyntaxTool implements FrontendSyntaxTool {
     return (ArrayNode) node;
   }
 
-  private static ArrayNode optionalArray(ObjectNode object, String field) {
-    JsonNode node = object.get(field);
-    if (node == null) {
-      return JsonNodeFactory.instance.arrayNode();
-    }
-    if (!node.isArray()) {
-      throw protocolInvalid();
-    }
-    return (ArrayNode) node;
-  }
-
   private static String requiredText(ObjectNode object, String field) {
     JsonNode node = object.get(field);
     if (node == null || !node.isTextual() || node.textValue().isBlank()) {
@@ -558,6 +848,9 @@ public final class NodeFrontendSyntaxTool implements FrontendSyntaxTool {
   }
 
   private record SourceDocument(String path, String sourceHash, String sourceText) {}
+
+  private record ProjectionInput(
+      String bodyRef, String language, String exactText, String bodyDigest) {}
 
   private record CapturedOutput(byte[] bytes, boolean overflowed) {}
 

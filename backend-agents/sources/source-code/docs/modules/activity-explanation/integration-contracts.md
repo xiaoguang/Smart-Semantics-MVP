@@ -48,7 +48,8 @@ entryCoverage只有entryId、disposition、activityIds、reasonCode。它**没�
 
 新Activity的主信息、完整条件、规则、公式、正文、问题与原来源字段保持。XML结构投影的Sref可以指整个Resource，但实际已读范围仍以私有readingPacket为准；不得声称已读整XML。
 
-## 3. run output v6与三个owner
+<a id="3-run-output-v6与三个owner"></a>
+## 3. 运行输出与三种归属
 
 现有v6由FileSystemAnalysisRunRegistry写出的新模型分支使用：
 
@@ -94,7 +95,8 @@ packetCompletion是程序执行范围结论，不是业务正确性打分。必�
 
 内存使用`ActivityPacketCompletion`值对象及`ActivityExplanationResult.packetCompletion`的显式可缺省集合：历史v2/v3为缺省，新v4必须存在（零包时可以为空集合）。新生产发布必须显式提供完成记录并写v4；保留旧读取，不为历史测试再保留一条生产v3写出路径。历史fixture使用原格式构造，与当前发布测试分开。
 
-## 5. 阅读计划v2、历史核对及只复用输出
+<a id="5-阅读计划v2历史核对及只复用输出"></a>
+## 5. 阅读计划、历史核对及只复用输出
 
 plan-v2保存每次decision、完整slice readingPacket及其来源映射、最终有效slice集合与当前未解决范围。正式保存器另写入jobInputFingerprint、quotaScope和readingContractFingerprint；实际请求及模型身份在阶段记录中，有效配置在execution config中，不要求计划文件重复内嵌完整Prompt/Schema/profile/binding。历史诊断与当前义务分开，明确被替换/撤回的scope，不用累积unknown文本驱动当前成功判断。详细响应见[ReadingCoordinator](large-material-reading.md)。
 
@@ -175,3 +177,7 @@ Provider通过可靠typed reason给出的实际容量拒绝为PROVIDER_INPUT_CAP
 - 新Activity审查草稿和新增测试未通过前不宣称修复完成；544测试的旧提交记录不代表当前dirty代码。
 
 当前已获批准的端到端计划正在实施，开发期间运行直接测试；完整本地质量检查在该计划第9步执行。不启动外层工程或真实JDT扫描，真实Step07小样和确认后的全仓扩大分别遵守第10、11步边界。
+
+## 语义发布切换验证
+
+新命名格式拟使用 `source-reviewed-activities-with-packet-completion` 作为生产者，`activity-coverage-with-packet-completion` 和 `source-reviewed-activities` 作为两项格式名。旧公开发布方法和旧配置继续写原格式。新分支由明确语义配置启用，沿用逐包完成、完整活动和原出处字段。需要分别通过成功、局部失败和历史范围未知的正式存储回归后启用。当前实施状态见语义命名执行记录。

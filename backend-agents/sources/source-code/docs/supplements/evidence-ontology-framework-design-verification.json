@@ -1,0 +1,96 @@
+{
+  "documentsChecked": 27,
+  "localLinksChecked": 325,
+  "linkProblems": [],
+  "historySnapshots": 25,
+  "allHistorySnapshotsMatch": true,
+  "archives": [
+    {
+      "name": "dependency-reading-v4-20261018",
+      "mappedFiles": 238,
+      "distinctObjects": 161,
+      "objectsValid": true,
+      "manifestSha256": "00dba5d73b07b5ed6e03a4145472255924a080db46a8ff4f7357148d1d89b911",
+      "knownManifestUnchanged": true,
+      "failures": []
+    },
+    {
+      "name": "frontend-use-role-bound-v3-20261018",
+      "mappedFiles": 566,
+      "distinctObjects": 335,
+      "objectsValid": true,
+      "manifestSha256": "d6a88961525af293cd7293044c2b053f49eac52654c6d9464c020afafabedcf9",
+      "knownManifestUnchanged": true,
+      "failures": []
+    },
+    {
+      "name": "frontend-use-two-round-20261018",
+      "mappedFiles": 575,
+      "distinctObjects": 348,
+      "objectsValid": true,
+      "manifestSha256": "7bdb0242e8a264fbccb11d4f5b870563daf66bb0bf644059649c6af184b7d998",
+      "knownManifestUnchanged": true,
+      "failures": []
+    }
+  ],
+  "acceptance": {
+    "procurement40": {
+      "count": 40,
+      "idAndOrderUnchanged": true,
+      "originalRowsUnchanged": true
+    },
+    "financeStatistics30": {
+      "count": 30,
+      "idAndOrderUnchanged": true,
+      "originalRowsUnchanged": true
+    },
+    "historicalRegression30": {
+      "count": 30,
+      "idAndOrderUnchanged": true,
+      "originalRowsUnchanged": true
+    }
+  },
+  "thirteenLayersPresent": true,
+  "newUseRegressionCount": 25,
+  "backlog": {
+    "ids": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25
+    ],
+    "limitedClosed": 17,
+    "open": [
+      12,
+      15,
+      16,
+      17,
+      18,
+      21,
+      22,
+      23
+    ]
+  },
+  "trailingWhitespace": []
+}

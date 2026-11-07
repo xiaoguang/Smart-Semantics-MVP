@@ -1,0 +1,34 @@
+{
+  "scope": "FROZEN_E116_FRONTEND_SAVE_USES_ONLY",
+  "firstRoundVersion": "frontend-use-ontology-response-v1",
+  "jointVersion": "frontend-use-joint-response-v2",
+  "inputVersion": "frontend-use-joint-verification-input-v2",
+  "businessModel": "gpt-5.6-luna",
+  "effort": "low",
+  "originalLocalTasks": 14,
+  "originalJointTasks": 9,
+  "maxTotalBusinessTasks": 23,
+  "productionJavaChanged": false,
+  "sourceAnalyzerRerun": false,
+  "entrypoints": [
+    "inventory",
+    "build_request",
+    "evaluate",
+    "prepare",
+    "reopen",
+    "replay"
+  ],
+  "transportSource": "/Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/frontend-use-two-round-20261018/run.py",
+  "transportSHA256": "ac26e1704c988334e81608d0d927b5d38fd372847b8eda2f66eb961ccd5df76e",
+  "migrationRequires": [
+    "same frontend-use task partition",
+    "byte-identical full request, schema and actual prior results",
+    "same raw-answer diagnostics/quarantine/derived structure",
+    "same saved/reopened source identity and admission status"
+  ],
+  "notGuaranteed": [
+    "new stochastic responses always semantically correct",
+    "formal Java migration already implemented",
+    "339/944 full-system capacity or semantic coverage"
+  ]
+}

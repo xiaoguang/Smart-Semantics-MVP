@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>从源码到业务本体 · 两层阅读说明</title>
+<style>
+:root{color-scheme:light;--ink:#183047;--muted:#526477;--line:#dce4eb;--blue:#24639c;--green:#216b59;--bg:#f5f7fa}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:20px}body{margin:0;background:var(--bg);color:var(--ink);font-size:16px;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.8}main{max-width:1040px;margin:auto;padding:38px 24px 48px}h1{font-size:32px;line-height:1.35;margin:8px 0 12px}h2{font-size:23px;line-height:1.45;margin:0 0 12px}h3{font-size:17px;margin:18px 0 8px}p{margin:8px 0 14px}.lead{font-size:18px}.muted,small{color:var(--muted)}.eyebrow{font-size:13px;color:var(--blue);letter-spacing:.05em}.flow{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:24px 0}.flow a{display:block;border:1px solid var(--line);border-radius:8px;padding:15px;background:white;text-decoration:none;color:var(--ink)}.flow strong{display:block;font-size:17px}.flow span{font-size:13px;color:var(--muted)}section{margin:18px 0;background:white;border:1px solid var(--line);border-radius:10px;padding:26px}.tag{display:inline-block;color:var(--blue);font-size:12px;margin-bottom:8px;font-weight:650}.two .tag{color:var(--green)}a{color:var(--blue);text-underline-offset:3px}a:hover{color:#103f68}a:focus-visible,summary:focus-visible{outline:3px solid #dfa423;outline-offset:4px}.links{display:flex;flex-wrap:wrap;gap:8px 12px;margin:14px 0}.button{display:inline-block;padding:7px 13px;border:1px solid #b8cfe1;background:#f3f8fc;border-radius:6px;text-decoration:none;font-size:14px}.io{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:16px 0}.io>div{padding:12px 15px;background:#f7f9fb;border-radius:6px}.io b{display:block}.io p{margin:3px 0;font-size:15px}table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px}th,td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}th{background:#f5f8fb;font-weight:650}td:first-child{width:30%}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}details{border-top:1px solid var(--line);margin-top:17px;padding-top:13px}summary{cursor:pointer;font-weight:600}.note{border-left:3px solid #9cb8ce;padding:9px 14px;margin:15px 0;background:#f5f8fb;font-size:14px}.roles td:first-child{width:23%}.steps td:first-child{width:11%}.steps td:nth-child(2){width:29%}.chain{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:14px;padding:14px;background:#f5f8fb;border-radius:6px;overflow-wrap:anywhere}footer{font-size:13px;color:var(--muted);margin:25px 2px 0}.compact{font-size:14px}.stamp{display:block;margin-top:10px}@media(max-width:680px){main{padding:22px 14px}h1{font-size:27px}section{padding:19px}.flow{grid-template-columns:repeat(2,1fr)}.io{grid-template-columns:1fr}th,td{padding:8px 6px}table{font-size:13px}}@media print{body{background:white}main{padding:0;max-width:none}section{break-inside:avoid;border-radius:0}.flow{margin:12px 0}a{color:inherit}details{break-inside:avoid}footer{border-top:1px solid #ccc;padding-top:10px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="eyebrow">系统流程说明 · 2026年11月4日</div>
+<h1>从源码到业务本体</h1>
+<p class="lead">先整理相关源码，第一次阅读识别业务事实，第二次阅读校准本体，最后生成业务图。</p>
+<p class="muted">“两次阅读”是两层职责，每层可能有多个模型任务；并不是总共只调用两次模型。</p>
+</header>
+<nav class="flow" aria-label="阅读流程">
+<a href="#materials"><strong>资料准备 →</strong><span>索引、选材、补齐依赖</span></a>
+<a href="#first"><strong>第一次阅读 →</strong><span>从原文建立初版本体</span></a>
+<a href="#second"><strong>第二次阅读 →</strong><span>核清边界、关系与错误</span></a>
+<a href="#delivery"><strong>结果展示</strong><span>保存、查询、导出业务图</span></a>
+</nav>
+<section id="materials">
+<div class="tag">阅读前准备 · 第一个交接点</div>
+<h2>把源码整理成可追溯的阅读材料</h2>
+<div class="io"><div><b>输入</b><p>固定版本的源码、页面与请求目录、Java调用索引、Mapper和SQL。</p></div><div><b>输出</b><p>按后端入口组织的证据包：相关页面、方法原文、数据库操作和出处。</p></div></div>
+<p>程序先建立索引，再按具体业务用途选相关源码并补齐依赖。材料包同时供程序选材和核验使用，不等于一次全部发给模型。</p>
+<div class="links"><a class="button" href="file:///Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--1bcd11687fd7ab082d6b7a51c5218758bb0d60af0677e8d34f717d702e4b6744/steps/05-business-flows/entry-evidence-index.json" title="/Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--1bcd11687fd7ab082d6b7a51c5218758bb0d60af0677e8d34f717d702e4b6744/steps/05-business-flows/entry-evidence-index.json">打开入口证据总目录</a><a class="button" href="file:///Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--1bcd11687fd7ab082d6b7a51c5218758bb0d60af0677e8d34f717d702e4b6744/steps/05-business-flows/entry-52f92156ebd5637227b8ed73282258ce9e2864167951baf8cb1bb2658ac2ae81.json" title="/Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--1bcd11687fd7ab082d6b7a51c5218758bb0d60af0677e8d34f717d702e4b6744/steps/05-business-flows/entry-52f92156ebd5637227b8ed73282258ce9e2864167951baf8cb1bb2658ac2ae81.json">打开一份实际入口证据</a><a class="button" href="%E6%9D%90%E6%96%99%E5%87%86%E5%A4%87-%E4%B8%AD%E6%96%87%E7%A4%BA%E4%BE%8B.json">中文样例：含真实调用链</a></div>
+<details><summary>关键字段：材料里有什么？</summary>
+<table><thead><tr><th>字段</th><th>作用</th></tr></thead><tbody>
+<tr><td><code>entryId / entry.route</code></td><td>标明是哪个接口入口，避免把不同用途混在一起。</td></tr>
+<tr><td><code>frontend / java / persistence</code></td><td>分别保存页面请求线索、Java方法与调用、数据库操作。候选联系与已确认联系分开。</td></tr>
+<tr><td><code>sourceBasis / sourceRefs</code></td><td>说明材料来自哪个冻结版本、哪处原文。</td></tr>
+<tr><td><code>coverage / limitations</code></td><td>说明覆盖到哪里，哪些技术联系还没有确认。</td></tr>
+</tbody></table></details>
+</section>
+<section id="first">
+<div class="tag">第一次阅读 · 第二个交接点</div>
+<h2>从相关原文中，识别业务事实和初版本体</h2>
+<div class="io"><div><b>输入</b><p>按业务用途选出的源码、必要依赖和连接线索。</p></div><div><b>输出</b><p>对象、身份、属性、关系、动作、规则、过程、维度、基础量和指标的初步定义。</p></div></div>
+<p>先分别阅读局部用途，再联合核对相关业务和计算。局部识别与关联、计算任务都属于第一次阅读。</p>
+<div class="links"><a class="button" href="file:///Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--49dafae4b10788d46437c4335bdf3e2b0b4428238baa2d43e04d7b251da73fb0/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-catalog.json" title="/Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--49dafae4b10788d46437c4335bdf3e2b0b4428238baa2d43e04d7b251da73fb0/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-catalog.json">打开初版本体目录</a><a class="button" href="file:///Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--902e04e57e7645e078c250d339a54691e5d45156722d4d5ff9f9bb44390d6988/steps/06-flow-interpretation/modules/12-ontology-single-recognizer/ontology-single-results.jsonl" title="/Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--902e04e57e7645e078c250d339a54691e5d45156722d4d5ff9f9bb44390d6988/steps/06-flow-interpretation/modules/12-ontology-single-recognizer/ontology-single-results.jsonl">查看局部识别回答</a><a class="button" href="file:///Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--49dafae4b10788d46437c4335bdf3e2b0b4428238baa2d43e04d7b251da73fb0/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-pair-results.jsonl" title="/Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--49dafae4b10788d46437c4335bdf3e2b0b4428238baa2d43e04d7b251da73fb0/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-pair-results.jsonl">查看关联与计算回答</a><a class="button" href="%E8%AF%B7%E8%B4%AD%E5%8D%95%E6%9C%AC%E4%BD%93-%E4%B8%AD%E6%96%87%E7%A4%BA%E4%BE%8B.json">中文样例：含字段及证据</a></div>
+<p class="compact"><a href="file:///Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--49dafae4b10788d46437c4335bdf3e2b0b4428238baa2d43e04d7b251da73fb0/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-coverage.json" title="/Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--49dafae4b10788d46437c4335bdf3e2b0b4428238baa2d43e04d7b251da73fb0/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-coverage.json">查看这批任务的完成与检查情况</a>。目录负责索引，完整业务定义还要结合对应回答读取。</p>
+<details><summary>关键字段：识别了什么，属于谁，依据在哪里？</summary>
+<table><thead><tr><th>字段</th><th>作用</th></tr></thead><tbody>
+<tr><td><code>taskRef / kind</code></td><td>标明这份回答对应哪个用途、承担哪类识别。</td></tr>
+<tr><td><code>response.ontology</code></td><td>局部回答中的十类本体内容，例如对象、属性、规则、基础量和指标。</td></tr>
+<tr><td><code>ownerEntityRef / evidence</code></td><td>说明记录属于哪个对象，并保存支持它的源码依据。</td></tr>
+<tr><td><code>candidateRecords / prerequisiteRuns</code></td><td>目录登记候选记录地址，以及实际使用的前置结果。</td></tr>
+<tr><td><code>validation / counts</code></td><td>保留检查结果及实际完成、失败、阻断数量。</td></tr>
+</tbody></table>
+<p class="compact muted">这里链接的是现有整批历史产物：93项局部任务和302项后续任务，其中后续结果保留了76项阻断。它不是395项全部识别成功的证明；后续补读和纠正另有保存记录。</p>
+</details>
+</section>
+<section id="second" class="two">
+<div class="tag">第二次阅读 · 第三个交接点</div>
+<h2>以初版本体为主，核清业务边界和联系</h2>
+<div class="io"><div><b>输入</b><p>第一版本体、当前有效定义、已有决定、待核问题和必要出处。缺什么，再定向补读同版本源码。</p></div><div><b>输出</b><p>经明确采用的业务本体，以及仍未解决的问题、修改前后值、核对记录和来源。</p></div></div>
+<p>重点核对：对象是否重复或被泛化、明细属于谁、关系两端和方向是否正确、条件是否串用、量和指标是否挂错对象。新结论先保存，再独立核对，满足采用条件才进入当前结果。</p>
+<div class="links"><a class="button" href="file:///Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--72c247ec5f3c646ce04799149a911823e5c648010893ff0d6f8b2e15d8c2e213/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-catalog.json" title="/Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--72c247ec5f3c646ce04799149a911823e5c648010893ff0d6f8b2e15d8c2e213/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-catalog.json">打开校准后的正式本体目录</a><a class="button" href="file:///Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--72c247ec5f3c646ce04799149a911823e5c648010893ff0d6f8b2e15d8c2e213/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-coverage.json" title="/Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--72c247ec5f3c646ce04799149a911823e5c648010893ff0d6f8b2e15d8c2e213/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-coverage.json">查看执行和处置情况</a><a class="button" href="file:///Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--72c247ec5f3c646ce04799149a911823e5c648010893ff0d6f8b2e15d8c2e213/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-admission.json" title="/Users/yexiaoguang/Documents/ErpMock/linguan-prototype-v2/backend-agents/sources/source-code/.workspace/technical-analysis-cli-20260926/stores/runs/analysis-run--72c247ec5f3c646ce04799149a911823e5c648010893ff0d6f8b2e15d8c2e213/steps/07-repository-knowledge/modules/06-ontology-catalog-publisher/ontology-admission.json">查看整体准入状态</a><a class="button" href="%E4%BA%8C%E6%AC%A1%E9%98%85%E8%AF%BB%E6%9C%AC%E4%BD%93-%E4%B8%AD%E6%96%87%E7%A4%BA%E4%BE%8B.json">中文样例：含关系及SQL口径</a></div>
+<details><summary>实际输入：本次读什么，允许改什么？</summary>
+<div class="links"><a href="file:///Users/yexiaoguang/Documents/ErpMock/ontology-from-source/.workspace/live-second-layer-production-20261104/v36-citation-correction/plan-v23.json" title="/Users/yexiaoguang/Documents/ErpMock/ontology-from-source/.workspace/live-second-layer-production-20261104/v36-citation-correction/plan-v23.json">阅读计划</a><a href="file:///Users/yexiaoguang/Documents/ErpMock/ontology-from-source/.workspace/live-second-layer-production-20261104/v36-citation-correction/scope.json" title="/Users/yexiaoguang/Documents/ErpMock/ontology-from-source/.workspace/live-second-layer-production-20261104/v36-citation-correction/scope.json">记录范围与待核问题</a><a href="file:///Users/yexiaoguang/Documents/ErpMock/ontology-from-source/.workspace/live-second-layer-production-20261104/v36-citation-correction/formal/evidence/scoped-live-read-12c170c44f3598f08bc7124c1d6c36bd34a5dccfc1b76e4577da83eb814a063a/input.json" title="/Users/yexiaoguang/Documents/ErpMock/ontology-from-source/.workspace/live-second-layer-production-20261104/v36-citation-correction/formal/evidence/scoped-live-read-12c170c44f3598f08bc7124c1d6c36bd34a5dccfc1b76e4577da83eb814a063a/input.json">实际发送给模型的输入副本</a></div>
+<table><thead><tr><th>字段</th><th>作用</th></tr></thead><tbody>
+<tr><td><code>semanticHandoffCheckpoint / baseViewCheckpoint</code></td><td>绑定语义交接成果和修改前的当前目录，不靠名称找替代记录。</td></tr>
+<tr><td><code>records / acceptedRecords</code></td><td>提供完整当前定义和已有接受内容。</td></tr>
+<tr><td><code>questions / allowedChanges</code></td><td>明确这次核什么问题、允许改什么，保护其他正确结果。</td></tr>
+<tr><td><code>sourceUnits / readingBudget</code></td><td>提供必要原文，并限制实际调用次数和并发。</td></tr>
+</tbody></table></details>
+<details><summary>关键输出：业务本体与采用记录存在哪里？</summary>
+<table><thead><tr><th>字段</th><th>作用</th></tr></thead><tbody>
+<tr><td><code>derivedView.effectiveCatalog.objects / records</code></td><td>当前对象、属性、明细入口，以及规则、量、指标和维度等记录。</td></tr>
+<tr><td><code>…relations</code></td><td>保存关系端点、连接字段、条件、动作和结果；业务推进方向与字段引用方向分别记录。</td></tr>
+<tr><td><code>scopedRelations.liveAmendments</code></td><td>保存已采用修改的前像、后像、依据和独立核对任务。</td></tr>
+<tr><td><code>…liveCandidates / liveQuestionDispositions</code></td><td>保留候选和逐问题处置，未采用不等于删除。</td></tr>
+</tbody></table></details>
+<div class="note">当前正式目录包含历史成果和累计采用的修改，整体准入仍为 <code>WITHHELD</code>。局部核对与采用通过，不代表全部业务已经审定正确。</div>
+</section>
+<section id="delivery">
+<div class="tag">阅读后的交付</div>
+<h2>把同一份正式结果展示出来</h2>
+<p>对象可以展开属性和明细；关系可以查看连接字段、约束、条件、动作和结果。绘图程序忠实展示已保存结果，不负责偷偷合并对象或补业务答案。</p>
+<div class="links"><a class="button" href="file:///Users/yexiaoguang/Documents/ErpMock/ontology-from-source/.workspace/live-second-layer-production-20261104/v36-citation-correction/formal/public/business-ontology-live-second-layer-final-20261104.html" title="/Users/yexiaoguang/Documents/ErpMock/ontology-from-source/.workspace/live-second-layer-production-20261104/v36-citation-correction/formal/public/business-ontology-live-second-layer-final-20261104.html">打开实际生成的业务本体图</a></div>
+</section>
+<section id="skills">
+<div class="tag">流程如何被驱动</div>
+<h2>Skill指路，Java执行，模型理解业务</h2>
+<table class="roles"><thead><tr><th>谁负责</th><th>做什么</th></tr></thead><tbody>
+<tr><td>Skill指导下的Agent</td><td>选择步骤、调用CLI、传递上一步的准确结果引用，并逐步向用户解释完成情况。</td></tr>
+<tr><td>Java程序</td><td>选材、核来源、规划任务、调用Provider、检查和保存结果。</td></tr>
+<tr><td>Luna</td><td>阅读业务含义，提出定义、关系、局部纠正和独立核对意见。</td></tr>
+<tr><td>发布与展示程序</td><td>按接受决定形成正式目录，再导出JSON、Markdown和HTML。</td></tr>
+</tbody></table>
+<p class="chain">准备源码 → 整理入口证据 → 局部识别 → 关联与计算识别 → 第二层阅读／核对／采用 → 查询与导图</p>
+<p class="compact">本体阅读通过 <code>start</code> 返回运行引用，再由 <code>execute-step</code> 执行；<code>inspect</code> 查询状态，<code>artifact</code> 读取正式产物。交接使用准确引用和摘要，不靠“最新文件夹”。</p>
+<div class="links"><a href="file:///Users/yexiaoguang/Documents/ErpMock/ontology-from-source/skills/source-analysis/SKILL.md" title="/Users/yexiaoguang/Documents/ErpMock/ontology-from-source/skills/source-analysis/SKILL.md">Skill主说明</a><a href="file:///Users/yexiaoguang/Documents/ErpMock/ontology-from-source/skills/source-analysis/references/technical-analysis.md" title="/Users/yexiaoguang/Documents/ErpMock/ontology-from-source/skills/source-analysis/references/technical-analysis.md">技术材料操作说明</a><a href="file:///Users/yexiaoguang/Documents/ErpMock/ontology-from-source/skills/source-analysis/references/ontology-analysis.md" title="/Users/yexiaoguang/Documents/ErpMock/ontology-from-source/skills/source-analysis/references/ontology-analysis.md">本体阅读操作说明</a></div>
+<details><summary>目前的自动化边界</summary>
+<p class="compact">生产已有入口证据产品 <code>assemble-materials --product entry-evidence-v2</code>，但技术Skill还没完整说明这条交接；第二层也需要合法的范围、计划和权限，并不是任意错误都能自动变成可启动的纠正任务。因此，目前是可分阶段驱动的流程，尚不能称为无条件一键全自动。</p>
+</details>
+</section>
+<details>
+<summary>展开完整的八个阶段</summary>
+<table class="steps"><thead><tr><th>阶段</th><th>名称</th><th>主要输出</th><th>所属范围</th></tr></thead><tbody>
+<tr><td>1</td><td>冻结源码</td><td>文件清单、摘要和可读取状态</td><td>阅读前准备</td></tr>
+<tr><td>2</td><td>建立代码索引</td><td>页面、接口、方法和调用索引</td><td>阅读前准备</td></tr>
+<tr><td>3</td><td>整理数据库操作</td><td>SQL及其调用对应</td><td>阅读前准备</td></tr>
+<tr><td>4</td><td>组装阅读材料</td><td>入口证据包</td><td>阅读前准备</td></tr>
+<tr><td>5</td><td>局部业务识别</td><td>局部初版本体</td><td>第一次阅读</td></tr>
+<tr><td>6</td><td>关联与计算识别</td><td>初版本体目录及回答</td><td>第一次阅读</td></tr>
+<tr><td>7</td><td>业务本体校准</td><td>明确采用后的业务本体</td><td>第二次阅读</td></tr>
+<tr><td>8</td><td>查询和绘图</td><td>JSON、Markdown、HTML</td><td>阅读后交付</td></tr>
+</tbody></table>
+<p class="compact muted">这里按业务职责讲解，不等同于底层固定八个存储地址；例如目录识别和第二层校准都保存在既有Step07下。</p>
+</details>
+<footer>
+<p><a href="%E9%87%87%E8%B4%AD%E7%A4%BA%E4%BE%8B-%E8%B0%83%E7%94%A8%E4%B8%8E%E6%BA%90%E7%A0%81.json">打开共享的调用与源码附件</a>。三份中文样例保留实际方法、参数、字段和SQL；长正文集中在此附件。</p>
+<p>本页是流程讲解材料，保留了实际产物链接，不会运行分析或调用模型。</p>
+<p>资料链接使用本机文件地址，悬停可查看完整路径。HTML可单独转发阅读；收件人要打开原件，还需能访问相同资料位置，或另行获得共享资料。页面不内嵌源码、模型原答和大目录。</p>
+<span class="stamp">核对日期：2026年11月4日 · 来源：现有正式产物与 source-analysis Skill。</span>
+</footer>
+</main>
+</body>
+</html>

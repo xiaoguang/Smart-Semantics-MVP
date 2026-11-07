@@ -28,6 +28,7 @@ public final class PersistedBusinessProcessRunExecutor {
   private final ArtifactControls outputControls;
   private final ModelJobExecutionConfiguration modelJobs;
   private final ProcessDiscoveryProfile profile;
+  private final boolean semanticPublication;
 
   public PersistedBusinessProcessRunExecutor(
       CanonicalModuleArtifactStore artifacts,
@@ -39,6 +40,7 @@ public final class PersistedBusinessProcessRunExecutor {
     this.outputControls = null;
     this.modelJobs = Objects.requireNonNull(modelJobs, "model job execution configuration");
     this.profile = Objects.requireNonNull(profile, "process discovery profile");
+    this.semanticPublication = false;
   }
 
   /** Enables persisted Step05 material reopen while retaining one module store. */
@@ -54,6 +56,7 @@ public final class PersistedBusinessProcessRunExecutor {
     this.outputControls = null;
     this.modelJobs = Objects.requireNonNull(modelJobs, "model job execution configuration");
     this.profile = Objects.requireNonNull(profile, "process discovery profile");
+    this.semanticPublication = false;
   }
 
   public PersistedBusinessProcessRunExecutor(
@@ -68,6 +71,7 @@ public final class PersistedBusinessProcessRunExecutor {
     this.outputControls = Objects.requireNonNull(outputControls, "output artifact controls");
     this.modelJobs = Objects.requireNonNull(modelJobs, "model job execution configuration");
     this.profile = Objects.requireNonNull(profile, "process discovery profile");
+    this.semanticPublication = false;
   }
 
   /** Separates historical module/analysis-step inputs from current Step07 output controls. */
@@ -85,6 +89,21 @@ public final class PersistedBusinessProcessRunExecutor {
     this.outputControls = Objects.requireNonNull(outputControls, "output artifact controls");
     this.modelJobs = Objects.requireNonNull(modelJobs, "model job execution configuration");
     this.profile = Objects.requireNonNull(profile, "process discovery profile");
+    this.semanticPublication = false;
+  }
+
+  private PersistedBusinessProcessRunExecutor(PersistedBusinessProcessRunExecutor source, boolean semanticPublication) {
+    this.inputArtifacts = source.inputArtifacts;
+    this.inputStepArtifacts = source.inputStepArtifacts;
+    this.outputArtifacts = source.outputArtifacts;
+    this.outputControls = source.outputControls;
+    this.modelJobs = source.modelJobs;
+    this.profile = source.profile;
+    this.semanticPublication = semanticPublication;
+  }
+
+  public PersistedBusinessProcessRunExecutor withSemanticPublication(boolean enabled) {
+    return new PersistedBusinessProcessRunExecutor(this, enabled);
   }
 
   /** Discovers and publishes one repository process catalog without source or Activity work. */
@@ -146,7 +165,8 @@ public final class PersistedBusinessProcessRunExecutor {
   private BusinessProcessWorkflowResult executePrepared(ProcessDiscoveryRequest request) {
     ProcessDiscoveryResult discovery =
         DefaultBusinessProcessDiscovery.forExecution(modelJobs).discover(request);
-    CanonicalBusinessProcessPublisher publisher = publisher(request.usesCodeReadingMaterials());
+    CanonicalBusinessProcessPublisher publisher = publisher(request.usesCodeReadingMaterials())
+        .withSemanticPublication(semanticPublication);
     var publication = publisher.publish(discovery);
     return request.usesCodeReadingMaterials()
         ? new BusinessProcessWorkflowResult(

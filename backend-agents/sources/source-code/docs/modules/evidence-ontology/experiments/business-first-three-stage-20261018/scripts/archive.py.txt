@@ -1,0 +1,42 @@
+"""Archive real sent artifacts and frozen dependencies; never model answers as inputs."""
+import hashlib,json
+from pathlib import Path
+import adapter as p
+archive=p.ROOT/'docs/modules/evidence-ontology/experiments/business-first-three-stage-20261018'
+archive.mkdir(parents=True,exist_ok=False);artifacts={};deps={};calls=0
+
+def save(source,name,role):
+ source=Path(source);raw=source.read_bytes();target=archive/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(raw)
+ artifacts[name]={'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'sourcePath':str(source.resolve()),'role':role}
+for stage in ['A','B','C']:
+ task=p.HERE/'business'/stage
+ if task.exists():
+  calls+=1
+  if p.read(task/'run.json')['state']=='COMPLETED':p.verify_frozen_stage(task)
+  for name in ['request.txt','input-canonical.json','response-schema.json','instructions.txt','source-text.txt','source-coverage.json','freeze.json','preflight.json','measurements.json','run.json','response.txt','response-parsed.json','inspection.json','program-derived.json','result-seal.json','events.jsonl','stderr.txt','login-status.txt']:
+   if (task/name).exists():save(task/name,stage+'/'+name,'actual sent task or unchanged raw response / explicit check')
+  deps.update(p.read(task/'freeze.json')['files'])
+  for name in ['replay-'+stage+'.json','provider-preflight/'+stage+'.json']:
+   if (p.HERE/name).exists():save(p.HERE/name,name,'same-port replay or logged-in local Provider preflight')
+ elif (p.HERE/(stage+'-blocked.json')).exists():save(p.HERE/(stage+'-blocked.json'),stage+'-blocked.json','zero-call prerequisite block')
+for name in ['adapter.py','run.py','replay.py','test_business_first.py','neutral_probe.py','assess.py','archive.py']:
+ if (p.HERE/name).exists():save(p.HERE/name,'scripts/'+name+'.txt','exact thin experiment implementation; no Java migration')
+for name in ['design-frozen.md','prompts-frozen.md','tests-red.txt','tests-green.txt','neutral-fixtures.json','neutral-report.json','semantic-acceptance.json']:
+ if (p.HERE/name).exists():save(p.HERE/name,name,'frozen design, direct tests, neutral fixture or post-call assessment; not answer injection')
+for i,(path,h) in enumerate(deps.items()):
+ assert p.sha(path)==h,('Frozen dependency drift',path)
+ save(path,'frozen-dependencies/%03d-%s'%(i,Path(path).name),'exact transitive frozen dependency')
+old=[]
+for name in ['static-semantics-thin-20261018','entity-use-two-stage-20261018','local-first-three-stage-20261018']:
+ base=archive.parent/name;m=p.read(base/'manifest.json')
+ for n,v in m['artifacts'].items():assert p.sha(base/n)==v['sha256'],('Prior archive changed',name,n)
+ old.append({'archive':name,'artifacts':len(m['artifacts']),'unchanged':True})
+save('/Users/yexiaoguang/Desktop/evidence-to-ontology.html','reference-html-after-calls.html','user reference read only after all actual model tasks; never model input')
+for suffix,target in [('experiment','design-current.md'),('verification','verification.md')]:
+ path=p.ROOT/('docs/modules/evidence-ontology/business-first-three-stage-'+suffix+'-20261018.md')
+ if path.exists():save(path,target,'actual-result annotated design or final report; pre-call snapshot separately retained')
+result={'schemaVersion':'business-first-experiment-archive-v1','status':p.read(p.HERE/'semantic-acceptance.json')['overall'],'actualBusinessModelTasks':calls,'formalJavaMigrationVerified':False,'frozenDependencyCount':len(deps),'oldArchives':old,'artifacts':artifacts}
+p.write(archive/'manifest.json',result)
+for name,item in artifacts.items():assert p.sha(archive/name)==item['sha256']
+summary={'status':result['status'],'artifacts':len(artifacts),'frozenDependencies':len(deps),'actualBusinessModelTasks':calls,'allHashesMatch':True,'oldArchives':old,'formalJavaMigrationVerified':False}
+p.write(p.HERE/'archive-verification.json',summary);print(json.dumps(summary,ensure_ascii=False,indent=2))

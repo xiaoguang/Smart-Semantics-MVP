@@ -18,6 +18,16 @@ public enum BusinessOutputArtifactKey {
   REPOSITORY_BUSINESS_KNOWLEDGE(
       AnalysisStepKey.REPOSITORY_KNOWLEDGE, 1, "repository-business-knowledge.json"),
   PROCESS_COVERAGE(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 1, "process-coverage.json"),
+  ONTOLOGY_REFINEMENT_SOURCE_MENU(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "", false, true),
+  ONTOLOGY_TASK_RESULT(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "", false, true),
+  ONTOLOGY_CORRECTION_DRAFT(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "", false, true),
+  ONTOLOGY_CATALOG(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "ontology-catalog.json", false, true),
+  ONTOLOGY_COVERAGE(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "ontology-coverage.json", false, true),
+  ONTOLOGY_SOURCE_MAP(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "ontology-source-map.jsonl", false, true),
+  ONTOLOGY_ADMISSION(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "ontology-admission.json", false, true),
+  ONTOLOGY_BUSINESS_READING(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "", false, true),
+  ONTOLOGY_VIEW_MARKDOWN(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "ontology-view.md", false, true),
+  ONTOLOGY_VIEW_HTML(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "ontology-view.html", false, true),
   BUSINESS_REPORT(AnalysisStepKey.NINE_SECTION_DOCUMENT, 1, "business-report.json"),
   DOCUMENT_MARKDOWN(AnalysisStepKey.NINE_SECTION_DOCUMENT, 1, "document.md"),
   SOURCE_REFERENCES(AnalysisStepKey.NINE_SECTION_DOCUMENT, 1, "source-refs.jsonl"),
@@ -28,17 +38,24 @@ public enum BusinessOutputArtifactKey {
   private final int moduleNumber;
   private final String fileName;
   private final boolean readingMaterials;
+  private final boolean ontology;
 
   BusinessOutputArtifactKey(AnalysisStepKey step, int moduleNumber, String fileName) {
-    this(step, moduleNumber, fileName, false);
+    this(step, moduleNumber, fileName, false, false);
   }
 
   BusinessOutputArtifactKey(
       AnalysisStepKey step, int moduleNumber, String fileName, boolean readingMaterials) {
+    this(step, moduleNumber, fileName, readingMaterials, false);
+  }
+
+  BusinessOutputArtifactKey(
+      AnalysisStepKey step, int moduleNumber, String fileName, boolean readingMaterials, boolean ontology) {
     this.step = step;
     this.moduleNumber = moduleNumber;
     this.fileName = fileName;
     this.readingMaterials = readingMaterials;
+    this.ontology = ontology;
   }
 
   String fileName() {
@@ -46,6 +63,9 @@ public enum BusinessOutputArtifactKey {
   }
 
   ModulePublicationReference checkpoint(AnalysisRunOutput output) {
+    if (ontology) {
+      throw new IllegalStateException("ontology output artifact key requires an explicit ontology checkpoint");
+    }
     if (readingMaterials) {
       throw new IllegalStateException(
           "business output artifact key does not use a module checkpoint");
@@ -73,6 +93,11 @@ public enum BusinessOutputArtifactKey {
 
   boolean readsReadingMaterials() {
     return readingMaterials;
+  }
+
+  /** Ontology reads intentionally do not depend on the separately-owned OntologyRunOutput type. */
+  public boolean readsOntology() {
+    return ontology;
   }
 
   AnalysisStepPublicationReference readingMaterialCheckpoint(AnalysisRunOutput output) {

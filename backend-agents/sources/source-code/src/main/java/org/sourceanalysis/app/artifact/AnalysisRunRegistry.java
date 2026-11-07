@@ -39,4 +39,7 @@ interface AnalysisRunRegistry {
 
   /** Fresh-reopens the optional private Java compilation-input record for one run. */
   java.util.Optional<ImmutableBytes> reopenPrivateJavaCompilationInput(AnalysisRunId runId);
+  void writePrivateTechnicalFailure(AnalysisRunId runId, ImmutableBytes canonicalJson);
+
+  java.util.Optional<ImmutableBytes> reopenPrivateTechnicalFailure(AnalysisRunId runId);
 }

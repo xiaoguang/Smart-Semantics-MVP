@@ -1,0 +1,30 @@
+{
+  "scope": "bounded read-only E116 saved request example; no production edits, analyzer rerun or model calls",
+  "sample": "E116",
+  "sourceIdentity": {
+    "declaringType": "com.jsh.erp.utils.StringUtil",
+    "methodName": "getArrSum",
+    "materialRef": "R131",
+    "methodRef": "M131",
+    "bodyRef": "B108"
+  },
+  "sourceUtf8Bytes": 230,
+  "associatedMetadata": {
+    "materials": {"recordCount": 1, "sumCompactRecordUtf8Bytes": 232},
+    "declarations": {"recordCount": 1, "sumCompactRecordUtf8Bytes": 246},
+    "uses": {"recordCount": 1, "sumCompactRecordUtf8Bytes": 143},
+    "sourceLocations": {"recordCount": 7, "sumCompactRecordUtf8Bytes": 2173},
+    "valueReadingTasks": {"recordCount": 2, "sumCompactRecordUtf8Bytes": 466}
+  },
+  "associatedMetadataSumCompactRecordUtf8Bytes": 3260,
+  "measurementBoundary": "sum of individual records selected by exact materialRef, excludes global fields, array separators, output Schema and source body; not a promised removable byte count",
+  "valueTaskBindings": ["JAVA_NUMERIC_DECLARATION_OR_PARAMETER:sum", "JAVA_NUMERIC_DECLARATION_OR_PARAMETER:i"],
+  "technicalLoopIndexTask": {"seedRef": "Q39", "locationRefs": ["N102", "N103", "N104", "N100"]},
+  "thirdPartyFrameworkImplementation": {
+    "springOrMyBatisInternalBodies": 0,
+    "springOrMyBatisInternalDeclarations": 0,
+    "sourceBytesSavedByExcludingThoseInternals": 0,
+    "boundary": "project-owned methods using framework annotations and project mapper SQL are not third-party framework internals"
+  },
+  "modelCalls": 0
+}

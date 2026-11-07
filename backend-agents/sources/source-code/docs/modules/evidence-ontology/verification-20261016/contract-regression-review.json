@@ -1,0 +1,375 @@
+{
+  "evaluationOnly": true,
+  "modelInputForbidden": true,
+  "layers": [
+    {
+      "id": "EO-001",
+      "name": "冻结任务与容量",
+      "status": "D_PASS_SCOPE_LIMITED",
+      "expectedContract": "| EO-001 冻结任务与容量 | 冻结包、用途、补正文清单、提示／Schema、任务与执行记录 | 单包／包对范围固定；包对仅带两侧完整首轮；正文、合同和首轮实际计入输入；UTF-8字节、实际回答与未来输出预留分开；空分母不算比例；请求失败不暗增任务 | 拒绝把339＋1,011计划任务说成成功结果／确认关系；不按十类、变量或位置拆模型调用；不自由扩包、累计批次对话或自动修复。底层请求数未知如实披露 |",
+      "directEvidence": "OntologyTaskPlannerTest; OntologyRequestPresentationTest; OntologyPairCapacityIsolationTest",
+      "actual": "五单包请求范围冻结；真实计量已纠正；两包对因首轮无有效合同而未组装实发输入，全339／944最大容量未测。"
+    },
+    {
+      "id": "EO-002",
+      "name": "静态保真与阅读闭合",
+      "status": "D_PASS_SCOPE_LIMITED",
+      "expectedContract": "| EO-002 静态保真与阅读闭合 | 冻结原文、阅读投影、来源映射、XML及依赖 | 全方法／前端函数／相关回调保留；正文精确去重、用途分别保留；短引用可还原；XML候选根与include/resultMap/extends/parameterMap依赖闭合；字典可完整展开；缺失具体列出 | 拒绝截断关键算法、摘要代正文、静态SQL代动态实现、登记位置冒充已提交正文；技术筛选排除不删除相关权限／默认／异常正文；unsupported仍读已给原文 |",
+      "directEvidence": "OntologyReadingProjectionIntegrityTest; OntologyDirectedHydrationTest; OntologyProjectionNavigationCompletenessTest",
+      "actual": "完整正文、来源、XML依赖与任意前端参数的直接夹具通过；有界导航不证明全仓实现或全部依赖齐全。"
+    },
+    {
+      "id": "EO-003",
+      "name": "响应结构",
+      "status": "LIVE_PARTIAL",
+      "expectedContract": "| EO-003 响应结构 | 同一版本的发送合同、Schema、原答、解析与重开结果 | 十类键、必填、类型、枚举、null条件一致；模型返回JSON而非Schema；禁止发送／解析／保存各用不同合同 | 拒绝机械修复副本冒充原答；十类允许空，但空与未核覆盖分别说明；观察、评估、位置记录不冒充新增本体类别 |",
+      "directEvidence": "OntologyResponseContractTest; OntologyFirstRoundAndSchemaContractTest",
+      "actual": "E194、E225、E316的Schema通过；E114、E116无回答。三份回答后续合同检查失败，不能视为完整结果。"
+    },
+    {
+      "id": "EO-004",
+      "name": "任务限定引用与候选映射",
+      "status": "LIVE_FAIL_REJECTED",
+      "expectedContract": "| EO-004 任务限定引用与候选映射 | 材料／用途／事实／候选／定义／量／位置目录，及conditions／sourceBindings／valueStages有类型目录与响应 | 各目录localId唯一；conditionRefs、bindingRefs、stageRefs各指其规范目录；declarationRef仅指已给语法身份，effectLocationRefs仅指输入位置；新登记ID按分型格式、唯一性及解析后闭合核对，不能预设其动态枚举。跨轮task/localId可逆；左右实体仅引用各侧objectTypes；引用类别／归属、候选去向、合并无环及关系映射一致；量总结恰一且无未登记ID | 合法同类ID仍可能指错含义，须由F/S判断；不得猜改悬空ID。未知／排除对应null定义，不能靠兜底实体掩盖未决映射；条件、绑定、阶段辅助目录不新增本体类别 |",
+      "directEvidence": "OntologyT06ValidationTest; OntologyPriorReferenceMappingTest",
+      "actual": "原答存在重复ID、悬空规则、错误类别／阶段归属，已拒绝；合法ID的业务错指仍须语义核对。"
+    },
+    {
+      "id": "EO-005",
+      "name": "连续原文与引用完整性",
+      "status": "LIVE_PARTIAL_REJECTED",
+      "expectedContract": "| EO-005 连续原文与引用完整性 | 引文、指定材料正文、程序sourceMap及约定换行规则 | 模型只选已给locationRef，或materialRef＋连续原句及消歧上下文；程序定位并核对sourceMap中的源范围／行号／原文，重复片段不能唯一定位则拒绝。保留原字节与约定规范化身份；引文在**所指材料**连续逐字出现，不拼接删去中间内容的代码 | 模型不制造路径、行号、hash或来源身份；拒绝引用真实但位于另一材料、删节拼接称连续引文、把材料内行号称仓库行号；历史夹具已有行号只按其当时来源解释；文本存在仍不证明断言 |",
+      "directEvidence": "OntologyOptionalEvidenceLocationTest; OntologySelectionProjectionTest",
+      "actual": "E225仍有错材料／非连续引用，E316有歧义引文；可选locationRef的程序误拒已修正，E225错误由340减至276。旧原答不变。"
+    },
+    {
+      "id": "EO-006",
+      "name": "断言证据支持性",
+      "status": "LIVE_FAIL",
+      "expectedContract": "| EO-006 断言证据支持性 | 原断言、旧引文、新证据及源范围 | 断言与引用分别可追溯；不以全文另有支持自动修正单项证据 | S分别判断“断言是否成立”“该引文是否支持”“旧错引是否被明确纠正”；拒绝拿退货选入库支持入库选订单；真实引用和正确结论也可能配错 |",
+      "directEvidence": "semantic-acceptance.json:F05,F07,S08,S09",
+      "actual": "负输入变号反例推翻付款必负；欠款表达式、统计求和操作数错误。真实原文存在不等于每条断言引文支持。"
+    },
+    {
+      "id": "EO-007",
+      "name": "抗过度泛化与身份边界",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-007 抗过度泛化与身份边界 | businessCandidates、typeAssessments、objectTypes、关系两端、同型对应 | disposition／modelingDecision／definition／modelingKind一致；合并记录、反向候选集和关系映射一致；未决候选及影响不丢失 | 业务类型、子类型、角色、属性依职责／行为／判别证据决定；共表、同类、同名、同文、相同算法、当前／来源位置不证明同型。可保留父类型，但不得替代已支持具体类型。类型同一与实例同一分别证明，查询键不证明全局唯一 |",
+      "directEvidence": "OntologyT06ValidationTest; semantic-acceptance.json:procurement",
+      "actual": "具体候选定义、合并及关系端点的D反例通过；采购三实体未获真实回答，本次不能判断是否继续泛化。"
+    },
+    {
+      "id": "EO-008",
+      "name": "十类本体互相连接",
+      "status": "LIVE_FAIL_REJECTED",
+      "expectedContract": "| EO-008 十类本体互相连接 | 同一结构的实体、身份、属性、关系、动作、规则、过程、维度、基础量、指标与未知 | 按主设计允许类别核对所有边：身份／属性所属实体；关系两端；动作对象；规则作用对象／动作；过程参与／交接；维度属性／关系来源；量所属对象；指标基础量与有序操作数；未知／冲突影响对象 | 连接须有业务含义：日期维度不能指subType，商品维度不能指批号，单位规则不能指金额，基础量边不能指指标。包含／组成可有自身机制，无须强造跨端传递；未决映射不能冒充确定关系 |",
+      "directEvidence": "OntologyT06ValidationTest; semantic-acceptance.json",
+      "actual": "三份回答都有十类顶层键，但类别内部与相互引用仍有错。不能以十类键齐全推导本体正确。"
+    },
+    {
+      "id": "EO-009",
+      "name": "量义、表达式与派生性质",
+      "status": "LIVE_FAIL_REJECTED",
+      "expectedContract": "| EO-009 量义、表达式与派生性质 | 量来源绑定、SQL、计算／比较／规则、quantityComparisons | 自身变量、直接计算输入、常量、输出分开；已声明变量与量绑定、运算元数、顺序一致；比较左右与匿名计算分别校验；EXISTING／PROPOSED等性质与来源标记一致；评估所指指标闭合 | 核对对象、角色、粒度、聚合、过滤、关联、时间、单位／换算、空值、后处理及用途；当前量不当累计量，oper/basic不互换；局部式不代表完整依赖／最终值。差额与比例分别评估，不适用可成立；常量阈值不强凑两量，派生不伪装已有规则／报表 |",
+      "directEvidence": "OntologyT07ValidationTest; semantic-acceptance.json:F05,F07,S08,S09",
+      "actual": "表达式元数、直接输入、基础量含义及单位有错误；两采购场景的差额和比例未验证。"
+    },
+    {
+      "id": "EO-010",
+      "name": "逐位置、条件路径与阶段",
+      "status": "LIVE_FAIL_REJECTED",
+      "expectedContract": "| EO-010 逐位置、条件路径与阶段 | 完整实现、sourceLocations、locationReviews、valueSummaries及有键的conditions／sourceBindings／valueStages | 每给定位置恰一回应、每基础量恰一总结；模型仅维护locationReviews.quantityRefs这一套位置→量成员关系。量总结只有quantityRef／sourceFactRefs／stageRefs／staticStatus／staticGaps／runtimeUnknowns／summary；程序在ValidatedOntologyResult包装层派生source／assignment／useLocationRefs，不回写原答，不能分类则保留unclassified。orderingClaims按relation核对guard／executionContext／依据及引用；仅同次同执行上下文的SEQUENCE_WITHIN_GUARD检查先后、自环／DAG；明确赋值形状却标CONTEXT提出待核提示 | S核对实际读写、默认、条件赋值、累计、覆盖与观察出口。BRANCH_ALTERNATIVE不产生先后边；ASYNC_SCHEDULES只证明安排回调，不证明完成先后；LOOP_CARRIED单列迭代，不进同次DAG；UNKNOWN不证明顺序。无环不证明条件路径正确，可选分支不是必经前置；局部／表单／对象阶段分别绑定；静态缺实现／绑定／语义缺口与运行输入／配置／DB值未知分开；不按同名跨方法／页面／实例连线 |",
+      "directEvidence": "OntologyT07ValidationTest",
+      "actual": "三份回答均有阶段／位置／条件合同错误；完整性自报与staticGaps矛盾仍被诊断。有界导航不是通用CFG。"
+    },
+    {
+      "id": "EO-011",
+      "name": "跨轮对应与修订",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-011 跨轮对应与修订 | 两份原首轮、包对原文、限定目录、次轮定义／对应／amendments | 修订只能指给定定义；各侧类别、任务、候选映射正确；未撤销首轮保留；精确重复去重；稳定ID；未知／冲突及原始结果保存 | 业务同义和修订充分性由S核对；次轮新正文更中性不自动纠正旧定义；两入口共享helper不证明必经连续流程；有条件关系不推无条件长链；不按未经证实的关系传递扩任务 |",
+      "directEvidence": "OntologyPairDiscoveryContractTest; OntologyConsolidationRevisionTest; OntologyTransitiveConflictTest",
+      "actual": "两包对BLOCKED_BY_FIRST_ROUND、0次联合模型调用；跨轮对应／修订仅由直接夹具验证。"
+    },
+    {
+      "id": "EO-012",
+      "name": "失败保存与判定守恒",
+      "status": "D_PASS_WITH_DIAGNOSTIC_GAP",
+      "expectedContract": "| EO-012 失败保存与判定守恒 | 原答、全部分层结果、局部定义／缺口、发布请求 | 结构／引用失败阻止正式保存与入图；原答及诊断不改；失败、未入模、输入不全、遗漏、误读、派生未产出、不在范围、未验证分别记录；汇总不静默丢候选／失败／修订 | 拒绝“通过Schema所以整体可入库”“联合通过所以首轮合格”“没有实际运行值所以静态分支可不读”；局部保留须明确依赖缺口对最终结论的影响 |",
+      "directEvidence": "OntologyRawCaptureTest; OntologyExecutionIntegrityTest; OntologyConfiguredProviderCaptureTest",
+      "actual": "三份原答及失败结局保持；无自动修复。两项早期Provider失败只保留4096字节前缀，根因未核实；后续诊断留存已修正，不补造历史尾部。"
+    },
+    {
+      "id": "EO-013",
+      "name": "同结构确定性展示",
+      "status": "D_PASS_LIVE_EMPTY_CATALOG",
+      "expectedContract": "| EO-013 同结构确定性展示 | 经准入的结构、条件、来源及固定模板 | 说明、对象图、动作规则图、维度基础量指标图与来源展开使用同一事实／ID／条件；重开重绘保持内容一致；无Provider调用 | 拒绝展示阶段补关系、量义、无条件流程或润色模型；候选、派生、未知、冲突和条件在说明／图一致；参考HTML人工讲解和示例数字不是识别出的实例 |",
+      "directEvidence": "OntologyT10CanonicalStoreContractTest; artifact-query-verification.json",
+      "actual": "修复配置出口flush后，四个真实CLI查询均exit0且非空（3373／1455／275／538字节），零Provider。catalog为0条定义／7项隔离失败，三图为空并保留未审状态；正向业务图仅由夹具验证。"
+    }
+  ],
+  "historicalRegressions": [
+    {
+      "id": "EO-101",
+      "name": "原实验／V3：入模与遗漏",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-101 原实验／V3：入模与遗漏 | 状态方法仅登记位置但正文未提交→记未入模；V3恢复21项方法／声明／常量和同源XML后若仍泛化，不再归因未给算法。拒绝全加381项或偷用验收补证 | D＋F/S |",
+      "directEvidence": "OntologyDirectedHydrationTest",
+      "actual": "仅定向恢复同源正文，不整加381项；当前采购无回答，不判断本体遗漏。"
+    },
+    {
+      "id": "EO-102",
+      "name": "原实验：无效原答",
+      "status": "D_PASS",
+      "expectedContract": "| EO-102 原实验：无效原答 | 缺name/definition、悬空引用、采购非法JSON→保留原答失败；删除额外括号的分析副本不得替代模型原答入库 | D |",
+      "directEvidence": "OntologyRawCaptureTest; OntologyResponseContractTest",
+      "actual": "原答在parse前捕获；非法JSON、缺字段与额外键被拒绝，无修复副本替代。"
+    },
+    {
+      "id": "EO-103",
+      "name": "V3／V4：跨轮错类别／裸ID",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-103 V3／V4：跨轮错类别／裸ID | 裸OT1、关系ID当实体、首轮OP3被误说新增→拒绝；正确task/localId与左右objectTypes允许集通过。准确ID不豁免语义错指 | D＋F/S |",
+      "directEvidence": "OntologyPriorReferenceMappingTest",
+      "actual": "任务／类别／ID联合身份、左右端点与别名闭合通过；真实联合未运行。"
+    },
+    {
+      "id": "EO-104",
+      "name": "V3／V4财务：LEFT JOIN",
+      "status": "LIVE_PASS_SCOPE_LIMITED",
+      "expectedContract": "| EO-104 V3／V4财务：LEFT JOIN | 非空billId产生非空idList，WHERE ai.bill_id IN排除未匹配行；拒绝单凭LEFT JOIN断言本路径明细可缺省，也不据此证实业务必填 | F/S |",
+      "directEvidence": "semantic-acceptance.json:F11",
+      "actual": "E194保存bill_id过滤与有效头／明细条件；未肯定本路径允许无明细。F/S只评该有限查询。"
+    },
+    {
+      "id": "EO-105",
+      "name": "V3／V4财务：业务名与符号",
+      "status": "LIVE_FAIL",
+      "expectedContract": "| EO-105 V3／V4财务：业务名与符号 | 0−eachAmount只变号；负输入可变正。拒绝保存必负；changeAmount／deposit无原文支持不译找零／押金／预付款；字段名称与定义所属对象一致 | F/S |",
+      "directEvidence": "semantic-acceptance.json:F05",
+      "actual": "0−eachAmount被错误解释为保存必负；人工反例输入−100输出+100。其他业务字段翻译未全验。"
+    },
+    {
+      "id": "EO-106",
+      "name": "V3／V4统计：粒度与去重",
+      "status": "LIVE_PASS",
+      "expectedContract": "| EO-106 V3／V4统计：粒度与去重 | 头连接多明细仍DISTINCT单头投影；量定义须保留去重／防放大，不只写事实里含distinct；拒绝按明细倍增头金额 | F/S |",
+      "directEvidence": "semantic-acceptance.json:S02",
+      "actual": "E316基础量明确保留DISTINCT头投影与去重，避免按明细放大。"
+    },
+    {
+      "id": "EO-107",
+      "name": "V3／V4统计：边界／后处理",
+      "status": "SCOPE_UPDATED_PARTIAL",
+      "expectedContract": "| EO-107 V3／V4统计：边界／后处理 | 缺DAY_FIRST_TIME、DAY_LAST_TIME、firstDayOfMonth正文→具体静态缺口；拒绝惯例补00:00—23:59。缺价格后处理→不假设恒等；内部净额与返回可见值分开 | F/S |",
+      "directEvidence": "semantic-acceptance.json:S04,S06,S13",
+      "actual": "本次已补完整日期与priceLimit helper；S13在新范围通过，不能沿用旧缺正文的UNKNOWN预期；SQL时间范围仍不完整。"
+    },
+    {
+      "id": "EO-108",
+      "name": "V3统计：空值与布尔",
+      "status": "LIVE_PARTIAL",
+      "expectedContract": "| EO-108 V3统计：空值与布尔 | 桶初值0与每记录金额null分别判定；源码无null保护的静态行为可识别，DB是否出现null未知；拒绝全部统记UNKNOWN。forceFlag需true，不缩成非null | F/S |",
+      "directEvidence": "semantic-acceptance.json:S05; S08,S09",
+      "actual": "forceFlag必须true已识别；金额空值静态行为与查询／求和绑定尚未完整识别，不能全归运行未知。"
+    },
+    {
+      "id": "EO-109",
+      "name": "V4：跨记录矛盾",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-109 V4：跨记录矛盾 | 同两量差额评估NOT_APPLICABLE/null却另造PROPOSED库存余量→显式未通过语义一致性；当前旧门禁未覆盖不能称程序已能通用识别矛盾 | D（可确定链接）＋F/S |",
+      "directEvidence": "OntologyT07ValidationTest",
+      "actual": "比较指标存在与顺序可确定检查通过；并未实现任意自由文本跨记录矛盾证明器。当前采购旧矛盾未复测。"
+    },
+    {
+      "id": "EO-110",
+      "name": "V4：状态回归",
+      "status": "S_UNVERIFIED",
+      "expectedContract": "| EO-110 V4：状态回归 | 完整算法已有空batch→AUDIT却联合说完成→失败；保留跳原量0、缺量／不足、全足量各条件，不用简短自然语言压掉分支 | F/S |",
+      "directEvidence": "semantic-acceptance.json:procurement",
+      "actual": "E114/E116无回答，空batch→审核及其余状态分支本次未验证。"
+    },
+    {
+      "id": "EO-111",
+      "name": "V4：建模合同与合法错配",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-111 V4：建模合同与合法错配 | 采购退货评估指采购入库、销售退货／零售指销售出库，或销售退货误type=出库→S失败；decision与modelingKind、已有／派生性质不一致→D拒绝 | D＋F/S |",
+      "directEvidence": "OntologyT06ValidationTest",
+      "actual": "decision／kind／候选映射反例通过；采购合法ID错指的业务语义未复测。"
+    },
+    {
+      "id": "EO-112",
+      "name": "V5：联合容量失败",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-112 V5：联合容量失败 | 联合max_output_tokens无完整回答→失败范围未验证，不否定两轮业务方案；记录实验任务／进程与底层重连区别，不能声称仅两后端请求或已确诊输入挤占输出 | D＋S |",
+      "directEvidence": "OntologyPairCapacityIsolationTest; OntologyPairDiscoveryContractTest",
+      "actual": "容量失败局部保存且不自动修复已测；真实两联合为前置阻断，不能声称本次输入挤占输出或窗口不足。"
+    },
+    {
+      "id": "EO-113",
+      "name": "V5：正确长度仍错误量",
+      "status": "D_PASS_LIVE_FAIL",
+      "expectedContract": "| EO-113 V5：正确长度仍错误量 | MET5写allPrice+taxMoney却链接allPrice与taxLastMoney→S失败；元数／引用存在通过不豁免 | D＋F/S |",
+      "directEvidence": "OntologyT07ValidationTest; semantic-acceptance.json:F07",
+      "actual": "有序操作数D检查通过；E225合法量引用仍组成错误欠款ADD，业务含义须另验。历史MET5本次未入模。"
+    },
+    {
+      "id": "EO-114",
+      "name": "V5：分支表合同不足",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-114 V5：分支表合同不足 | 分支表只在解释后可选呈现→不能声称已强制先分支后解释；无分批→1的局部正确不等于完整状态表验收 | D＋F/S |",
+      "directEvidence": "OntologyT07ValidationTest",
+      "actual": "条件、分支、阶段的强制结构已测；不声称完整采购状态表已真实通过。"
+    },
+    {
+      "id": "EO-115",
+      "name": "V6：用途编号合同冲突",
+      "status": "D_PASS",
+      "expectedContract": "| EO-115 V6：用途编号合同冲突 | 材料E116:V/U/R与A导航use键混用→按实际合同定位错误并修订合同，禁止全归模型；正式只保留主设计明确的命名空间 | D |",
+      "directEvidence": "OntologyReadingProjectionIntegrityTest; OntologyPriorReferenceMappingTest",
+      "actual": "程序统一短ref和用途命名，跨轮使用typed aliases；旧E116实验编号不是生产双合同。"
+    },
+    {
+      "id": "EO-116",
+      "name": "V6／V7：当前量当累计",
+      "status": "S_UNVERIFIED",
+      "expectedContract": "| EO-116 V6／V7：当前量当累计 | info.operNumber=preNumber−finishNumber时operNumber是本次剩余待办，不可绑定累计已办理；12／22模板候选全隔离，算术模板正确不能挽救量义错误 | F/S |",
+      "directEvidence": "semantic-acceptance.json:procurement",
+      "actual": "当前量与累计办理量的采购案例未获回答；通用表达式绑定夹具不能代替量义验收。"
+    },
+    {
+      "id": "EO-117",
+      "name": "V6／V7：引文／自由绑定",
+      "status": "D_PASS_LIVE_FAIL",
+      "expectedContract": "| EO-117 V6／V7：引文／自由绑定 | 删中间代码拼结束括号→非连续原文；sourceBindings自由句或RHS出现变量不等于量自身绑定；自由文本不能可靠绑定时记未验证，不猜对应 | D＋F/S |",
+      "directEvidence": "OntologyOptionalEvidenceLocationTest; OntologyT07ValidationTest",
+      "actual": "连续引文与显式绑定D检查通过；E225原答仍出现不连续／错材料引用并被拒绝。"
+    },
+    {
+      "id": "EO-118",
+      "name": "V7：覆盖不证明具体性",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-118 V7：覆盖不证明具体性 | 11用途／11回应、两关系条件分开，但全连“当前单据→来源单据”且自报SPECIFIC→具体实体失败；父类型／角色不能替代已支持独立类型 | D＋F/S |",
+      "directEvidence": "OntologyT06ValidationTest",
+      "actual": "程序不再以用途全覆盖自动认可具体实体；采购11用途泛化的历史S案例本次未验证。"
+    },
+    {
+      "id": "EO-119",
+      "name": "V8：具体实体与类型链正例",
+      "status": "S_UNVERIFIED",
+      "expectedContract": "| EO-119 V8：具体实体与类型链正例 | E_PURCHASE_RECEIPT入库/采购、E_PURCHASE_ORDER其它/采购订单、E_PURCHASE_REQUEST其它/请购单独立；linkNumber入库→订单、linkApply订单→请购共享同一订单定义；可带通用父类型。只接受类型级连通，不推出实例链或运行成功 | D＋F/S |",
+      "directEvidence": "semantic-acceptance.json:O01,R06,R07",
+      "actual": "三个采购实体及两引用关系本次无回答，未验证。不能引用V8历史正例冒充本次成功。"
+    },
+    {
+      "id": "EO-120",
+      "name": "V8：映射覆盖仍有错引／元数",
+      "status": "D_PASS_LIVE_FAIL",
+      "expectedContract": "| EO-120 V8：映射覆盖仍有错引／元数 | 22候选全部处理、11用途映射一致不豁免C002错引S128/S129、C005条件错指S135及5公式元数错；拒绝因整个原文另有正确支持而通过单项引文 | D＋F/S |",
+      "directEvidence": "OntologyT06ValidationTest; OntologyT07ValidationTest",
+      "actual": "元数与引文反例通过；实际E225/E316仍有引文和公式错误，已隔离。历史C002/C005本次未复测。"
+    },
+    {
+      "id": "EO-121",
+      "name": "V9：绑定与计算／比较分开",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-121 V9：绑定与计算／比较分开 | 四局部金额式保留正确输入、输出、顺序；订金=(V013+V014)>V015须匿名ADD只用V013/V014，V015为比较右侧，超额抛异常而无虚构金额输出；ADD多V015→拒绝有限结构完整 | D＋F/S |",
+      "directEvidence": "OntologyT07ValidationTest",
+      "actual": "计算／比较、输入／输出及操作数顺序夹具通过；采购订金表达式本次未验证。"
+    },
+    {
+      "id": "EO-122",
+      "name": "V9：直接依赖与最终值缺失",
+      "status": "S_UNVERIFIED",
+      "expectedContract": "| EO-122 V9：直接依赖与最终值缺失 | 累计allTaxLastMoney实际来自逐行taxLastMoney，后者受税分支影响；仅链接行金额→完整依赖失败。扣订金局部式正确但漏后续配置置0／转debt→最终值失败 | F/S |",
+      "directEvidence": "semantic-acceptance.json:procurement",
+      "actual": "税分支上游依赖与后续置零／转欠款没有真实采购结果，不能声称已完整识别。"
+    },
+    {
+      "id": "EO-123",
+      "name": "V10：失败trace合同",
+      "status": "D_PASS_LIVE_FAIL",
+      "expectedContract": "| EO-123 V10：失败trace合同 | 13取值记录／17量回应仍漏税率税额分支、累计回退／过滤范围、配置覆盖；5引用问题＝3反向关联缺失＋2把步骤ID放inputRefs；41 UNKNOWN材料绑定不能替代已给材料。拒绝记录齐全等同完整 | D＋F/S |",
+      "directEvidence": "OntologyT07ValidationTest",
+      "actual": "显式输入／步骤／目录分类被检查；真实三回答均有阶段归属或引用错误，未接受“记录齐全即正确”。"
+    },
+    {
+      "id": "EO-124",
+      "name": "V10：方向与静态／运行混淆",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-124 V10：方向与静态／运行混淆 | INITIALIZE.afterStepRefs指ACCUMULATE、READ指后续TRANSFORM，而实际合同未解释方向→合同不足，不能全归模型。全LOCAL_ONLY只因无运行值→不能免除静态默认／覆盖阅读；改为明确定义前置与独立staticGaps/runtimeUnknowns | D＋F/S |",
+      "directEvidence": "OntologyT07ValidationTest",
+      "actual": "条件偏序、LOOP／ASYNC边界和staticGaps/runtimeUnknowns分别检查；采购最终取值语义仍未验证。"
+    },
+    {
+      "id": "EO-125",
+      "name": "V11：90位置正例与边界",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-125 V11：90位置正例与边界 | 90/90回应、原句完整且完整正文只一份；税率→税额→逐行价税→累计→优惠及配置默认／扣减／表单写入／置0转欠款主要遗漏补出。仍不得接受全部源码覆盖、25自报COMPLETE或全量依赖正确 | D＋F/S |",
+      "directEvidence": "OntologyValueNavigationContractTest; OntologyProjectionNavigationCompletenessTest",
+      "actual": "导航保留完整实现与数值候选，未声称覆盖所有源码；历史90位置采购全链语义本次未验证。"
+    },
+    {
+      "id": "EO-126",
+      "name": "V11：五引用错的两根因",
+      "status": "D_PASS",
+      "expectedContract": "| EO-126 V11：五引用错的两根因 | 未定义Q_FORM_CHANGE_AMOUNT_S129造成summary集合／位置quantityRefs／summary.quantityRef三错；Q_LINE_TAX_LAST_MONEY.sourceLocationRefs误填材料E116:S129、E116:S134两错→D失败；禁止猜建量或替换ID修原答 | D |",
+      "directEvidence": "OntologyT06ValidationTest; OntologySelectionProjectionTest",
+      "actual": "未登记量、错类别位置及总结集合不一致的同类反例被拒绝；没有猜造ID修改原答。"
+    },
+    {
+      "id": "EO-127",
+      "name": "V11：无环的假前置",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-127 V11：无环的假前置 | S129_L0025累计误依赖可选L0021；S134_L0045回调安排误依赖可选扣订金L0043；S134_L0039优惠额误依赖可跳过L0037。图虽无环仍S失败；按真实guard与汇合保留多路径，不写必经前置 | D（无环）＋F/S（路径） |",
+      "directEvidence": "OntologyT07ValidationTest",
+      "actual": "仅同guard/context的SEQUENCE进DAG，替代分支与异步完成不做先后证明；无环的假业务前置仍需S核对。"
+    },
+    {
+      "id": "EO-128",
+      "name": "V11：局部／表单阶段混写",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-128 V11：局部／表单阶段混写 | Q_UI_CHANGE_AMOUNT把局部V012与后续表单阶段合写→完整量失败；表单置0不会修改原局部变量，不能称无条件唯一最终金额；S129与S134分开，不拼成同次执行 | F/S |",
+      "directEvidence": "OntologyT07ValidationTest",
+      "actual": "局部与表单绑定允许同表达式但保持独立身份；历史后续表单置零是否污染局部值的S案例未复测。"
+    },
+    {
+      "id": "EO-129",
+      "name": "V11：旧断言证据退化",
+      "status": "D_PASS_LIVE_FAIL",
+      "expectedContract": "| EO-129 V11：旧断言证据退化 | C002引S128真实退货选入库片段支持入库选订单→支持性失败；C005引S135但代码不在该材料→精确引文失败。9引文仅8匹配；V9/V10修过也必须重验本次输出 | D＋F/S |",
+      "directEvidence": "OntologyOptionalEvidenceLocationTest; semantic-acceptance.json",
+      "actual": "错材料／歧义／非连续引文D检查通过，当前E225仍失败；历史入库引用订单的C002/C005支持性无新结果。"
+    },
+    {
+      "id": "EO-130",
+      "name": "V3—V11：修订、保留与展示",
+      "status": "D_PASS_S_UNVERIFIED",
+      "expectedContract": "| EO-130 V3—V11：修订、保留与展示 | 联合通过但amendments不改首轮LEFT JOIN／找零／悬空ID→累计结果仍有错；稳定ID和精确去重不得靠同名同表合并；图与说明不能增条件外长链、真实实例、派生“已有报表”或新润色结论 | D＋F/S |",
+      "directEvidence": "OntologyConsolidationRevisionTest; OntologyTransitiveConflictTest; OntologyT10CanonicalStoreContractTest",
+      "actual": "撤销、依赖闭包、显式合并、冲突隔离和展示通过夹具；真实联合修订未执行，正式未准入错误原答。"
+    }
+  ],
+  "schemaVersion": "ontology-acceptance-layer-regression-review-v1",
+  "interpretation": "D反例验证与本次真实S分别报告；历史案例未入模不判通过；本报告不是新增模型输入。",
+  "layerCounts": {
+    "D_PASS_SCOPE_LIMITED": 2,
+    "LIVE_PARTIAL": 1,
+    "LIVE_FAIL_REJECTED": 4,
+    "LIVE_PARTIAL_REJECTED": 1,
+    "LIVE_FAIL": 1,
+    "D_PASS_S_UNVERIFIED": 2,
+    "D_PASS_WITH_DIAGNOSTIC_GAP": 1,
+    "D_PASS_LIVE_EMPTY_CATALOG": 1
+  },
+  "regressionCounts": {
+    "D_PASS_S_UNVERIFIED": 13,
+    "D_PASS": 3,
+    "LIVE_PASS_SCOPE_LIMITED": 1,
+    "LIVE_FAIL": 1,
+    "LIVE_PASS": 1,
+    "SCOPE_UPDATED_PARTIAL": 1,
+    "LIVE_PARTIAL": 1,
+    "S_UNVERIFIED": 4,
+    "D_PASS_LIVE_FAIL": 5
+  }
+}

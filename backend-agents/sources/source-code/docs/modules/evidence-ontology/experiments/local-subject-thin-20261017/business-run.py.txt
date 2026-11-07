@@ -1,0 +1,59 @@
+"""One immutable, explicitly authorized Luna/low reading; no framework retry."""
+import datetime, hashlib, json, os, pathlib, shutil, signal, subprocess, sys, time
+HERE=pathlib.Path(__file__).resolve().parent
+ROOT=HERE.parents[1]
+entry=sys.argv[1];assert entry in {'A','B'}
+source=HERE/'actual'/entry;prepared=HERE/'prepared'/entry
+assert source.is_dir() and prepared.is_dir(),'Need actual formal Java presenter artifacts'
+assert (HERE/'engineering-gate.json').is_file(),'Need independently checked engineering gate'
+gate=json.loads((HERE/'engineering-gate.json').read_text());assert gate['ready'] is True and gate['stage']==entry
+from receipt_guard import verify_gate
+verify_gate(gate,ROOT,HERE)
+assert hashlib.sha256(pathlib.Path(gate['promptFile']).read_bytes()).hexdigest()==gate['promptSHA256']
+for path,digest in gate['upstreamCodeSHA256'].items():assert hashlib.sha256((ROOT/path).read_bytes()).hexdigest()==digest
+assert json.loads((source/'schema-canonical.json').read_text())['$id']==gate['schemaProfile']
+if entry=='B':
+ assert (prepared/'legal-observation-stage-gate.json').is_file(),'Need valid and semantically approved A result'
+ review=json.loads((prepared/'legal-observation-stage-gate.json').read_text());assert review['approved'] is True
+ assert review['rawSHA256']==hashlib.sha256((HERE/'business/A/response.txt').read_bytes()).hexdigest()
+old=json.loads((ROOT/'.workspace/source-first-remediation-20261017/response-v5/business/E116-r1-v5-index-v1/run.json').read_text())
+args=list(old['args']);args[args.index('model_reasoning_effort="high"')]='model_reasoning_effort="low"'
+out=HERE/'business'/entry;out.mkdir(parents=True,exist_ok=False)
+for name in ['request.txt','schema-canonical.json','input-canonical.json']:shutil.copyfile(source/name,out/name)
+for name in ['logical-reading-packet.json','instructions.txt','source-map.json','old-owned-schema.json']:shutil.copyfile(prepared/name,out/name)
+shutil.copyfile(HERE/'engineering-gate.json',out/'engineering-gate-sent.json')
+shutil.copyfile(source/'schema-canonical.json',out/'response-schema.json')
+assert args[args.index('--model')+1]=='gpt-5.6-luna'
+isolation=pathlib.Path('/private/tmp')/('source-distinction-low-'+entry+'-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S'));isolation.mkdir()
+args[args.index('--cd')+1]=str(isolation)
+args[args.index('--output-schema')+1]=str((out/'response-schema.json').resolve())
+args[args.index('--output-last-message')+1]=str((out/'response.txt').resolve())
+env=dict(os.environ)
+for k in ['OPENAI_API_KEY','OPENAI_ADMIN_KEY','OPENAI_BASE_URL','OPENAI_ORG_ID','OPENAI_PROJECT_ID']:env.pop(k,None)
+login=subprocess.run([args[0],'login','status'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=env,text=True)
+(out/'login-status.txt').write_text(login.stdout);assert login.returncode==0 and 'chatgpt' in login.stdout.lower()
+sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+assert gate['adapterSHA256']==sha(HERE/'local_adapter.py'),'Adapter changed after engineering gate'
+for name,digest in gate['codeFiles'].items():
+ assert sha(HERE/name)==digest,'Code or prompt changed after engineering gate: '+name
+for name in ['request.txt','schema-canonical.json','input-canonical.json']:
+ assert gate['requestFiles'][entry][name]==sha(out/name),'Request changed after freeze: '+name
+measures=json.loads((HERE/'actual/measurements.json').read_text());measurement=next(r for r in measures if r['entry']==entry)
+assert measurement['withinKnownProcessCharacterLimit'] and measurement['withinFrozenInputByteLimit']
+run={'observerPolicy':'WAIT_FOR_CLI_TERMINAL','design':'local-subject-ontology-experiment-20261017','authorizedReplay':True,'responseProfile':gate['schemaProfile'],'entry':entry,'state':'STARTED','model':'gpt-5.6-luna','effort':'low','startedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'args':args,'frameworkAutomaticRetries':0,'cliInternalRetriesDisabled':False,'inputBytesIncludingSchema':measurement['totalInputBytes'],'requestSHA256':sha(out/'request.txt'),'schemaSHA256':sha(out/'response-schema.json'),'adapterSHA256':sha(HERE/'local_adapter.py'),'engineeringGateSHA256':sha(HERE/'engineering-gate.json')}
+(out/'run.json').write_text(json.dumps(run,indent=2));start=time.monotonic();stop=None
+with (out/'request.txt').open('rb') as prompt,(out/'events.jsonl').open('wb') as stdout,(out/'stderr.txt').open('wb') as stderr:
+ p=subprocess.Popen(args,stdin=prompt,stdout=stdout,stderr=stderr,env=env);run['pid']=p.pid;(out/'run.json').write_text(json.dumps(run,indent=2))
+ while p.poll() is None:
+  if time.monotonic()-start>900:stop='EXPERIMENT_DEADLINE'
+  if stop:
+   p.send_signal(signal.SIGINT)
+   try:p.wait(timeout=5)
+   except subprocess.TimeoutExpired:p.kill();p.wait()
+   break
+  time.sleep(.1)
+run.update(state='COMPLETED' if p.returncode==0 and stop is None else 'FAILED',exitCode=p.returncode,stopReason=stop,elapsedSeconds=time.monotonic()-start,finishedAt=datetime.datetime.now(datetime.timezone.utc).isoformat())
+if (out/'response.txt').is_file():run.update(responseBytes=(out/'response.txt').stat().st_size,responseSHA256=sha(out/'response.txt'))
+run['cliRetryAnnouncements']=(out/'stderr.txt').read_text(errors='replace').count('retrying sampling request')
+(out/'run.json').write_text(json.dumps(run,indent=2));print(json.dumps({k:v for k,v in run.items() if k!='args'},indent=2))
+raise SystemExit(0 if run['state']=='COMPLETED' else 1)

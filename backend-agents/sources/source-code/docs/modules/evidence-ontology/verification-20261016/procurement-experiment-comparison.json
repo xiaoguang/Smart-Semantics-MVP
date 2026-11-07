@@ -1,0 +1,255 @@
+{
+  "schemaVersion": "ontology-experiment-comparison-v1",
+  "experiments": [
+    {
+      "experiment": "ontology-luna-v8-definition-probe-20261016",
+      "model": "gpt-5.6-luna",
+      "effort": "high",
+      "requestBytes": 458930,
+      "schemaBytes": 13915,
+      "inputBytesIncludingSchema": 472845,
+      "readingBytes": 405752,
+      "priorResponseBytes": 33499,
+      "elapsedSeconds": 102.47,
+      "responseBytes": 51975,
+      "requestSHA256": "0135f2d4f4743809fe29ad707a08901dcc58cac0f3f01ad7b2c3d91ee7df6021",
+      "source": "ontology-luna-v8-definition-probe-20261016/execution-summary.json"
+    },
+    {
+      "experiment": "ontology-luna-v11-location-probe-20261016",
+      "model": "gpt-5.6-luna",
+      "effort": "high",
+      "requestBytes": 494157,
+      "schemaBytes": 15125,
+      "inputBytesIncludingSchema": 509282,
+      "readingBytes": 405752,
+      "priorResponseBytes": 33499,
+      "elapsedSeconds": 154.07,
+      "responseBytes": 83895,
+      "requestSHA256": "de57635a9dd7fcf2c98a64f387e833a913074872e73a1fa8b0e8181b2613f14b",
+      "source": "ontology-luna-v11-location-probe-20261016/execution-summary.json"
+    }
+  ],
+  "formalMetadata": [
+    {
+      "sample": "E116",
+      "taskRef": "ontology-single-ca6fe31e2e15eaf70c0423ca0c45e010eba873d7b1bde85a69c3a57fa62d9f84",
+      "originalOutcome": "PROVIDER_FAILED",
+      "promptBytes": 1268885,
+      "schemaBytes": 50842,
+      "actualPresentedBytes": 1319727,
+      "promptSha256": "b8f04b72921b39c584851489f573cd5906c5983f92bc3be1b1aa7ed69beb7489",
+      "schemaSha256": "8f94af32a0c0ef0c558a05f751880c426a4068f39ba42e0c368e75d189dfab6a",
+      "originalInputSha256": "da1e1af3705a7c154a65272f645d083bd2835dd3d836000bf23e9933d0dc5985",
+      "instructionsBytes": 10358,
+      "sections": {
+        "bodies": {
+          "bytes": 225099,
+          "items": 303
+        },
+        "calls": {
+          "bytes": 115240,
+          "items": 783
+        },
+        "declarations": {
+          "bytes": 68064,
+          "items": 294
+        },
+        "entries": {
+          "bytes": 365,
+          "items": 1
+        },
+        "entryIds": {
+          "bytes": 6,
+          "items": 1
+        },
+        "hydrationReceipt": {
+          "bytes": 13717,
+          "items": 127
+        },
+        "limitations": {
+          "bytes": 349,
+          "items": 10
+        },
+        "materials": {
+          "bytes": 81739,
+          "items": 339
+        },
+        "pageContexts": {
+          "bytes": 29902,
+          "items": 16
+        },
+        "sourceLocations": {
+          "bytes": 403454,
+          "items": 1340
+        },
+        "statements": {
+          "bytes": 1869,
+          "items": 10
+        },
+        "task": {
+          "bytes": 139,
+          "items": 3
+        },
+        "taskKind": {
+          "bytes": 14,
+          "items": null
+        },
+        "taskRef": {
+          "bytes": 82,
+          "items": null
+        },
+        "technicalGaps": {
+          "bytes": 7425,
+          "items": 36
+        },
+        "uses": {
+          "bytes": 189695,
+          "items": 1166
+        },
+        "valueReadingTasks": {
+          "bytes": 120918,
+          "items": 526
+        }
+      },
+      "schemaStatistics": {
+        "nodes": 549,
+        "enumValues": 3343,
+        "enumStringBytes": 14390,
+        "enumArrays": 45,
+        "maxDepth": 10
+      }
+    },
+    {
+      "sample": "E114",
+      "taskRef": "ontology-single-1381b05eab7bb7dd6de9015ed0ecd97519068ccab54052783a54db31c684b7b9",
+      "originalOutcome": "PROVIDER_FAILED",
+      "promptBytes": 876353,
+      "schemaBytes": 44039,
+      "actualPresentedBytes": 920392,
+      "promptSha256": "14d8d39ba44cc42afbba027ec1697ec568d3ab15281b524e594df3a50224bc55",
+      "schemaSha256": "587473ddf61700b8d96c41f8835a46ad95267bc5cbdf6b294bac47af02507921",
+      "originalInputSha256": "c3e012fc5a30ae930b87dfc64c673094f6875729f1b527469bed60469277cf74",
+      "instructionsBytes": 10358,
+      "sections": {
+        "bodies": {
+          "bytes": 153175,
+          "items": 222
+        },
+        "calls": {
+          "bytes": 71120,
+          "items": 487
+        },
+        "declarations": {
+          "bytes": 47305,
+          "items": 217
+        },
+        "entries": {
+          "bytes": 317,
+          "items": 1
+        },
+        "entryIds": {
+          "bytes": 6,
+          "items": 1
+        },
+        "hydrationReceipt": {
+          "bytes": 4321,
+          "items": 40
+        },
+        "limitations": {
+          "bytes": 318,
+          "items": 9
+        },
+        "materials": {
+          "bytes": 62930,
+          "items": 257
+        },
+        "pageContexts": {
+          "bytes": 23980,
+          "items": 12
+        },
+        "sourceLocations": {
+          "bytes": 276397,
+          "items": 925
+        },
+        "statements": {
+          "bytes": 2295,
+          "items": 12
+        },
+        "task": {
+          "bytes": 139,
+          "items": 3
+        },
+        "taskKind": {
+          "bytes": 14,
+          "items": null
+        },
+        "taskRef": {
+          "bytes": 82,
+          "items": null
+        },
+        "technicalGaps": {
+          "bytes": 5728,
+          "items": 38
+        },
+        "uses": {
+          "bytes": 132212,
+          "items": 792
+        },
+        "valueReadingTasks": {
+          "bytes": 85206,
+          "items": 376
+        }
+      },
+      "schemaStatistics": {
+        "nodes": 549,
+        "enumValues": 2395,
+        "enumStringBytes": 10431,
+        "enumArrays": 45,
+        "maxDepth": 10
+      }
+    }
+  ],
+  "caveat": "V8 reused V7 A and22 candidates; V11 reused V8 entities and narrowed to90 locations/3materials; neither proves full ten-category production quality.",
+  "twoRoundV4": [
+    {
+      "taskRef": "R1-E114",
+      "round": 1,
+      "model": "gpt-5.6-luna",
+      "effort": "high",
+      "requestBytes": 299524,
+      "schemaBytes": 25994,
+      "inputBytesIncludingSchema": 325518,
+      "readingBytes": 279878,
+      "elapsedSeconds": 131.49,
+      "responseBytes": 63185,
+      "requestSHA256": "ab49c8ca9dda637fe823598e16a8b7cc916d778e20ca7a32eea15c9f4abcdfd8"
+    },
+    {
+      "taskRef": "R1-E116",
+      "round": 1,
+      "model": "gpt-5.6-luna",
+      "effort": "high",
+      "requestBytes": 425398,
+      "schemaBytes": 27062,
+      "inputBytesIncludingSchema": 452460,
+      "readingBytes": 405752,
+      "elapsedSeconds": 179.02,
+      "responseBytes": 86431,
+      "requestSHA256": "2979277f4a7e4410e15f4b88031eefd74f10e452a83567b304b5374ff403877f"
+    },
+    {
+      "taskRef": "R2-E114-E116",
+      "round": 2,
+      "model": "gpt-5.6-luna",
+      "effort": "high",
+      "requestBytes": 829594,
+      "schemaBytes": 63062,
+      "inputBytesIncludingSchema": 892656,
+      "readingBytes": 608407,
+      "elapsedSeconds": 111.22,
+      "responseBytes": 54557,
+      "requestSHA256": "5346beacd9601314e134db9538c69cc255454f94adba27c332d42839474ba68a"
+    }
+  ]
+}

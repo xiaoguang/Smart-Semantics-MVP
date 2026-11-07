@@ -74,7 +74,7 @@ class MaterialCheckpointStateV3Test {
     writeV2(json, v2, flows);
     byte[] v2Bytes = Files.readAllBytes(v2);
 
-    exportV2ToV3(
+    exportReviewedFlowMaterials(
         v2,
         v3,
         BASE_CONFIGURATION_SHA256,
@@ -112,7 +112,7 @@ class MaterialCheckpointStateV3Test {
 
     ReopenOnlyModuleStore reopenOnly =
         new ReopenOnlyModuleStore(fixture.artifacts(), materials.checkpoint());
-    BusinessMaterialBuildResult reopened = reopenV3Materials(v3, reopenOnly, json);
+    BusinessMaterialBuildResult reopened = reopenFlowMaterials(v3, reopenOnly, json);
     assertThat(reopened).isEqualTo(materials);
     assertThat(reopenOnly.reopenCount)
         .as("v3 model-only read must reopen only M10; no Builder/JDT/upstream step is allowed")
@@ -134,7 +134,7 @@ class MaterialCheckpointStateV3Test {
     Path v3 = temporaryDirectory.resolve("mismatched-v3.json");
     CanonicalJsonCodec json = new CanonicalJsonCodec();
     writeV2(json, v2, linkedFlows.reference());
-    exportV2ToV3(
+    exportReviewedFlowMaterials(
         v2,
         v3,
         BASE_CONFIGURATION_SHA256,
@@ -150,19 +150,19 @@ class MaterialCheckpointStateV3Test {
     substitutedState.set("businessFlowsPublication", flowJson(substitutedFlows.reference()));
     substitutedState.put(
         "materialBasisSha256",
-        RepositoryRunStateV3.materialBasisSha256(
+        LegacyFlowMaterialRunStateCodec.materialBasisSha256(
             json,
             substitutedState.path("businessFlowsPublication"),
             substitutedState.path("materialProfile"),
             substitutedState.path("materialModuleVersion").asText()));
     Files.write(v3, json.encodeCanonical(substitutedState).copyToByteArray());
 
-    RepositoryRunStateV3.SavedState state = RepositoryRunStateV3.load(v3, json);
+    LegacyFlowMaterialRunStateCodec.SavedState state = LegacyFlowMaterialRunStateCodec.load(v3, json);
     assertThat(state.sourceRunId()).isEqualTo(fixture.checkpoint().address().runId());
     assertThat(state.businessFlows().publication()).isEqualTo(substitutedFlows.reference());
     assertThat(state.materialsCheckpoint()).isEqualTo(fixture.checkpoint());
 
-    assertThatThrownBy(() -> RepositoryRunStateV3.verifyMaterialLink(state, steps, modules))
+    assertThatThrownBy(() -> LegacyFlowMaterialRunStateCodec.verifyMaterialLink(state, steps, modules))
         .hasMessageContaining("BUSINESS_MATERIAL_CHECKPOINT_INVALID");
   }
 
@@ -179,7 +179,7 @@ class MaterialCheckpointStateV3Test {
     Path v3 = temporaryDirectory.resolve("exact-link-v3.json");
     CanonicalJsonCodec json = new CanonicalJsonCodec();
     writeV2(json, v2, linkedFlows.reference());
-    exportV2ToV3(
+    exportReviewedFlowMaterials(
         v2,
         v3,
         BASE_CONFIGURATION_SHA256,
@@ -190,9 +190,9 @@ class MaterialCheckpointStateV3Test {
         MATERIAL_MODULE_VERSION,
         json);
 
-    RepositoryRunStateV3.SavedState state = RepositoryRunStateV3.load(v3, json);
+    LegacyFlowMaterialRunStateCodec.SavedState state = LegacyFlowMaterialRunStateCodec.load(v3, json);
     assertThat(state.businessFlows().publication()).isEqualTo(linkedFlows.reference());
-    RepositoryRunStateV3.verifyMaterialLink(state, steps, modules);
+    LegacyFlowMaterialRunStateCodec.verifyMaterialLink(state, steps, modules);
   }
 
   @Test
@@ -207,7 +207,7 @@ class MaterialCheckpointStateV3Test {
 
     assertThatThrownBy(
             () ->
-                exportV2ToV3(
+                exportReviewedFlowMaterials(
                     v2,
                     v3,
                     "b".repeat(64),
@@ -232,7 +232,7 @@ class MaterialCheckpointStateV3Test {
             materials.checkpoint().moduleReceiptSha256());
     assertThatThrownBy(
             () ->
-                exportV2ToV3(
+                exportReviewedFlowMaterials(
                     v2,
                     v3,
                     BASE_CONFIGURATION_SHA256,
@@ -253,7 +253,7 @@ class MaterialCheckpointStateV3Test {
             new org.sourceanalysis.app.artifact.Sha256Digest("c".repeat(64)));
     assertThatThrownBy(
             () ->
-                exportV2ToV3(
+                exportReviewedFlowMaterials(
                     v2,
                     v3,
                     BASE_CONFIGURATION_SHA256,
@@ -268,7 +268,7 @@ class MaterialCheckpointStateV3Test {
 
     assertThatThrownBy(
             () ->
-                exportV2ToV3(
+                exportReviewedFlowMaterials(
                     v2,
                     v3,
                     BASE_CONFIGURATION_SHA256,
@@ -292,12 +292,12 @@ class MaterialCheckpointStateV3Test {
     CanonicalJsonCodec json = new CanonicalJsonCodec();
     writeV2(json, v2, flows);
 
-    assertThatThrownBy(() -> reopenV3Materials(v3, fixture.artifacts(), json))
+    assertThatThrownBy(() -> reopenFlowMaterials(v3, fixture.artifacts(), json))
         .hasMessageContaining("MATERIALS_STATE_V3_INVALID");
-    assertThatThrownBy(() -> reopenV3Materials(v2, fixture.artifacts(), json))
+    assertThatThrownBy(() -> reopenFlowMaterials(v2, fixture.artifacts(), json))
         .hasMessageContaining("MATERIALS_STATE_V3_INVALID");
 
-    exportV2ToV3(
+    exportReviewedFlowMaterials(
         v2,
         v3,
         BASE_CONFIGURATION_SHA256,
@@ -311,7 +311,7 @@ class MaterialCheckpointStateV3Test {
         (ObjectNode) json.parseCanonical(ImmutableBytes.copyOf(Files.readAllBytes(v3)));
     corrupt.remove("materialsCheckpoint");
     Files.write(v3, json.encodeCanonical(corrupt).copyToByteArray());
-    assertThatThrownBy(() -> reopenV3Materials(v3, fixture.artifacts(), json))
+    assertThatThrownBy(() -> reopenFlowMaterials(v3, fixture.artifacts(), json))
         .hasMessageContaining("MATERIALS_STATE_V3_INVALID");
   }
 
@@ -324,7 +324,7 @@ class MaterialCheckpointStateV3Test {
     Path v3 = temporaryDirectory.resolve("source-identity-v3.json");
     CanonicalJsonCodec json = new CanonicalJsonCodec();
     writeV2(json, v2, flows);
-    exportV2ToV3(
+    exportReviewedFlowMaterials(
         v2,
         v3,
         BASE_CONFIGURATION_SHA256,
@@ -334,7 +334,7 @@ class MaterialCheckpointStateV3Test {
         MATERIAL_PROFILE,
         MATERIAL_MODULE_VERSION,
         json);
-    RepositoryRunStateV3.SavedState state = RepositoryRunStateV3.load(v3, json);
+    LegacyFlowMaterialRunStateCodec.SavedState state = LegacyFlowMaterialRunStateCodec.load(v3, json);
     ArtifactId registrationId = ArtifactId.parse("source-registration:" + "1".repeat(64));
     ArtifactReference registration = reference(registrationId);
     RegisteredSourceCapture capture =
@@ -347,11 +347,11 @@ class MaterialCheckpointStateV3Test {
             reference(ArtifactId.parse("snapshot-manifest:" + "5".repeat(64))),
             java.util.List.of());
 
-    RepositoryRunStateV3.verifyConfiguredSource(
+    LegacyFlowMaterialRunStateCodec.verifyConfiguredSource(
         state, registrationId, capture, "https://example.test/repository.git", "2".repeat(40));
     assertThatThrownBy(
             () ->
-                RepositoryRunStateV3.verifyConfiguredSource(
+                LegacyFlowMaterialRunStateCodec.verifyConfiguredSource(
                     state,
                     registrationId,
                     capture,
@@ -360,7 +360,7 @@ class MaterialCheckpointStateV3Test {
         .hasMessageContaining("MATERIALS_STATE_SOURCE_MISMATCH");
     assertThatThrownBy(
             () ->
-                RepositoryRunStateV3.verifyConfiguredSource(
+                LegacyFlowMaterialRunStateCodec.verifyConfiguredSource(
                     state,
                     registrationId,
                     capture,
@@ -603,7 +603,7 @@ class MaterialCheckpointStateV3Test {
     return fields;
   }
 
-  private static void exportV2ToV3(
+  private static void exportReviewedFlowMaterials(
       Path v2,
       Path v3,
       String expectedBaseConfigurationSha256,
@@ -618,7 +618,7 @@ class MaterialCheckpointStateV3Test {
     Method export =
         declaredMethod(
             state,
-            "exportV2ToV3",
+            "exportReviewedFlowMaterials",
             Path.class,
             Path.class,
             String.class,
@@ -642,13 +642,13 @@ class MaterialCheckpointStateV3Test {
         json);
   }
 
-  private static BusinessMaterialBuildResult reopenV3Materials(
+  private static BusinessMaterialBuildResult reopenFlowMaterials(
       Path v3, CanonicalModuleArtifactStore moduleArtifacts, CanonicalJsonCodec json)
       throws Exception {
     Method reopen =
         declaredMethod(
             stateType(),
-            "reopenV3Materials",
+            "reopenFlowMaterials",
             Path.class,
             CanonicalModuleArtifactStore.class,
             CanonicalJsonCodec.class);
@@ -657,7 +657,7 @@ class MaterialCheckpointStateV3Test {
 
   private static Class<?> stateType() {
     try {
-      return Class.forName("org.sourceanalysis.app.adapter.cli.RepositoryRunStateV3");
+      return Class.forName("org.sourceanalysis.app.adapter.cli.LegacyFlowMaterialRunStateCodec");
     } catch (ClassNotFoundException missing) {
       fail("REPOSITORY_RUN_STATE_V3_NOT_IMPLEMENTED", missing);
       throw new AssertionError("unreachable", missing);

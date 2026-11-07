@@ -1,0 +1,5 @@
+本任务是 BUILD。围绕 taskKey 所列的一个实际业务问题，阅读候选记录及其完整 sourceFacets、facts 和 conditions，并只填写 recordKinds 中请求的类别。数组可以为空；不要为了覆盖类别制造业务对象、关系、动作、量或过程。
+
+对象说明身份、属性、归属、条件、动作和结果。BUILD 可以在本次回答中定义新的、本地的准确 key；关系端点、owners、targets 和公式操作数可使用候选菜单中已有 key 或同一回答中实际定义的 key。新 key 不扩展到全局目录，也不能因名称相似、共表或共同正文合并；程序会在回答后按实际 typed union 逐项核验。量和指标要写明 owners、业务单位、条件和有序公式操作数；不要把金额与数量混作同一口径。
+
+explicitDecisions 仅可提出有证据的 SAME 或 DIFFERENT，双方必须使用候选菜单中已有的准确 key 并保留理由。它不应用任何合并、替换或删除。当前材料不足时，提出定向 readRequests 或 issues，而不是要求重写全局目录。

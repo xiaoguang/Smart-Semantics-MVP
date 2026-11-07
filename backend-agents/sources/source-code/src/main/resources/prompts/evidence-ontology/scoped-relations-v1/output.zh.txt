@@ -1,0 +1,3 @@
+仅返回所给封闭Schema的JSON。objectAssessments精确覆盖输入对象；其余段可为空数组。
+localKey只在本答对应段内唯一，不维护全局事实数字台账。证据使用给定sourceRef和唯一连续quote，不拼接、不改写；缺证在issues明确指向既有记录或本答关系及分项。
+不输出accepted、verified、审阅作者、运行身份或预算。程序校验结构与引用，语义接受另行处理。

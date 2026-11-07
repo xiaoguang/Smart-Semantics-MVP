@@ -1,0 +1,126 @@
+{
+  "fixtureKind": "SYNTHETIC_TYPED_TASK_PROJECTION",
+  "unselectedMissingInputUnit": {
+    "role": "FUNCTION",
+    "selectionRefs": [],
+    "unitRef": "S-unselected-missing",
+    "useRefs": ["U-unselected"],
+    "blocks": [{"blockRef": "part-1", "bodyRef": "B-unselected~1"}]
+  },
+  "unselectedMissingReadingBlock": {
+    "sourceRef": "S-unselected-missing",
+    "blockRef": "part-1",
+    "bodyRef": "B-unselected~1",
+    "originalBodyRef": "B-unselected",
+    "sourceRange": {
+      "bodyRef": "B-unselected",
+      "projectedStartOffsetUtf16": 0,
+      "lengthUtf16": 24,
+      "sourceStartOffsetUtf16": 0,
+      "path": "src/Unselected.java",
+      "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "alternatives": []
+    }
+  },
+  "buildTask": {
+    "taskKey": "build-local-shared",
+    "kind": "BUILD",
+    "question": "核对订单与供应商候选的业务边界、事实和条件。",
+    "scopeTaskRefs": ["task-local-shared"],
+    "candidateMenu": [
+      {
+        "shortKey": "order",
+        "taskRef": "task-local-shared",
+        "category": "objects",
+        "key": "entity.order",
+        "record": {
+          "key": "entity.order",
+          "category": "objects",
+          "identity": {"name": "订单", "meaning": "可独立记录并处理的订单对象。"},
+          "properties": [
+            {"key": "order-status", "name": "订单状态", "meaning": "订单当前业务状态。"}
+          ],
+          "facts": ["订单由页面用途和后端处理共同识别。"],
+          "conditions": ["只有已选订单用途才进入本次核对。"],
+          "owners": ["owner.supplier"]
+        },
+        "sourceFacets": [
+          {
+            "facetId": "facet-order-local",
+            "sourceKey": "source-basis:b01dfa01f022c25f9ffe43bd556c4b5b94db0dfaf2eff3d3c3f9f24eb56ef269",
+            "sourceRefs": ["S5027", "S5028"],
+            "definition": {"name": "订单来源面向", "meaning": "订单候选的完整原始业务含义。"},
+            "facts": ["订单候选保留两个用途的共同正文。"],
+            "conditions": ["两个用途的导航分别保留。"],
+            "basisRefs": ["S5027#part-1", "S5028#part-1"]
+          }
+        ]
+      },
+      {
+        "shortKey": "supplier-owner",
+        "taskRef": "task-local-shared",
+        "category": "objects",
+        "role": "OWNER_CONTEXT",
+        "key": "owner.supplier",
+        "record": {
+          "key": "owner.supplier",
+          "category": "objects",
+          "role": "OWNER_CONTEXT",
+          "identity": {"name": "供应商", "meaning": "订单处理涉及的业务责任主体。"},
+          "properties": [{"key": "supplier-code", "name": "供应商编码", "meaning": "供应商业务标识。"}],
+          "facts": ["供应商是订单候选的责任主体。"],
+          "conditions": ["供应商归属仍需结合来源面向核对。"],
+          "owners": ["owner.supplier"]
+        },
+        "sourceFacets": [
+          {
+            "facetId": "facet-supplier-local",
+            "sourceKey": "source-basis:b01dfa01f022c25f9ffe43bd556c4b5b94db0dfaf2eff3d3c3f9f24eb56ef269",
+            "sourceRefs": ["S5027", "S5028"],
+            "definition": {"name": "供应商来源面向", "meaning": "供应商责任主体的原始来源描述。"},
+            "facts": ["供应商候选与订单用途共同出现。"],
+            "conditions": ["不能仅因同一物理正文合并责任主体。"],
+            "basisRefs": ["S5027#part-2", "S5028#part-2"]
+          }
+        ]
+      }
+    ],
+    "sourceMenu": [
+      {
+        "shortKey": "order-head",
+        "sourceTaskRef": "task-local-shared",
+        "sourceKey": "source-basis:b01dfa01f022c25f9ffe43bd556c4b5b94db0dfaf2eff3d3c3f9f24eb56ef269",
+        "sourceRef": "S5027",
+        "blockRef": "part-1"
+      },
+      {
+        "shortKey": "order-tail",
+        "sourceTaskRef": "task-local-shared",
+        "sourceKey": "source-basis:b01dfa01f022c25f9ffe43bd556c4b5b94db0dfaf2eff3d3c3f9f24eb56ef269",
+        "sourceRef": "S5027",
+        "blockRef": "part-2"
+      },
+      {
+        "shortKey": "supplier-head",
+        "sourceTaskRef": "task-local-shared",
+        "sourceKey": "source-basis:b01dfa01f022c25f9ffe43bd556c4b5b94db0dfaf2eff3d3c3f9f24eb56ef269",
+        "sourceRef": "S5028",
+        "blockRef": "part-1"
+      },
+      {
+        "shortKey": "supplier-tail",
+        "sourceTaskRef": "task-local-shared",
+        "sourceKey": "source-basis:b01dfa01f022c25f9ffe43bd556c4b5b94db0dfaf2eff3d3c3f9f24eb56ef269",
+        "sourceRef": "S5028",
+        "blockRef": "part-2"
+      }
+    ],
+    "recordKinds": ["objects", "links"],
+    "modelConfiguration": {
+      "model": "gpt-5.6-luna",
+      "reasoningEffort": "low",
+      "serviceTier": "default",
+      "fastMode": false
+    }
+  }
+}

@@ -1,0 +1,38 @@
+"""Seal the delivery after review, checking actual raw answers and prior archives."""
+import hashlib,json
+from pathlib import Path
+import adapter as p
+archive=p.ROOT/'docs/modules/evidence-ontology/experiments/local-first-three-stage-20261018'
+manifest=p.read(archive/'manifest.json');artifacts=manifest['artifacts']
+for name,item in artifacts.items():assert p.sha(archive/name)==item['sha256'],('Archive drift',name)
+def save(source,name,role):
+ source=Path(source);raw=source.read_bytes();target=archive/name
+ if target.exists():assert target.read_bytes()==raw,('Sealed copy drift',name)
+ else:target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(raw)
+ artifacts[name]={'bytes':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'sourcePath':str(source.resolve()),'role':role}
+for source,name in [(p.HERE/'assess.py','scripts/assess.py.txt'),(Path(__file__),'scripts/seal_delivery.py.txt'),
+ (p.ROOT/'docs/modules/evidence-ontology/local-first-three-stage-verification-20261018.md','verification.md'),
+ (p.ROOT/'docs/modules/evidence-ontology/local-first-three-stage-experiment-20261018.md','design-current.md')]:
+ save(source,name,'post-call assessment or reviewed delivery; not model input')
+seals={}
+for s in ['A','B']:
+ task=p.HERE/'business'/s;p.verify_frozen_stage(task)
+ run=p.read(task/'run.json');raw=(task/'response.txt').read_bytes();assert p.sha(task/'response.txt')==run['responseSHA256']
+ for field,name in [('requestSHA256','request.txt'),('schemaSHA256','response-schema.json'),('freezeSHA256','freeze.json')]:assert run[field]==p.sha(task/name)
+ events=[json.loads(x) for x in (task/'events.jsonl').read_text().splitlines()]
+ messages=[e['item']['text'] for e in events if e.get('type')=='item.completed' and e.get('item',{}).get('type')=='agent_message']
+ assert messages[-1].strip()==raw.decode().strip()
+ replay=p.read(p.HERE/('replay-'+s+'.json'))
+ assert all(replay[k] is True for k in ['completeRequestBytesEqual','activeSchemaBytesEqual','actualRawAnswerReparsed','diagnosticsEqual','projectionEqual'])
+ seals[s]={'runAndRawDigestsMatch':True,'providerEventAnswerEqual':True,'samePortReplayEqual':True,'frozenDependencies':len(p.read(task/'freeze.json')['files'])}
+for old in manifest['oldArchives']:
+ oldpath=archive.parent/old['archive']
+ for name,item in p.read(oldpath/'manifest.json')['artifacts'].items():assert p.sha(oldpath/name)==item['sha256']
+result={'status':manifest['status'],'actualBusinessModelTasks':2,'CProviderCalls':0,'allFrozenDependenciesMatch':True,'allArchiveHashesMatch':True,
+ 'oldArchivesUnchanged':True,'actualAnswerChecks':seals,'directTests':23,'productionChanged':False,'formalJavaMigrationVerified':False,
+ 'semanticAdmission':'NOT_ADMITTED','completeBusinessVerified':False,'archiveArtifactCount':len(artifacts)+1,
+ 'limits':'Frozen inspect/replay does not itself enforce raw run digest; this independent final seal verifies it without editing sent consumers.'}
+p.write(p.HERE/'final-verification.json',result);save(p.HERE/'final-verification.json','final-verification.json','actual final checks; no semantic success inferred')
+p.write(archive/'manifest.json',manifest)
+for name,item in artifacts.items():assert p.sha(archive/name)==item['sha256']
+print(json.dumps(result,ensure_ascii=False,indent=2))

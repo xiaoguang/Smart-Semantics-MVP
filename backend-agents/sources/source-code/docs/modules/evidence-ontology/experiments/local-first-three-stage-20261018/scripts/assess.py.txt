@@ -1,0 +1,77 @@
+"""Post-call manual verdicts; these expectations are never model input."""
+import copy,json
+import adapter as p
+old=p.read(p.PREVIOUS/'semantic-acceptance.json')
+semantic=[]
+explicit={
+'O01':('PASS_LOCAL_ONLY','A三类主体分别有原始局部定义；B没有覆盖，但业务关联及全十类未通过。'),
+'O02':('NOT_DELIVERED','未定义三类具体明细；L29把通用单据及明细合写，REL1仍L29→L29。'),
+'O03':('NOT_DELIVERED','IC2把商品/商品扩展/序列号标识都挂L29，未有独立商品实体及跨阶段关系。'),
+'O04':('PARTIAL_TEXT','A参与者/行为有仓库文字，B无独立仓库定义；未完成入库去向关系。'),
+'O05':('PARTIAL_WRONG_OWNER','IC1罗列number/id/headerId/linkId并保留唯一性未知，却都归L29；A部分供应商必选被混入身份定位。'),
+'R06':('ERROR_DIRECTION_AND_CONDITION','B K48写linkApply及保存机制，但SOURCE_TO_CURRENT派生L19请购→L18订单；C3又指编辑/新增条件。'),
+'R07':('ERROR_DIRECTION_CONDITION_OPTIONAL','B K4写linkNumber及保存机制，但SOURCE_TO_CURRENT派生L15订单→L14入库；C3不支持来源成立，optional=false不成立。'),
+'R08':('GENERIC_WRONG_ENDPOINTS','REL2把通用来源明细关联挂L8其它入库→L9混合来源，未定义目标三类明细。'),
+'R09':('CLUE_C_NOT_EXECUTED','A1拒绝说明提关联字段冲突，独立规则C未运行。'),
+'A10':('PASS_SELECTION_LIMITED','A请购SOURCE保留status1,3；organType被过度称查询过滤，选择和后台保存条件仍未正确对应。'),
+'A11':('PASS_SELECTION_LIMITED','A订单SOURCE保留status1,3；这只证明来源选择范围。'),
+'A12':('ERROR_CONDITION_SCOPE','B把新增/编辑C3用于来源关系；A来源organType展示参数被说成查询过滤。'),
+'A13':('PARTIAL_TEXT_WRONG_REFS','K48机制提linkApply回写请购进度；方向/条件错误，数量SQL事实错引。'),
+'A14':('PARTIAL_TEXT_WRONG_REFS','K4机制提linkNumber推进订单履约；方向/条件/可选性错误，数量SQL事实错引。'),
+'A15':('NOT_ESTABLISHED','cardinality混合零或多与单行来源上限，未完整定义头单分批引用关系。'),
+'A16':('PARTIAL_TEXT','两关系解释分别提采购承接和订单履约，但量、状态定义及正确实体对应未完成。'),
+'U38':('PARTIAL_UNKNOWN','IC1保留uniquenessStatus UNKNOWN，但未完整核租户/组织范围；不据number校验确认全局唯一。'),
+'U39':('NOT_VERIFIED','没有完成页面选择状态与全部后台保存路径的区别验收。'),
+'U40':('NOT_VERIFIED','没有完整后段结果，不能完成全部其他分支影响的未知边界验收。')}
+for x in old['semantic70']:
+ item={'id':x['id'],'expected':x['expected'],'method':'本轮实际A/B原答对照冻结源码；未改原答、不填答案'}
+ if x['id'] in explicit:item['status'],item['actual']=explicit[x['id']]
+ elif old['semantic70'].index(x)>=40:item.update(status='NOT_IN_SCOPE',actual='仅E116三段实验；未运行财务/统计入口。')
+ else:item.update(status='NOT_EXECUTED_C',actual='B显式合同失败阻断C，规则/维度/基础量/指标未取得本轮模型原答。')
+ semantic.append(item)
+contract_actual=[
+('PASS_LIMITED','A/B实发595553/652514 B，完整原答/耗时/61及新增前段依赖冻结；不是全系统容量。'),
+('PASS_SOURCE_FIDELITY_ONLY','全部原压缩实物逐身份、范围、连接和原始bytes一致；不证明语义正确。'),
+('A_PASS_B_FAIL','A/B Schema均合法；A显式结构通过；B重复同型对应导致1条显式错误，C阻断。'),
+('PARTIAL_CONTRACT_FAIL','A范围精确；B来源ID和唯一端点合法、重复同型被拒，仍有合法ID错指业务对象。'),
+('PARTIAL_FIDELITY_ONLY','正文范围逐byte保真；本实验仅fact索引，没有声称正式连续引文新合同全通过。'),
+('FAIL','A/B存在真实但无关fact；B把sourceRef的数字当fact行号，且编辑条件错指来源关系。'),
+('PARTIAL_LOCAL_PASS_GLOBAL_FAIL','三个局部业务实体不再被覆盖；错误同型对应及L29通用归属仍在。'),
+('FAIL_INCOMPLETE','身份/属性多归混合L29；商品等参与者未建正式实体；C四类未执行。'),
+('NOT_EXECUTED_C','只有合同非空中性探针，不是业务量义结果。'),
+('NOT_EXECUTED_C','状态、默认、条件与最终量完整语义没有原答可验收。'),
+('PARTIAL_FAIL','同型仅非破坏建议，保留A，但核心目标对应缺失/错对应；真实包对未运行。'),
+('PASS_LIMITED','保留B失败原答，C零调用，无修答、补问、发布；同端口A/B复放一致。'),
+('NOT_EXECUTED','正式Java解析/保存/重开/三图未迁入。')]
+contracts=[{'id':'EO-%03d'%(i+1),'status':v[0],'actual':v[1]} for i,v in enumerate(contract_actual)]
+regress=[]
+for i in range(101,131):
+ status='NOT_RETESTED';actual='未重放该历史专用反例，不继承旧通过；C/财务统计/正式迁移不在已验证范围。'
+ if i==101:status='PASS_LIMITED_SOURCE';actual='关键算法/SQL/回调/保存原文全部核对在输入；不能以缺源码解释此次遗漏。'
+ if i==102:status='PASS_LIMITED_FAILURE_HANDLING';actual='原答及失败诊断保留，B重复对应被拒，C零调用；未全重放旧JSON/字段反例。'
+ if i==103:status='PARTIAL_DIRECT';actual='直接测试覆盖错类/不存在typed引用；真实B仍有合法ID语义错指。'
+ if i==111:status='SEMANTIC_FAILURE';actual='同型对应把其它入库/采购入库等不同业务类型相连。'
+ if i==115:status='PASS_LIMITED_NAMESPACE';actual='所有当前fact索引范围合法，但B把B367/B383/B406误作fact367/383/406，命名空间仍会误用。'
+ if i==118:status='PARTIAL_LOCAL_ONLY';actual='局部具体采购类型通过；B身份/属性/动作多挂混合L29，不能把覆盖率当全链具体识别。'
+ if i==119:status='PARTIAL_NOT_REPRODUCED';actual='三个具体局部类型生成，但两关系方向错、核心同型缺交，共享订单定义未贯通。'
+ if i==120:status='SEMANTIC_FAILURE';actual='B合法引用C3编辑条件及错SQL事实，存在不代表支持。'
+ if i==129:status='SEMANTIC_FAILURE';actual='目标关系fact367/383/406引用的是别的材料，不是数量SQL。'
+ if i==130:status='PARTIAL_NOT_EXECUTED';actual='局部原定义保留、无破坏合并；错误同型建议被隔离，正式修订/展示未执行。'
+ regress.append({'id':'EO-'+str(i),'status':status,'actual':actual})
+runs={s:p.read(p.HERE/'business'/s/'run.json') for s in ['A','B']}
+answer_seals={}
+for s,r in runs.items():
+ task=p.HERE/'business'/s;raw=(task/'response.txt').read_bytes();events=[json.loads(x) for x in (task/'events.jsonl').read_text().splitlines()]
+ messages=[e['item']['text'] for e in events if e.get('type')=='item.completed' and e.get('item',{}).get('type')=='agent_message']
+ assert p.sha(task/'response.txt')==r['responseSHA256'] and messages[-1].strip()==raw.decode().strip()
+ answer_seals[s]={'runResponseDigestMatches':True,'providerEventAnswerEqual':True,'responseSHA256':r['responseSHA256']}
+result={'scope':'E116_LOCAL_FIRST_THREE_STAGE_ONLY','overall':'FAILED_B_BLOCKED_C','model':'gpt-5.6-luna','effort':'low','actualBusinessModelTasks':2,'CProviderCalls':0,
+ 'frameworkAutomaticRetries':0,'visibleCliRetryAnnouncements':sum(r['cliRetryAnnouncements'] for r in runs.values()),'elapsedModelSeconds':sum(r['elapsedSeconds'] for r in runs.values()),
+ 'measurements':{s:p.read(p.HERE/'business'/s/'measurements.json') for s in runs},'rawAnswerBytes':{s:r['responseBytes'] for s,r in runs.items()},
+ 'Aactual':{'localEntities':33,'observedScopes':33,'noSubjectScopes':30,'schemaErrors':0,'explicitIssues':0,'concreteTargetBusinessTypes':3,'sourceTargetTypes':2},
+ 'Bactual':{'schemaErrors':0,'explicitIssues':1,'duplicateCorrespondence':['L4','L23'],'sameTypeRows':6,'wrongTypeCorrespondencePairsAtLeast':3,'targetCorrespondencesDelivered':False,'targetCarrierMentions':2,'semanticallyAcceptedTargetSavedReferenceRelations':0,'correctionRequests':0},
+ 'semantic70':semantic,'contract13':contracts,'regression30':regress,'answerSeals':answer_seals,
+ 'htmlWasNotInModelInput':True,'productionChanged':False,'formalJavaMigrationVerified':False,
+ 'limits':'仅具体局部定义不被后段覆盖获有限验证；B语义及结构失败，C未执行，无完整本体成功。冻结适配器inspect尚未内建run原答digest校验；本次由独立事后run/events/archive核对，迁移时需补。'}
+p.write(p.HERE/'semantic-acceptance.json',result)
+print(json.dumps({k:v for k,v in result.items() if k in ['overall','actualBusinessModelTasks','CProviderCalls','elapsedModelSeconds','Aactual','Bactual','answerSeals']},ensure_ascii=False,indent=2))

@@ -11,6 +11,13 @@
 - 没有查证就说“未核实”，不要补充听起来合理的解释。
 - 按“输入、处理、输出、实际消费者、当前问题”回答，先讲结论。
 
+## 双向审计与实施授权
+
+- 双向审计依次建立实际代码模型、校准设计文档、从修订后的设计反查代码。审计范围和交付格式见 [双向审计提示词](docs/reviews/ontology-from-source-bidirectional-audit-prompt.md)。
+- 有代码、直接相关测试或可追溯实物支撑的文档事实可以直接修正。查证后仍无法确定且需用户选择的设计问题，使用弹窗列出具体分歧、证据和影响，由用户确认后再改相关内容。其余独立审计继续进行。已批准的目标、合同及验收门保留为反查基线。
+- 审计中的代码问题先报告。需要修改生产代码、测试、可执行脚本、配置、Schema 或模型提示资源时，依次写详细设计、沿正式入口到发布重开的真实消费者推导端到端可达性、列出修改与验证计划。设计写明前置、版本与兼容、失败处置、验收标准和待验证边界。推导依据不足时保留缺口。
+- 最后由用户在 Plan 模式审阅计划并触发执行。审计请求、文档修订、详细设计和计划列出均不构成实施授权，用户确认某个设计取舍也不等于触发执行。
+
 ## 设计先用成熟工具
 
 - 讨论和审查保持客观，不讨好，不用已经投入的代码或时间逆向证明方案合理。
@@ -175,7 +182,10 @@
 ## Current technical route and retirement boundary
 
 - Current production is JDT LS navigation plus the JDT Core syntax helper,
-  optional MyBatis/JSqlParser material, and Step05 reading packets. JavaParser,
+  optional MyBatis/JSqlParser material, and Step05 reading packets by default.
+  Explicit `assemble-materials --product entry-evidence-v2` with technical
+  config v3 publishes per-entry evidence from the same saved three-operation
+  chain. The independent frontend operation remains a design target. JavaParser,
   five-graph/Fact/Proof/Flow/Capsule/M10 producers are retired, not enhancements
   to re-enable. Preserve only demonstrably needed historical readers, DTOs,
   schemas and generic artifact observation; audit unused typed readers before

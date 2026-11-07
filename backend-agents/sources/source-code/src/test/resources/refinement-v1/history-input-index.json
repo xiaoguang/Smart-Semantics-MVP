@@ -1,0 +1,59 @@
+{
+  "definitions": [
+    {
+      "key": "d-order",
+      "id": "type-other-2::purchase_order",
+      "useRefs": ["u-order"]
+    },
+    {
+      "key": "d-receipt",
+      "id": "type-other-2::purchase_receipt",
+      "useRefs": ["u-receipt"]
+    },
+    {
+      "key": "d-line",
+      "id": "type-other-2::purchase_order_item",
+      "useRefs": ["u-line"]
+    }
+  ],
+  "uses": [
+    {
+      "key": "u-order",
+      "taskRefs": ["ontology-use-local-history-order"]
+    },
+    {
+      "key": "u-receipt",
+      "taskRefs": ["ontology-use-local-history-receipt"]
+    },
+    {
+      "key": "u-line",
+      "taskRefs": ["ontology-use-local-history-line"]
+    }
+  ],
+  "taskIndex": [
+    {
+      "taskRef": "ontology-use-local-history-order",
+      "kind": "LOCAL",
+      "reportPath": "history-order-candidate.json",
+      "entryIds": [],
+      "selectedArtifacts": {},
+      "useRefs": ["u-order"]
+    },
+    {
+      "taskRef": "ontology-use-local-history-receipt",
+      "kind": "LOCAL",
+      "reportPath": "history-receipt-candidate.json",
+      "entryIds": [],
+      "selectedArtifacts": {},
+      "useRefs": ["u-receipt"]
+    },
+    {
+      "taskRef": "ontology-use-local-history-line",
+      "kind": "LOCAL",
+      "reportPath": "history-line-candidate.json",
+      "entryIds": [],
+      "selectedArtifacts": {},
+      "useRefs": ["u-line"]
+    }
+  ]
+}

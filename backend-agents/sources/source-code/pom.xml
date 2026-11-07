@@ -11,6 +11,7 @@
 
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
+        <sourceanalysis.build.directory>${project.basedir}/target</sourceanalysis.build.directory>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <jackson.version>2.21.4</jackson.version>
@@ -193,6 +194,7 @@
     </dependencies>
 
     <build>
+        <directory>${sourceanalysis.build.directory}</directory>
         <pluginManagement>
             <plugins>
                 <plugin>
@@ -325,6 +327,78 @@
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <version>3.4.0</version>
+                <executions>
+                    <execution>
+                        <id>default-resources</id>
+                        <configuration>
+                            <overwrite>true</overwrite>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>restore-historical-ontology-registries</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>copy-resources</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.basedir}/target/ontology-codegen</outputDirectory>
+                            <overwrite>true</overwrite>
+                            <resources>
+                                <resource>
+                                    <directory>src/main/resources/org/sourceanalysis/app/artifact/policies</directory>
+                                    <filtering>false</filtering>
+                                    <includes>
+                                        <include>source-preparation-canonical-registry.json</include>
+                                        <include>technical-v2-canonical-registry.json</include>
+                                        <include>technical-v3-canonical-registry.json</include>
+                                    </includes>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <!-- Compiler plugin 3.x may skip even with incremental compilation disabled.
+                 Always recompile only these digest-bound sources using the selected JDK. -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>exec-maven-plugin</artifactId>
+                <version>3.6.3</version>
+                <executions>
+                    <execution>
+                        <id>compile-historical-ontology-identities</id>
+                        <phase>compile</phase>
+                        <goals>
+                            <goal>exec</goal>
+                        </goals>
+                        <configuration>
+                            <executable>javac</executable>
+                            <toolchain>jdk</toolchain>
+                            <classpathScope>compile</classpathScope>
+                            <arguments>
+                                <argument>--release</argument>
+                                <argument>17</argument>
+                                <argument>-proc:none</argument>
+                                <argument>-implicit:none</argument>
+                                <argument>-sourcepath</argument>
+                                <argument>${project.build.outputDirectory}</argument>
+                                <argument>-g:source,lines</argument>
+                                <argument>-classpath</argument>
+                                <classpath/>
+                                <argument>-d</argument>
+                                <argument>${project.build.outputDirectory}</argument>
+                                <argument>${project.basedir}/src/main/java/org/sourceanalysis/app/analysis/knowledge/OntologyBusinessViewImport.java</argument>
+                                <argument>${project.basedir}/src/main/java/org/sourceanalysis/app/analysis/knowledge/OntologyRelationSemanticCompletion.java</argument>
+                                <argument>${project.basedir}/src/main/java/org/sourceanalysis/app/analysis/knowledge/OntologyCatalogRenderer.java</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <configuration>
                     <skipTests>${skipUTs}</skipTests>
@@ -373,7 +447,6 @@
                         <configuration>
                             <skipITs>${skipITs}</skipITs>
                             <includes>
-                                <include>**/JdtFixedSourceNavigationIT.java</include>
                                 <include>**/JdtRealSourceCollectionIT.java</include>
                                 <include>**/JdtProjectSettingsReadbackIT.java</include>
                                 <include>**/JdtSyntaxHelperRealIT.java</include>

@@ -11,6 +11,8 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import org.sourceanalysis.app.analysis.interpretation.BusinessReadingPublicationContract;
+
 import org.sourceanalysis.app.analysis.interpretation.material.BusinessMaterialBuildResult;
 import org.sourceanalysis.app.analysis.material.CodeReadingMaterialSet;
 import org.sourceanalysis.app.artifact.AnalysisRunId;
@@ -60,10 +62,20 @@ public final class ActivityExplanationCheckpointPublisher {
       };
 
   private final CanonicalModuleArtifactStore artifacts;
+  private final boolean semanticPublication;
   private final CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
 
   public ActivityExplanationCheckpointPublisher(CanonicalModuleArtifactStore artifacts) {
+    this(artifacts, false);
+  }
+
+  private ActivityExplanationCheckpointPublisher(CanonicalModuleArtifactStore artifacts, boolean semanticPublication) {
     this.artifacts = Objects.requireNonNull(artifacts, "module artifact store");
+    this.semanticPublication = semanticPublication;
+  }
+
+  public ActivityExplanationCheckpointPublisher withSemanticPublication() {
+    return new ActivityExplanationCheckpointPublisher(artifacts, true);
   }
 
   ModulePublicationReference publish(
@@ -179,7 +191,7 @@ public final class ActivityExplanationCheckpointPublisher {
             new ModuleInstallRequest(
                 new AnalysisStepModuleAddress(
                     outputRunId, AnalysisStepKey.FLOW_INTERPRETATION, 11, "activity-explainer"),
-                "v4",
+                semanticPublication ? BusinessReadingPublicationContract.ACTIVITY_PRODUCER : "v4",
                 upstream,
                 outputControls,
                 gaps.isEmpty()
@@ -190,9 +202,9 @@ public final class ActivityExplanationCheckpointPublisher {
                     coveragePayload(
                         coverage,
                         unexplainedActivityEntries,
-                        STEP05_COVERAGE_SCHEMA,
+                        semanticPublication ? BusinessReadingPublicationContract.ACTIVITY_COVERAGE : STEP05_COVERAGE_SCHEMA,
                         packetCompletion),
-                    explanationsPayload(activities, STEP05_EXPLANATIONS_SCHEMA))));
+                    explanationsPayload(activities, semanticPublication ? BusinessReadingPublicationContract.ACTIVITIES : STEP05_EXPLANATIONS_SCHEMA))));
     return installed.reference();
   }
 
@@ -221,7 +233,8 @@ public final class ActivityExplanationCheckpointPublisher {
     coverage.forEach(entry -> coverageJson(entries.addObject(), entry));
     ArrayNode unexplained = value.putArray("unexplainedActivityEntries");
     unexplainedActivityEntries.forEach(entry -> unexplainedJson(unexplained.addObject(), entry));
-    if (STEP05_COVERAGE_SCHEMA.equals(schema)) {
+    if (STEP05_COVERAGE_SCHEMA.equals(schema)
+        || BusinessReadingPublicationContract.ACTIVITY_COVERAGE.equals(schema)) {
       ArrayNode completions = value.putArray("packetCompletion");
       packetCompletion.stream()
           .sorted(Comparator.comparing(ActivityPacketCompletion::packetId, UTF8_ORDER))
@@ -303,7 +316,8 @@ public final class ActivityExplanationCheckpointPublisher {
     strings(value.putArray("sourceRefs"), activity.sourceRefs());
     strings(value.putArray("questions"), activity.questions());
     strings(value.putArray("scopeLimitations"), activity.scopeLimitations());
-    if (STEP05_EXPLANATIONS_SCHEMA.equals(schema)) {
+    if (STEP05_EXPLANATIONS_SCHEMA.equals(schema)
+        || BusinessReadingPublicationContract.ACTIVITIES.equals(schema)) {
       value.put("materialSource", activity.materialSource());
       if (activity.sliceKey() == null) {
         value.putNull("sliceKey");

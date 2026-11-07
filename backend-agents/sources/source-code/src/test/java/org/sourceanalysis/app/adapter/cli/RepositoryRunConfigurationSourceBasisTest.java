@@ -118,6 +118,47 @@ class RepositoryRunConfigurationSourceBasisTest {
   }
 
   @Test
+  void semanticBusinessPublicationRequiresItsExactOutputPolicyAndExplicitInputs() throws Exception {
+    ObjectNode document = completePreparedSourceConfiguration();
+    String oldPolicy = document.path("policyRegistry").asText();
+    document.put("schemaVersion", "repository-run-with-reviewed-business-publications");
+    assertThatThrownBy(() -> RepositoryRunConfiguration.load(writeConfiguration(document)))
+        .hasMessage("CONFIGURATION_BUSINESS_PUBLICATION_POLICY_MISMATCH");
+    document.put("policyRegistry", Path.of(
+        "tools/repository-run/reviewed-activities-and-processes-policy-set.json").toAbsolutePath().toString());
+    assertThatThrownBy(() -> RepositoryRunConfiguration.load(writeConfiguration(document)))
+        .hasMessage("CONFIGURATION_BUSINESS_PUBLICATION_POLICY_MISMATCH");
+    document.put("inputPolicyRegistry", oldPolicy);
+    RepositoryRunConfiguration configuration = RepositoryRunConfiguration.load(writeConfiguration(document));
+    assertThat(configuration.usesSemanticBusinessPublications()).isTrue();
+    assertThat(configuration.sourceSelection().preparationRunId().value()).isEqualTo(PREPARATION_RUN_ID);
+    document.put("schemaVersion", CONFIG_V4);
+    assertThatThrownBy(() -> RepositoryRunConfiguration.load(writeConfiguration(document)))
+        .hasMessage("CONFIGURATION_BUSINESS_PUBLICATION_POLICY_MISMATCH");
+  }
+
+  @Test
+  void semanticPublicationAcceptsTheExactLegacySourceDeclarationAndRejectsMixedFields() throws Exception {
+    ObjectNode document = completePreparedSourceConfiguration();
+    document.put("schemaVersion", "repository-run-with-reviewed-business-publications");
+    document.put("inputPolicyRegistry", document.path("policyRegistry").asText());
+    document.put("policyRegistry", Path.of("tools/repository-run/reviewed-activities-and-processes-policy-set.json")
+        .toAbsolutePath().toString());
+    ObjectNode source = document.putObject("source");
+    source.put("repositoryPath", temporaryDirectory.toAbsolutePath().toString());
+    source.put("declaredRepositoryIdentity", "https://example.test/fixture.git");
+    source.put("commitId", "a".repeat(40));
+    RepositoryRunConfiguration configuration = RepositoryRunConfiguration.load(writeConfiguration(document));
+    assertThat(configuration.sourceSelection()).isNull();
+    assertThat(configuration.commitId()).isEqualTo("a".repeat(40));
+    assertThat(configuration.usesSemanticBusinessPublications()).isTrue();
+    source.put("kind", "PREPARED_SOURCE");
+    source.put("preparationRunId", PREPARATION_RUN_ID);
+    assertThatThrownBy(() -> RepositoryRunConfiguration.load(writeConfiguration(document)))
+        .isInstanceOf(RuntimeException.class);
+  }
+
+  @Test
   void completeV4PreparedSourceConfigurationRejectsEachLegacySourceFieldIndividually()
       throws Exception {
     for (String legacyField :

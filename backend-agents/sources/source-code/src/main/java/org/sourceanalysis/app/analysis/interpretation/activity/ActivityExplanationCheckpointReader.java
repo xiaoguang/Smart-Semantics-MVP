@@ -12,6 +12,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import org.sourceanalysis.app.analysis.interpretation.BusinessReadingPublicationContract;
+
 import java.util.Set;
 import org.sourceanalysis.app.artifact.AnalysisStepKey;
 import org.sourceanalysis.app.artifact.AnalysisStepModuleAddress;
@@ -107,13 +109,13 @@ public final class ActivityExplanationCheckpointReader {
   public ActivityExplanationResult reopen(ModulePublicationReference checkpoint) {
     try {
       ReopenedModulePublication reopened = artifacts.reopen(checkpoint);
-      CheckpointVersion version = checkpointVersion(checkpoint, reopened);
+      CheckpointShape version = checkpointShape(checkpoint, reopened);
       Map<String, VerifiedCanonicalPayload> payloads = payloads(reopened.payloads(), version);
       CoverageCheckpoint coverage = coverage(payloads.get(COVERAGE_FILE), version);
       List<ReviewedActivity> activities =
-          activities(payloads.get(EXPLANATIONS_FILE), version.step05());
+          activities(payloads.get(EXPLANATIONS_FILE), version);
       verifyCoverage(coverage.entries(), activities, coverage.unexplainedEntries());
-      if (version.current()) {
+      if (version.recordsPacketCompletion()) {
         ActivityPacketCompletionVerification.requireInternalConsistency(
             coverage.packetCompletion(), activities, coverage.unexplainedEntries());
         return new ActivityExplanationResult(
@@ -132,7 +134,7 @@ public final class ActivityExplanationCheckpointReader {
     }
   }
 
-  private static CheckpointVersion checkpointVersion(
+  private static CheckpointShape checkpointShape(
       ModulePublicationReference checkpoint, ReopenedModulePublication reopened) {
     if (!checkpoint.equals(reopened.reference())
         || !(checkpoint.address() instanceof AnalysisStepModuleAddress address)
@@ -145,19 +147,22 @@ public final class ActivityExplanationCheckpointReader {
       throw failure("ACTIVITY_EXPLANATION_CHECKPOINT_INVALID", null);
     }
     if ("v2".equals(reopened.receipt().moduleVersion())) {
-      return CheckpointVersion.HISTORICAL_V2;
+      return CheckpointShape.FLOW_MATERIAL_ACTIVITIES;
     }
     if ("v3".equals(reopened.receipt().moduleVersion())) {
-      return CheckpointVersion.HISTORICAL_V3;
+      return CheckpointShape.CODE_READING_ACTIVITIES;
+    }
+    if (BusinessReadingPublicationContract.ACTIVITY_PRODUCER.equals(reopened.receipt().moduleVersion())) {
+      return CheckpointShape.SOURCE_REVIEWED_ACTIVITIES;
     }
     if ("v4".equals(reopened.receipt().moduleVersion())) {
-      return CheckpointVersion.CURRENT_V4;
+      return CheckpointShape.CODE_READING_ACTIVITIES_WITH_PACKET_COMPLETION;
     }
     throw failure("ACTIVITY_EXPLANATION_CHECKPOINT_INVALID", null);
   }
 
   private static Map<String, VerifiedCanonicalPayload> payloads(
-      List<VerifiedCanonicalPayload> values, CheckpointVersion version) {
+      List<VerifiedCanonicalPayload> values, CheckpointShape version) {
     Map<String, VerifiedCanonicalPayload> byName = new HashMap<>();
     for (VerifiedCanonicalPayload value : values) {
       if (byName.put(value.descriptor().fileName(), value) != null) {
@@ -180,9 +185,9 @@ public final class ActivityExplanationCheckpointReader {
     return Map.copyOf(byName);
   }
 
-  private CoverageCheckpoint coverage(VerifiedCanonicalPayload payload, CheckpointVersion version) {
+  private CoverageCheckpoint coverage(VerifiedCanonicalPayload payload, CheckpointShape version) {
     ObjectNode root =
-        parseObject(payload, version.current() ? CURRENT_COVERAGE_FIELDS : COVERAGE_FIELDS);
+        parseObject(payload, version.recordsPacketCompletion() ? CURRENT_COVERAGE_FIELDS : COVERAGE_FIELDS);
     requireIdentity(root, payload, COVERAGE_TYPE, version.coverageSchema());
     JsonNode entries = root.path("entryCoverage");
     if (!entries.isArray()) {
@@ -234,7 +239,7 @@ public final class ActivityExplanationCheckpointReader {
       restoredUnexplained.add(restoredEntry);
     }
     List<ActivityPacketCompletion> packetCompletion =
-        version.current() ? packetCompletion(root.path("packetCompletion")) : List.of();
+        version.recordsPacketCompletion() ? packetCompletion(root.path("packetCompletion")) : List.of();
     if (packetCompletion.stream()
         .anyMatch(value -> value.completion() != ActivityPacketCompletion.Completion.COMPLETE)) {
       partial = true;
@@ -247,7 +252,8 @@ public final class ActivityExplanationCheckpointReader {
         List.copyOf(restored), List.copyOf(restoredUnexplained), packetCompletion);
   }
 
-  private List<ReviewedActivity> activities(VerifiedCanonicalPayload payload, boolean step05) {
+  private List<ReviewedActivity> activities(VerifiedCanonicalPayload payload, CheckpointShape shape) {
+    boolean step05 = shape.usesCodeReadingMaterials();
     String jsonl = strictUtf8(payload.canonicalUtf8().copyToByteArray());
     if (jsonl.isEmpty()) {
       return List.of();
@@ -261,7 +267,7 @@ public final class ActivityExplanationCheckpointReader {
       ObjectNode value = parseObject(line);
       if (!fields(value).equals(step05 ? STEP05_ACTIVITY_FIELDS : ACTIVITY_FIELDS)
           || !"REVIEWED_ACTIVITY".equals(requiredText(value, "recordType"))
-          || !(step05 ? STEP05_EXPLANATIONS_SCHEMA : EXPLANATIONS_SCHEMA)
+          || !shape.explanationsSchema()
               .equals(requiredText(value, "schemaVersion"))) {
         throw failure("ACTIVITY_EXPLANATION_CHECKPOINT_INVALID", null);
       }
@@ -401,17 +407,18 @@ public final class ActivityExplanationCheckpointReader {
       List<UnexplainedActivityEntry> unexplainedEntries,
       List<ActivityPacketCompletion> packetCompletion) {}
 
-  private enum CheckpointVersion {
-    HISTORICAL_V2(COVERAGE_SCHEMA, EXPLANATIONS_SCHEMA, false, false),
-    HISTORICAL_V3(STEP05_COVERAGE_SCHEMA, STEP05_EXPLANATIONS_SCHEMA, true, false),
-    CURRENT_V4(CURRENT_STEP05_COVERAGE_SCHEMA, STEP05_EXPLANATIONS_SCHEMA, true, true);
+  private enum CheckpointShape {
+    FLOW_MATERIAL_ACTIVITIES(COVERAGE_SCHEMA, EXPLANATIONS_SCHEMA, false, false),
+    CODE_READING_ACTIVITIES(STEP05_COVERAGE_SCHEMA, STEP05_EXPLANATIONS_SCHEMA, true, false),
+    CODE_READING_ACTIVITIES_WITH_PACKET_COMPLETION(CURRENT_STEP05_COVERAGE_SCHEMA, STEP05_EXPLANATIONS_SCHEMA, true, true),
+    SOURCE_REVIEWED_ACTIVITIES(BusinessReadingPublicationContract.ACTIVITY_COVERAGE, BusinessReadingPublicationContract.ACTIVITIES, true, true);
 
     private final String coverageSchema;
     private final String explanationsSchema;
     private final boolean step05;
     private final boolean current;
 
-    CheckpointVersion(
+    CheckpointShape(
         String coverageSchema, String explanationsSchema, boolean step05, boolean current) {
       this.coverageSchema = coverageSchema;
       this.explanationsSchema = explanationsSchema;
@@ -427,11 +434,11 @@ public final class ActivityExplanationCheckpointReader {
       return explanationsSchema;
     }
 
-    boolean step05() {
+    boolean usesCodeReadingMaterials() {
       return step05;
     }
 
-    boolean current() {
+    boolean recordsPacketCompletion() {
       return current;
     }
   }

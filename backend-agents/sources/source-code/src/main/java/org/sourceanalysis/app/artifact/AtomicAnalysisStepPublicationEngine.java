@@ -23,6 +23,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
+import org.sourceanalysis.app.analysis.material.publish.EntryEvidenceContract;
+import org.sourceanalysis.app.analysis.inventory.SourcePreparationPublisher;
 
 /** Receipt-last filesystem publisher for the semantic payload set of one analysis step. */
 final class AtomicAnalysisStepPublicationEngine {
@@ -813,7 +815,7 @@ final class AtomicAnalysisStepPublicationEngine {
                             "source-inventory.jsonl",
                             "verified-snapshot.json")),
                     List.of());
-            case "v3" ->
+            case "v3", SourcePreparationPublisher.SEMANTIC_PRODUCER ->
                 new StepContract(
                     3,
                     "publish",
@@ -898,7 +900,8 @@ final class AtomicAnalysisStepPublicationEngine {
       case BUSINESS_FLOWS ->
           publisher.moduleNumber() == 4
                   && "entry-evidence".equals(publisher.moduleKey())
-                  && "v3".equals(publisherModuleVersion)
+                  && Set.of("v3", "v4", EntryEvidenceContract.FRONTEND_CONTEXT_MODULE)
+                      .contains(publisherModuleVersion)
               ? new StepContract(
                   4,
                   "entry-evidence",

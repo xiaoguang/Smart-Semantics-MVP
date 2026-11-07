@@ -14,6 +14,54 @@ fi
 launcher_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 framework_home="$(cd -- "${launcher_dir}/.." && pwd -P)"
 
+# Resolve symlinks before applying the allowlist. Empty classpath entries would
+# make the JVM load from the working directory, so reject those as well.
+formal_classes="$(realpath "${framework_home}/target/classes" 2>/dev/null || true)"
+formal_target="$(realpath "${framework_home}/target" 2>/dev/null || true)"
+runtime_target="$(realpath "${framework_home}/target/ontology-runtime" 2>/dev/null || true)"
+runtime_classes="$(realpath "${framework_home}/target/ontology-runtime/classes" 2>/dev/null || true)"
+maven_repository="$(realpath "${HOME:-}/.m2/repository" 2>/dev/null || true)"
+java_home="$(realpath "${SOURCE_ANALYSIS_JAVA_HOME}" 2>/dev/null || true)"
+if [[ "${formal_target}" != "${framework_home}/target" || "${formal_target}" == /tmp/* || "${formal_target}" == /private/tmp/* || "${formal_target}" == */.workspace/* ]]; then
+  printf '%s\n' 'SOURCE_ANALYSIS_CLASSPATH_INVALID: target must be the formal module output directory' >&2
+  exit 2
+fi
+remaining_classpath="${SOURCE_ANALYSIS_CLASSPATH}:"
+has_formal_application=false
+register_formal_application() {
+  if [[ "${has_formal_application}" == true ]]; then
+    printf '%s\n' 'SOURCE_ANALYSIS_CLASSPATH_INVALID: exactly one formal application classes directory or jar is allowed' >&2
+    exit 2
+  fi
+  has_formal_application=true
+}
+while [[ -n "${remaining_classpath}" ]]; do
+  entry="${remaining_classpath%%:*}"
+  remaining_classpath="${remaining_classpath#*:}"
+  resolved="$(realpath "${entry}" 2>/dev/null || true)"
+  if [[ -z "${entry}" || -z "${resolved}" || ! -e "${resolved}" ]]; then
+    printf '%s\n' 'SOURCE_ANALYSIS_CLASSPATH_INVALID: classpath entries must exist and cannot be empty' >&2
+    exit 2
+  fi
+  if [[ -d "${resolved}" && ( ( "${formal_classes}" == "${formal_target}/classes" && "${resolved}" == "${formal_classes}" ) || ( "${runtime_target}" == "${formal_target}/ontology-runtime" && "${runtime_classes}" == "${runtime_target}/classes" && "${resolved}" == "${runtime_classes}" ) ) ]]; then
+    register_formal_application
+  elif [[ -f "${resolved}" && ( "${resolved%/*}" == "${formal_target}" || ( "${runtime_target}" == "${formal_target}/ontology-runtime" && "${resolved%/*}" == "${runtime_target}" ) ) && "${resolved##*/}" == source-code-analysis-agent-*.jar && "${resolved}" != *-tests.jar && "${resolved}" != *-sources.jar && "${resolved}" != *-javadoc.jar ]]; then
+    register_formal_application
+  elif [[ "${resolved##*/}" == source-code-analysis-agent-*.jar ]]; then
+    printf '%s\n' 'SOURCE_ANALYSIS_CLASSPATH_INVALID: application jars must be the sole formal application root' >&2
+    exit 2
+  elif [[ -f "${resolved}" && "${resolved}" == *.jar && "${resolved}" != /tmp/* && "${resolved}" != /private/tmp/* && "${resolved}" != */.workspace/* && ( ( -n "${maven_repository}" && "${resolved}" == "${maven_repository}"/* ) || ( -n "${java_home}" && "${resolved}" == "${java_home}"/* ) ) ]]; then
+    : # Runtime dependency from the local Maven repository or selected JDK.
+  else
+    printf '%s\n' 'SOURCE_ANALYSIS_CLASSPATH_INVALID: use formal application classes or jar and Maven/JDK runtime jars' >&2
+    exit 2
+  fi
+done
+if [[ "${has_formal_application}" != true ]]; then
+  printf '%s\n' 'SOURCE_ANALYSIS_CLASSPATH_INVALID: formal application classes or jar are required' >&2
+  exit 2
+fi
+
 exec "${SOURCE_ANALYSIS_JAVA_HOME}/bin/java" \
   "-Dsourceanalysis.framework.home=${framework_home}" \
   -cp "${SOURCE_ANALYSIS_CLASSPATH}" \

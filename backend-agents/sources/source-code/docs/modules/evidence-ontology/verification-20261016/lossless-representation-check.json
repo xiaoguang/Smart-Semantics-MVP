@@ -1,0 +1,60 @@
+{
+  "modelCalls": 0,
+  "isProductionChange": false,
+  "hypothesis": "lossless metadata representation can clear the reproduced CLI character gate without deleting code, fields, uses, IDs or locations",
+  "changedTables": [
+    "sourceLocations",
+    "uses",
+    "valueReadingTasks"
+  ],
+  "beforeTableBytes": {
+    "sourceLocations": 403454,
+    "uses": 189695,
+    "valueReadingTasks": 120918
+  },
+  "afterTableBytes": {
+    "sourceLocations": 165034,
+    "uses": 88978,
+    "valueReadingTasks": 68907
+  },
+  "originalPromptCharacters": 1253595,
+  "candidatePromptCharacters": 862605,
+  "limitCharacters": 1048576,
+  "candidatePromptBytes": 878071,
+  "candidateSchemaBytes": 50443,
+  "candidateTotalBytes": 928514,
+  "allInputRecordsRoundtripEqual": true,
+  "bodiesExactlyUnchanged": true,
+  "removedNonvalidatingRefAnnotations": [
+    {
+      "path": "$.$defs.action.properties.inputRefs",
+      "description": "sourceBindings localIds for concrete operation inputs."
+    },
+    {
+      "path": "$.$defs.action.properties.outputRefs",
+      "description": "sourceBindings localIds for concrete operation outputs."
+    },
+    {
+      "path": "$.$defs.metric.properties.comparisonRefs",
+      "description": "quantityComparisons localIds represented by this metric."
+    },
+    {
+      "path": "$.$defs.metric.properties.filterConditionRefs",
+      "description": "conditions localIds that filter the metric."
+    },
+    {
+      "path": "$.$defs.rule.properties.configurationRefs",
+      "description": "sourceBindings localIds for configuration values."
+    },
+    {
+      "path": "$.$defs.rule.properties.loopConditionRefs",
+      "description": "conditions localIds for loop conditions."
+    }
+  ],
+  "remainingBusinessSemantics": "UNVERIFIED: no model called on this candidate",
+  "counts": {
+    "sourceLocations": 1340,
+    "uses": 1166,
+    "valueReadingTasks": 526
+  }
+}

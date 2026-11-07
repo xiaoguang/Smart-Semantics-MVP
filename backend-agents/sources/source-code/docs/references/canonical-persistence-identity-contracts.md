@@ -19,17 +19,37 @@ public final class CanonicalJsonCodec {
     public CanonicalJsonCodec();
     public ImmutableBytes encodeCanonical(JsonNode value);
     public JsonNode parseCanonical(ImmutableBytes canonicalUtf8);
+    public JsonNode parseStrictJson(ImmutableBytes utf8Json);
+    public ImmutableBytes canonicalizeStrictJson(ImmutableBytes utf8Json);
 }
 ~~~
 
 - JSON 是 compact 严格 UTF-8，无 BOM、无无意义空白、无 final LF。
 - object key 按解码后字符串的 unsigned UTF-8 bytes 字典序排序；array 保持合同定义的语义顺序。
-- 不做 Unicode normalization。`"`、`\` 和 U+0000–U+001F 必须按 codec 固定规则转义；拒绝 unpaired surrogate。
+- 不做 Unicode normalization。`"`、`\` 和 U+0000–U+001F 必须按 codec 固定规则转义：已有短转义保持短转义，其余控制字符使用小写 hex；拒绝 unpaired surrogate。
 - number 只接受 integral `JsonNode` 并写最短十进制形式；浮点、指数、leading plus/zero 和 negative zero 不是 canonical number。
 - parse 开启 duplicate detection 和 trailing-token 拒绝；解码后用同一 encoder 重编，只有逐 byte 相等才接受。
+- `parseStrictJson` 接受严格 JSON 的非 canonical 空白或转义；`canonicalizeStrictJson` 将其转为 canonical bytes。`parseCanonical` 则要求输入本身等于重编码结果。
 - JSONL 每个非空行是一个 canonical JSON object，无空白行，每行及文件末尾都有唯一 LF。零行文件是 exact zero bytes，仅在 exact policy 允许时有效。
 
-`ImmutableBytes.copyOf(byte[])` 在输入时防御性复制，`copyToByteArray()` 每次返回新副本；没有 unsafe wrap、stream 或 backing-array accessor。
+内部编码每次使用独立的 Jackson UTF-8 generator 和输出缓冲，局部写入深度约束不改变严格读取的深度约束；严格UTF-8校验使用REPORT decoder及16,384个UTF-16字符槽位的固定CharBuffer（字符数组约32 KiB，不是16 KiB字节）。canonical比较使用`ImmutableBytes`内容相等性。这些实现细节不改变canonical字节或身份公式。
+
+`ImmutableBytes.copyOf(byte[])` 在输入时防御性复制，`copyToByteArray()` 每次返回新副本；已有 `openStream()` 提供独立只读流，`FilterInputStream` 防止 `transferTo` 暴露内部数组。没有 unsafe wrap 或可变 backing-array accessor。
+
+### 1.1 当前Codec的生产详细处理
+
+| 入口与输入 | 拥有的处理 | 输出／直接消费者 |
+|---|---|---|
+| `encodeCanonical(JsonNode)` | 每次独立输出缓冲和generator；显式递归检查类型，按unsigned UTF-8键排序，数组保序；直接写UTF-8，不建完整StringBuilder／String中转 | 防御拥有的`ImmutableBytes`，交身份计算、module／step发布和保存比较 |
+| `parseStrictJson(ImmutableBytes)` | 保留一次防御输入复制；拒BOM，以固定CharBuffer循环decode／flush并REPORT错误；原Jackson reader继续拒重复键／尾token，沿原读深度及数字门 | 一个严格JSON树，交外部模型输入解析／规范化，不宣称原传输已canonical |
+| `parseCanonical(ImmutableBytes)` | 严格解析后，用同一encoder重编并比较两个ImmutableBytes的实际内容，不为比较再复制两份完整数组 | 精确canonical树，交所有持久化Reader；非canonical原文仍拒绝 |
+| `canonicalizeStrictJson(ImmutableBytes)` | 严格解析再编码，不容错修复坏JSON | 单一canonical内部表示，不改写原始传输归档 |
+
+现有Jackson2.21.4写配置固定关闭`WRITE_HEX_UPPER_CASE`、`ESCAPE_NON_ASCII`、`ESCAPE_FORWARD_SLASHES`，开启`COMBINE_UNICODE_SURROGATES_IN_UTF8`。局部writer的`maxNestingDepth=Integer.MAX_VALUE`只维持原encoder能力，不修改全局默认或strict reader。每次调用新建输出、generator和decoder，只有不可变配置共享；并发调用和一次失败后的下一次成功彼此独立。
+
+非法节点、孤立surrogate和编码／解析I/O错误保持既有`IllegalArgumentException`边界；不增加新容量门、可变数组接口、全局缓存或依赖。公开防御副本、重新编码比较、receipt／hash／sourceBasis及新进程完整核验都不能以优化名义移除。
+
+验证要求包括准确Unicode与控制字节、UTF-8键次序、999／1000／1001读深度、独立深层编码、1000／1001位整数、跨CharBuffer的四字节字符、坏UTF-8、并发及失败隔离；共享Codec还须覆盖本体以外的module／step存储。最新有限实测与完整守恒由[Codec交付](../modules/evidence-ontology/codec-thin-implementation-delivery-20261025.md)拥有，不将累计分配减少解释为峰值RSS减少。standalone核ID的整树副本仍保留，未因Codec薄改顺带删除。
 
 ## 2. Typed identity 与路径
 
@@ -217,6 +237,8 @@ artifactId = policy.artifactIdPrefix + ":" + lowercaseHex(digest)
 ~~~
 
 JSON 公式删除且只删除顶层 `artifactId`；不保留 null 占位。JSONL 和 RAW 直接使用 exact bytes。Policy registry identity 为：
+
+Standalone 与 module JSON 的校验实现只需在规范化计算中省略顶层 `artifactId`。移除该字段时应保留其余已解析 JSON 子树供只读 canonical 编码，不因这一顶层变换递归复制整个文档；校验仍须完整比较计算出的 canonical ID，并在嵌套字段被篡改时拒绝。该实现约束不改变上述 identity 公式或任何字段/来源校验。
 
 ~~~text
 artifactPolicyRegistryId = "artifact-policy-registry:" + lowercaseHex(SHA-256(

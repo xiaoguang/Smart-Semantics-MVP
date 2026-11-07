@@ -43,23 +43,34 @@ import org.sourceanalysis.app.analysis.code.EntryCodeContext;
 import org.sourceanalysis.app.analysis.code.EntrySeed;
 import org.sourceanalysis.app.analysis.code.JavaCodeSession;
 import org.sourceanalysis.app.analysis.code.JavaCompilationEnvironment;
+import org.sourceanalysis.app.analysis.code.JavaCompilationModuleEnvironment;
 import org.sourceanalysis.app.analysis.code.JavaDeclarationCatalog;
 import org.sourceanalysis.app.analysis.code.JavaReadinessPreparation;
 import org.sourceanalysis.app.analysis.code.SourceRange;
 import org.sourceanalysis.app.analysis.code.publish.JavaCodeIndex;
 import org.sourceanalysis.app.analysis.code.publish.JavaCodeIndexReader;
 import org.sourceanalysis.app.analysis.discovery.ApplicationDiscoveryReference;
+import org.sourceanalysis.app.analysis.discovery.frontend.FrontendEntryLinkRecord;
+import org.sourceanalysis.app.analysis.discovery.frontend.FrontendHttpIndex;
+import org.sourceanalysis.app.analysis.discovery.frontend.FrontendHttpIndexModulePublisher;
 import org.sourceanalysis.app.analysis.discovery.frontend.FrontendRequestObservation;
 import org.sourceanalysis.app.analysis.discovery.frontend.FrontendSourceFileDisposition;
+import org.sourceanalysis.app.analysis.discovery.frontend.FrontendSourceUnits;
 import org.sourceanalysis.app.analysis.discovery.frontend.FrontendSyntaxScan;
 import org.sourceanalysis.app.analysis.discovery.frontend.FrontendSyntaxTool;
 import org.sourceanalysis.app.analysis.discovery.frontend.FrontendToolIdentity;
 import org.sourceanalysis.app.analysis.discovery.frontend.FrontendWrapperCall;
 import org.sourceanalysis.app.analysis.discovery.frontend.NodeFrontendSyntaxTool;
 import org.sourceanalysis.app.analysis.graph.ProgramGraphsReference;
-import org.sourceanalysis.app.analysis.inventory.VerifiedSourceInventoryReference;
 import org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextDocument;
 import org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextSet;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyMaterialAdapter;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyMaterialInput;
+import org.sourceanalysis.app.analysis.material.CodeReadingMaterialMarkdown;
+import org.sourceanalysis.app.analysis.material.CodeReadingMaterialSet;
+import org.sourceanalysis.app.analysis.material.publish.CodeReadingMaterialReader;
+import org.sourceanalysis.app.analysis.material.publish.EntryEvidenceContract;
+import org.sourceanalysis.app.analysis.material.publish.EntryEvidenceReader;
 import org.sourceanalysis.app.analysis.persistence.PersistenceMaterialIndex;
 import org.sourceanalysis.app.analysis.persistence.publish.PersistenceMaterialReader;
 import org.sourceanalysis.app.artifact.AnalysisRunId;
@@ -72,6 +83,7 @@ import org.sourceanalysis.app.artifact.AnalysisStepPublicationReference;
 import org.sourceanalysis.app.artifact.AnalysisStepPublisherModuleProvenance;
 import org.sourceanalysis.app.artifact.AnalysisStepReceiptId;
 import org.sourceanalysis.app.artifact.ArtifactControls;
+import org.sourceanalysis.app.artifact.ArtifactDescriptor;
 import org.sourceanalysis.app.artifact.ArtifactId;
 import org.sourceanalysis.app.artifact.ArtifactPolicyRegistryReference;
 import org.sourceanalysis.app.artifact.ArtifactReference;
@@ -93,9 +105,11 @@ import org.sourceanalysis.app.artifact.ModuleCompletionStatus;
 import org.sourceanalysis.app.artifact.ModuleInstallRequest;
 import org.sourceanalysis.app.artifact.ModulePublicationReference;
 import org.sourceanalysis.app.artifact.ModuleReceiptId;
+import org.sourceanalysis.app.artifact.ReopenedAnalysisStepPublication;
 import org.sourceanalysis.app.artifact.RunStoreBootstrap;
 import org.sourceanalysis.app.artifact.RunStoreHandle;
 import org.sourceanalysis.app.artifact.Sha256Digest;
+import org.sourceanalysis.app.artifact.VerifiedCanonicalPayload;
 import org.sourceanalysis.app.runtime.AnalysisExecutionIntent;
 import org.sourceanalysis.app.runtime.AnalysisRunLifecycleState;
 import org.sourceanalysis.app.runtime.AnalysisRunOutput;
@@ -107,6 +121,7 @@ import org.sourceanalysis.app.runtime.RepositoryAnalysisRunCoordinator;
 import org.sourceanalysis.app.runtime.SelectedSourceBasis;
 import org.sourceanalysis.app.runtime.TechnicalContinuationStatus;
 import org.sourceanalysis.app.runtime.TechnicalInspectionStatus;
+import org.sourceanalysis.app.runtime.TechnicalOutputArtifactKey;
 import org.sourceanalysis.app.runtime.TechnicalProblemReference;
 import org.sourceanalysis.app.runtime.TechnicalRunOutput;
 
@@ -119,9 +134,14 @@ class TechnicalAnalysisSourceAdmissionTest {
           .toAbsolutePath();
   private static final Path BASE_TECHNICAL_POLICY_SET =
       Path.of("tools/repository-run/jdt-artifact-policy-set-v1.json").toAbsolutePath();
-  private static final Path V3_TECHNICAL_POLICY_SET =
-      Path.of("tools/repository-run/technical-analysis-artifact-policy-set-v2.json")
-          .toAbsolutePath();
+
+  private boolean semanticPreparedSource;
+
+  private Path selectedSourcePreparationPolicySet() {
+    return semanticPreparedSource
+        ? Path.of("tools/repository-run/prepared-source-with-readiness-and-exclusions-policy-set.json").toAbsolutePath()
+        : SOURCE_PREPARATION_POLICY_SET;
+  }
 
   @TempDir Path temporaryDirectory;
 
@@ -162,7 +182,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     Path resolverTool = temporaryDirectory.resolve("fixed-dependency-helper");
     writeMarkerScript(resolverTool, "resolver", launchMarkers);
 
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     Path technicalConfig =
         writeV2ExternalCollectTechnicalConfig(
             preparationRunId,
@@ -175,7 +195,6 @@ class TechnicalAnalysisSourceAdmissionTest {
             physicalRoot.resolve("unready-target-jdk"),
             jdtInstallation,
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
 
     CliResult collect = execute(technicalConfig, "collect-code");
     String publicResult = collect.stdout() + collect.stderr();
@@ -233,7 +252,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     Path resolverTool = temporaryDirectory.resolve("wrong-archive-resolver");
     writeMarkerScript(resolverTool, "resolver", launchMarkers);
 
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     Path technicalConfig =
         writeV2ExternalCollectTechnicalConfig(
             runA,
@@ -246,7 +265,6 @@ class TechnicalAnalysisSourceAdmissionTest {
             physicalRoot.resolve("wrong-archive-target-jdk"),
             jdtInstallation,
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
     CliResult collect = execute(technicalConfig, "collect-code");
     String publicResult = collect.stdout() + collect.stderr();
     Map<String, String> storeAfterTechnicalAttempt = storeSnapshot(runStore);
@@ -490,7 +508,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     assertThat(JSON.readTree(prepared.stdout()).path("readiness").asText()).isEqualTo("READY");
     assertIndependentlyReopenableReadyR0(preparationConfig, sourcePreparationRunId);
 
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     AnalysisRunId collectRunId;
     AnalysisRunRequest.TechnicalOperation collectOperation =
         AnalysisRunRequest.TechnicalOperation.COLLECT_CODE;
@@ -756,7 +774,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     Path effectivePomFile = Path.of(module.path("effectivePomFile").asText());
     Files.writeString(effectivePomFile, "<project><broken></project>\n", StandardCharsets.UTF_8);
 
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     Path launchMarkers = physicalRoot.resolve("blocked-plugin-unexpected-tool-starts.log");
     Path jdtInstallation = physicalRoot.resolve("blocked-plugin-jdt-installation");
     writeMarkerScript(jdtInstallation.resolve("bin/jdtls"), "jdt", launchMarkers);
@@ -772,9 +790,8 @@ class TechnicalAnalysisSourceAdmissionTest {
             Path.of(module.path("targetJdkHome").asText()),
             jdtInstallation,
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
 
-    CliResult result = execute(technicalConfig, "collect-code");
+    CliResult result = execute(technicalConfig, "collect-code", "--format", "json");
     SoftAssertions softly = new SoftAssertions();
     softly.assertThat(result.exitCode()).as("a saved admission block uses exit 3").isEqualTo(3);
     softly.assertThat(result.stderr()).isEmpty();
@@ -802,18 +819,33 @@ class TechnicalAnalysisSourceAdmissionTest {
     }
 
     String runId = publicResult.path("runId").asText();
+    softly
+        .assertThat(publicResult.path("schemaVersion").asText())
+        .isEqualTo("source-analysis-command-result-v1");
     softly.assertThat(runId).matches("analysis-run:[0-9a-f]{64}");
-    softly.assertThat(publicResult.path("operation").asText()).isEqualTo("COLLECT_CODE");
-    softly.assertThat(publicResult.path("resultStatus").asText()).isEqualTo("NEEDS_USER_DECISION");
-    softly.assertThat(publicResult.path("continuationStatus").asText()).isEqualTo("BLOCKED");
+    softly.assertThat(publicResult.path("operation").asText()).isEqualTo("collect-code");
+    softly.assertThat(publicResult.path("stage").asText()).isEqualTo("COLLECT_CODE");
+    softly.assertThat(publicResult.path("lifecycleState").asText()).isEqualTo("FAILED");
+    softly
+        .assertThat(publicResult.path("technical").path("inspectionStatus").asText())
+        .isEqualTo("CHECKS_COMPLETE");
+    softly
+        .assertThat(publicResult.path("technical").path("continuationStatus").asText())
+        .isEqualTo("BLOCKED");
+    softly.assertThat(publicResult.hasNonNull("semanticReview")).isFalse();
+    softly.assertThat(publicResult.hasNonNull("admission")).isFalse();
+    softly.assertThat(publicResult.hasNonNull("contract")).isFalse();
     List<String> availableOutputs = new ArrayList<>();
-    publicResult.path("availableOutputs").forEach(value -> availableOutputs.add(value.asText()));
+    publicResult
+        .path("outputs")
+        .path("availableOutputGroups")
+        .forEach(value -> availableOutputs.add(value.asText()));
     softly
         .assertThat(availableOutputs)
         .contains("JAVA_ANALYSIS_READINESS")
         .doesNotContain("APPLICATION_DISCOVERY", "JAVA_CODE_INDEX");
     softly
-        .assertThat(publicResult.path("problems").findValuesAsText("code"))
+        .assertThat(publicResult.path("technical").path("problems").toString())
         .contains("JAVA_COMPILATION_INPUT_PROJECT_SETTINGS_UNVERIFIED");
 
     if (!runId.matches("analysis-run:[0-9a-f]{64}")) {
@@ -935,7 +967,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
 
     Path targetJdkHome = writeFixtureJava8Home(physicalRoot.resolve("target-platform-jdk8"));
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     ExternalCompilationInputFixture compilationInput =
         writeValidExternalCompilationInput(
             physicalRoot, sourceRoot, selectedSourceBasis(runStore, preparationRunId));
@@ -953,7 +985,6 @@ class TechnicalAnalysisSourceAdmissionTest {
             targetJdkHome,
             physicalRoot.resolve("target-platform-jdt"),
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
 
     JavaReadinessPreparation.V2Request readinessRequest =
         v2ReadinessRequestFromConfiguredRuntime(technicalConfig);
@@ -1005,7 +1036,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     String preparationRunId = preparedEnvelope.path("runId").asText();
     assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
 
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     ExternalCompilationInputFixture compilationInput =
         writeValidExternalCompilationInput(
             physicalRoot, sourceRoot, selectedSourceBasis(runStore, preparationRunId));
@@ -1026,7 +1057,6 @@ class TechnicalAnalysisSourceAdmissionTest {
             compilationInput.compilationInput(),
             jdtInstallation,
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
 
     CliResult collected = execute(technicalConfig, "collect-code");
     assertThat(collected.exitCode()).withFailMessage("stderr=%s", collected.stderr()).isEqualTo(3);
@@ -1107,7 +1137,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     String preparationRunId = preparedEnvelope.path("runId").asText();
     assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
 
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     Path unavailableTargetHome = physicalRoot.resolve("absent-target-jdk-home").toAbsolutePath();
     assertThat(unavailableTargetHome).doesNotExist();
     ExternalCompilationInputFixture compilationInput =
@@ -1129,7 +1159,6 @@ class TechnicalAnalysisSourceAdmissionTest {
             compilationInput.compilationInput(),
             jdtInstallation,
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
 
     CliResult collected = execute(technicalConfig, "collect-code");
     JsonNode envelope = null;
@@ -1224,7 +1253,7 @@ class TechnicalAnalysisSourceAdmissionTest {
   }
 
   @Test
-  void v3CollectCodePersistsBlockedR1WhenConfiguredEffectivePomIsMissing() throws Exception {
+  void v2CollectCodePersistsBlockedR1WhenConfiguredEffectivePomIsMissing() throws Exception {
     Assumptions.assumeTrue(
         Files.getFileStore(temporaryDirectory).supportsFileAttributeView("posix"),
         "test-owned tool launch markers require POSIX executable files");
@@ -1260,7 +1289,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     Path missingEffectivePom = physicalRoot.resolve("missing-effective-pom.xml");
     assertThat(missingEffectivePom).doesNotExist();
 
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     Path launchMarkers = physicalRoot.resolve("v2-missing-pom-tool-starts.log");
     Path jdtInstallation = physicalRoot.resolve("v2-missing-pom-jdt-installation");
     writeMarkerScript(jdtInstallation.resolve("bin/jdtls"), "jdt", launchMarkers);
@@ -1276,7 +1305,6 @@ class TechnicalAnalysisSourceAdmissionTest {
             targetJavaHome,
             jdtInstallation,
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
 
     CliResult collected = execute(technicalConfig, "collect-code");
 
@@ -1326,9 +1354,68 @@ class TechnicalAnalysisSourceAdmissionTest {
 
   @Test
   void v1CollectCodeIsRejectedWhileHistoricalR1InspectAndArtifactRemainReadable() throws Exception {
-    BlockedR1Fixture fixture = createBlockedR1Fixture();
-    String historicalRunId = fixture.runId();
-    Path v1Config = fixture.technicalConfig();
+    Assumptions.assumeTrue(
+        Files.getFileStore(temporaryDirectory).supportsFileAttributeView("posix"),
+        "test-owned tool launch markers require POSIX executable files");
+
+    Path physicalRoot = temporaryDirectory.toRealPath();
+    Path sourceRoot = Files.createDirectory(physicalRoot.resolve("v1-history-source"));
+    writeReadySource(sourceRoot, "V1History");
+    Path preparationWorkspace =
+        Files.createDirectory(physicalRoot.resolve("v1-history-preparations"));
+    Path runStore = Files.createDirectory(physicalRoot.resolve("v1-history-store"));
+    Path preparationConfig =
+        writeSourcePreparationConfig(
+            "v1-history-source-preparation.yaml", sourceRoot, preparationWorkspace, runStore);
+
+    CliResult prepared = execute(preparationConfig, "prepare-source", "--format", "json");
+    assertThat(prepared.exitCode()).withFailMessage("stage=%s", prepared.stderr()).isZero();
+    String preparationRunId = JSON.readTree(prepared.stdout()).path("runId").asText();
+    assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
+
+    Path dependencyJar = physicalRoot.resolve("v1-history-dependency.jar");
+    writeFixtureJar(dependencyJar, (byte) 1);
+    Path classpathFile = physicalRoot.resolve("v1-history.classpath");
+    Files.writeString(
+        classpathFile,
+        dependencyJar.toAbsolutePath().normalize().toString(),
+        StandardCharsets.UTF_8);
+    Path targetJavaHome = writeFixtureJava8Home(physicalRoot.resolve("v1-history-target-jdk"));
+    Path missingEffectivePom = physicalRoot.resolve("v1-history-missing-effective-pom.xml");
+    Path technicalPolicySet = writeTechnicalPolicySet();
+    Path jdtInstallation = physicalRoot.resolve("v1-history-jdt");
+    writeMarkerScript(
+        jdtInstallation.resolve("bin/jdtls"),
+        "jdt",
+        physicalRoot.resolve("v1-history-tool-starts.log"));
+    Path v2Config =
+        writeV2ExternalCollectTechnicalConfig(
+            preparationRunId,
+            runStore,
+            preparationWorkspace.resolve("prepared-source-archive"),
+            sourceRoot,
+            ".",
+            classpathFile,
+            missingEffectivePom,
+            targetJavaHome,
+            jdtInstallation,
+            technicalPolicySet);
+
+    CliResult blocked = execute(v2Config, "collect-code");
+    assertThat(blocked.exitCode()).isEqualTo(3);
+    JsonNode blockedEnvelope = JSON.readTree(blocked.stdout());
+    String historicalRunId = blockedEnvelope.path("runId").asText();
+    assertThat(historicalRunId).matches("analysis-run:[0-9a-f]{64}");
+    assertThat(blockedEnvelope.path("continuationStatus").asText()).isEqualTo("BLOCKED");
+
+    Path v1Config =
+        writeExternalCollectTechnicalConfig(
+            preparationRunId,
+            runStore,
+            preparationWorkspace.resolve("prepared-source-archive"),
+            writeDeferredCompilationInput("v1-history-deferred-input.json"),
+            jdtInstallation,
+            technicalPolicySet);
     CliResult inspected = execute(v1Config, "inspect", "--run", historicalRunId);
     CliResult artifact =
         execute(
@@ -1346,12 +1433,12 @@ class TechnicalAnalysisSourceAdmissionTest {
     assertThat(artifact.exitCode()).isZero();
     assertThat(artifact.stdout()).contains("JAVA_COMPILATION_INPUT_PROJECT_SETTINGS_UNVERIFIED");
 
-    Map<String, String> beforeRejectedCollect = storeSnapshot(fixture.runStore());
+    Map<String, String> beforeRejectedCollect = storeSnapshot(runStore);
     CliResult rejectedCollect = execute(v1Config, "collect-code");
-    Map<String, String> afterRejectedCollect = storeSnapshot(fixture.runStore());
+    Map<String, String> afterRejectedCollect = storeSnapshot(runStore);
     assertThat(rejectedCollect.exitCode()).isEqualTo(2);
     assertThat(rejectedCollect.stdout()).isEmpty();
-    assertThat(rejectedCollect.stderr()).contains("TECHNICAL_CONFIGURATION_SCHEMA_RETIRED");
+    assertThat(rejectedCollect.stderr()).contains("TECHNICAL_V2_COMPILATION_INPUT_REQUIRED");
     assertThat(afterRejectedCollect).isEqualTo(beforeRejectedCollect);
   }
 
@@ -1374,6 +1461,73 @@ class TechnicalAnalysisSourceAdmissionTest {
           softly.assertThat(Files.exists(fixture.pluginMarker())).isFalse();
           softly.assertThat(Files.exists(fixture.launchMarkers())).isFalse();
         });
+
+    Map<String, String> storeBeforeJsonInspect = storeSnapshot(fixture.runStore());
+    CliResult inspectedJson =
+        execute(
+            fixture.technicalConfig(),
+            "inspect",
+            "--run",
+            fixture.runId(),
+            "--format",
+            "json");
+    Map<String, String> storeAfterJsonInspect = storeSnapshot(fixture.runStore());
+    JsonNode inspectedJsonResult = JSON.readTree(inspectedJson.stdout());
+    List<String> availableOutputGroups = new ArrayList<>();
+    inspectedJsonResult
+        .path("outputs")
+        .path("availableOutputGroups")
+        .forEach(value -> availableOutputGroups.add(value.asText()));
+    assertSoftly(
+        softly -> {
+          softly.assertThat(inspectedJson.exitCode()).isZero();
+          softly.assertThat(inspectedJson.stderr()).isEmpty();
+          softly
+              .assertThat(inspectedJsonResult.path("schemaVersion").asText())
+              .isEqualTo("source-analysis-command-result-v1");
+          softly.assertThat(inspectedJsonResult.path("operation").asText()).isEqualTo("inspect");
+          softly.assertThat(inspectedJsonResult.path("stage").asText()).isEqualTo("COLLECT_CODE");
+          softly.assertThat(inspectedJsonResult.path("runId").asText()).isEqualTo(fixture.runId());
+          softly
+              .assertThat(inspectedJsonResult.path("lifecycleState").asText())
+              .isEqualTo("FAILED");
+          softly
+              .assertThat(inspectedJsonResult.path("technical").path("inspectionStatus").asText())
+              .isEqualTo("CHECKS_COMPLETE");
+          softly
+              .assertThat(inspectedJsonResult.path("technical").path("continuationStatus").asText())
+              .isEqualTo("BLOCKED");
+          softly.assertThat(availableOutputGroups).containsExactly("JAVA_ANALYSIS_READINESS");
+          softly
+              .assertThat(inspectedJsonResult.path("outputs").path("queryableKeys").toString())
+              .contains("JAVA_ANALYSIS_READINESS");
+          softly.assertThat(inspectedJsonResult.hasNonNull("semanticReview")).isFalse();
+          softly.assertThat(inspectedJsonResult.hasNonNull("admission")).isFalse();
+          softly.assertThat(inspectedJsonResult.hasNonNull("contract")).isFalse();
+          softly
+              .assertThat(inspectedJsonResult.toString())
+              .doesNotContain("\"READY\"", fixture.runStore().toString());
+          softly.assertThat(storeAfterJsonInspect).isEqualTo(storeBeforeJsonInspect);
+          softly.assertThat(Files.exists(fixture.pluginMarker())).isFalse();
+          softly.assertThat(Files.exists(fixture.launchMarkers())).isFalse();
+        });
+
+    Map<String, String> storeBeforeRejectedFormat = storeSnapshot(fixture.runStore());
+    CliResult rejectedFormat =
+        execute(
+            fixture.technicalConfig(),
+            "inspect",
+            "--run",
+            fixture.runId(),
+            "--format",
+            "yaml");
+    Map<String, String> storeAfterRejectedFormat = storeSnapshot(fixture.runStore());
+    assertThat(rejectedFormat.exitCode()).isEqualTo(2);
+    assertThat(rejectedFormat.stdout()).isEmpty();
+    assertThat(rejectedFormat.stderr()).contains("TECHNICAL_ARGUMENTS_INVALID");
+    assertThat(storeAfterRejectedFormat).isEqualTo(storeBeforeRejectedFormat);
+    assertThat(Files.exists(fixture.pluginMarker())).isFalse();
+    assertThat(Files.exists(fixture.launchMarkers())).isFalse();
   }
 
   @Test
@@ -1452,7 +1606,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     writeMarkerScript(nodeExecutable, "node", launchMarkers);
     Path resolverTool = physicalRoot.resolve("collect-fixed-resolver");
     writeMarkerScript(resolverTool, "resolver", launchMarkers);
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     ExternalCompilationInputFixture compilationInput =
         writeValidExternalCompilationInput(
             physicalRoot, sourceRoot, selectedSourceBasis(runStore, preparationRunId));
@@ -1464,7 +1618,6 @@ class TechnicalAnalysisSourceAdmissionTest {
             compilationInput.compilationInput(),
             jdtInstallation,
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
     Map<String, String> storeBeforeAttempt = storeSnapshot(runStore);
 
     CliResult result = execute(technicalConfig, "collect-code");
@@ -1531,7 +1684,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     Path launchMarkers = physicalRoot.resolve("named-run-unexpected-tool-starts.log");
     Path jdtInstallation = physicalRoot.resolve("named-run-jdt-installation");
     writeMarkerScript(jdtInstallation.resolve("bin/jdtls"), "jdt", launchMarkers);
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     ExternalCompilationInputFixture compilationInput =
         writeValidExternalCompilationInput(
             physicalRoot, sourceRoot, selectedSourceBasis(runStore, preparationRunId));
@@ -1543,12 +1696,11 @@ class TechnicalAnalysisSourceAdmissionTest {
             compilationInput.compilationInput(),
             jdtInstallation,
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
 
     AnalysisRunReference queuedRun;
     AnalysisRunRequest queuedRequest;
     try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
-      queuedRequest = collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+      queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
       queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, queuedRequest);
       assertThat(
               RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, queuedRun.runId())
@@ -1620,7 +1772,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     Path launchMarkers = physicalRoot.resolve("fingerprint-unexpected-tool-starts.log");
     Path jdtInstallation = physicalRoot.resolve("fingerprint-jdt-installation");
     writeMarkerScript(jdtInstallation.resolve("bin/jdtls"), "jdt", launchMarkers);
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     ExternalCompilationInputFixture compilationInput =
         writeValidExternalCompilationInput(
             physicalRoot, sourceRoot, selectedSourceBasis(runStore, preparationRunId));
@@ -1632,9 +1784,8 @@ class TechnicalAnalysisSourceAdmissionTest {
             compilationInput.compilationInput(),
             jdtInstallation,
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
     AnalysisRunRequest requestMatchingCurrentConfig =
-        collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+        collectRequestFromConfiguredRuntime(technicalConfig);
 
     AnalysisRunReference queuedRun;
     AnalysisRunRequest mismatchedRequest;
@@ -1732,9 +1883,8 @@ class TechnicalAnalysisSourceAdmissionTest {
             preparationWorkspace.resolve("prepared-source-archive"),
             compilationInput.compilationInput(),
             jdtInstallation,
-            V3_TECHNICAL_POLICY_SET);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
-    AnalysisRunRequest queuedRequest = collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+            writeTechnicalPolicySet());
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     AnalysisRunReference queuedRun;
     try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
       queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, queuedRequest);
@@ -1743,7 +1893,7 @@ class TechnicalAnalysisSourceAdmissionTest {
 
     Files.writeString(jdtLauncher, "fixture launcher bytes revision two\n", StandardCharsets.UTF_8);
     AnalysisRunRequest requestAfterToolchainChange =
-        collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+        collectRequestFromConfiguredRuntime(technicalConfig);
     byte[] compilationInputAfter = Files.readAllBytes(compilationInput.compilationInput());
     Map<String, String> storeBeforeAttempt = storeSnapshot(runStore);
     ByteArrayOutputStream outputBytes = new ByteArrayOutputStream();
@@ -1837,10 +1987,9 @@ class TechnicalAnalysisSourceAdmissionTest {
             preparationWorkspace.resolve("prepared-source-archive"),
             compilationInput.compilationInput(),
             jdtInstallation,
-            V3_TECHNICAL_POLICY_SET,
+            writeTechnicalPolicySet(),
             toolJavaHome);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
-    AnalysisRunRequest queuedRequest = collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     AnalysisRunReference queuedRun;
     try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
       queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, queuedRequest);
@@ -1849,14 +1998,14 @@ class TechnicalAnalysisSourceAdmissionTest {
 
     Files.writeString(toolJavaRelease, "JAVA_VERSION=\"21.0.1\"\n", StandardCharsets.UTF_8);
     AnalysisRunRequest requestAfterReleaseChange =
-        collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+        collectRequestFromConfiguredRuntime(technicalConfig);
     Files.writeString(toolJavaRelease, initialRelease, StandardCharsets.UTF_8);
     Files.writeString(
         toolJavaLauncher,
         "fixture tool Java launcher revision two; never execute\n",
         StandardCharsets.UTF_8);
     AnalysisRunRequest requestAfterLauncherChange =
-        collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+        collectRequestFromConfiguredRuntime(technicalConfig);
     byte[] compilationInputAfter = Files.readAllBytes(compilationInput.compilationInput());
     Map<String, String> storeBeforeAttempt = storeSnapshot(runStore);
     ByteArrayOutputStream outputBytes = new ByteArrayOutputStream();
@@ -1960,7 +2109,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     Files.createDirectories(platformArchive.getParent());
     writeFixtureJar(platformArchive, (byte) 1);
 
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     FakeToolchainIdentityFixture fakeToolchain =
         writeFakeToolchainIdentityFixture(physicalRoot.resolve("java8-platform-toolchain"));
     Path technicalConfig =
@@ -1976,8 +2125,7 @@ class TechnicalAnalysisSourceAdmissionTest {
             fakeToolchain.jdtInstallation(),
             technicalPolicySet,
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
-    AnalysisRunRequest queuedRequest = collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(
             new JavaReadinessPreparation()
                 .prepare(v2ReadinessRequestFromConfiguredRuntime(technicalConfig))
@@ -2012,30 +2160,8 @@ class TechnicalAnalysisSourceAdmissionTest {
       assertThat(saved.technicalOutput()).isNotNull();
       assertThat(saved.technicalOutput().continuationStatus())
           .isEqualTo(TechnicalContinuationStatus.BLOCKED);
-      assertThat(saved.technicalOutput().readinessReport()).isNotNull();
-      CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
-      CanonicalArtifactPolicyRegistry policies =
-          SourceAnalysisTestPolicyRegistry.load(technicalPolicySet, canonicalJson);
-      CanonicalModuleArtifactStore modules =
-          new FileSystemCanonicalModuleArtifactStore(
-              store,
-              canonicalJson,
-              policies,
-              new ArtifactStoreLimits(64, 64L * 1024L * 1024L, 256L * 1024L * 1024L, 4_096));
-      var readinessPublication = modules.reopen(saved.technicalOutput().readinessReport());
-      assertThat(readinessPublication.receipt().status())
-          .isEqualTo(ModuleCompletionStatus.SUCCEEDED_WITH_GAPS);
-      assertThat(readinessPublication.receipt().gapRefs()).doesNotHaveDuplicates();
-      String readinessJson =
-          readinessPublication.payloads().stream()
-              .filter(
-                  payload -> payload.descriptor().fileName().equals("java-analysis-readiness.json"))
-              .findFirst()
-              .map(
-                  payload ->
-                      new String(payload.canonicalUtf8().copyToByteArray(), StandardCharsets.UTF_8))
-              .orElseThrow();
-      assertThat(JSON.readTree(readinessJson).path("problems").findValuesAsText("code"))
+      assertThat(saved.technicalOutput().problems())
+          .extracting(TechnicalProblemReference::code)
           .containsExactly("JAVA_COMPILATION_INPUT_CHANGED");
     }
     assertThat(sessionOpenCount).as("JDT session opener must not run").hasValue(0);
@@ -2084,12 +2210,12 @@ class TechnicalAnalysisSourceAdmissionTest {
     V2OfficialCompilationOutputs official =
         writeV2OfficialCompilationOutputs(physicalRoot, sourceRoot);
     Path jrtFsJar = official.targetJavaHome().resolve("lib/jrt-fs.jar");
-    Path modulesImage = official.targetJavaHome().resolve("lib/modules");
+    Path modules = official.targetJavaHome().resolve("lib/modules");
     Files.createDirectories(jrtFsJar.getParent());
     writeFixtureJar(jrtFsJar, (byte) 1);
-    Files.write(modulesImage, new byte[] {1});
+    Files.write(modules, new byte[] {1});
 
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     FakeToolchainIdentityFixture fakeToolchain =
         writeFakeToolchainIdentityFixture(physicalRoot.resolve("java17-platform-toolchain"));
     Path technicalConfig =
@@ -2105,8 +2231,7 @@ class TechnicalAnalysisSourceAdmissionTest {
             fakeToolchain.jdtInstallation(),
             technicalPolicySet,
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
-    AnalysisRunRequest queuedRequest = collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(
             new JavaReadinessPreparation()
                 .prepare(v2ReadinessRequestFromConfiguredRuntime(technicalConfig))
@@ -2141,48 +2266,25 @@ class TechnicalAnalysisSourceAdmissionTest {
       assertThat(saved.technicalOutput()).isNotNull();
       assertThat(saved.technicalOutput().continuationStatus())
           .isEqualTo(TechnicalContinuationStatus.BLOCKED);
-      assertThat(saved.technicalOutput().readinessReport()).isNotNull();
-      CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
-      CanonicalArtifactPolicyRegistry policies =
-          SourceAnalysisTestPolicyRegistry.load(technicalPolicySet, canonicalJson);
-      CanonicalModuleArtifactStore modules =
-          new FileSystemCanonicalModuleArtifactStore(
-              store,
-              canonicalJson,
-              policies,
-              new ArtifactStoreLimits(64, 64L * 1024L * 1024L, 256L * 1024L * 1024L, 4_096));
-      var readinessPublication = modules.reopen(saved.technicalOutput().readinessReport());
-      assertThat(readinessPublication.receipt().status())
-          .isEqualTo(ModuleCompletionStatus.SUCCEEDED_WITH_GAPS);
-      assertThat(readinessPublication.receipt().gapRefs()).doesNotHaveDuplicates();
-      String readinessJson =
-          readinessPublication.payloads().stream()
-              .filter(
-                  payload -> payload.descriptor().fileName().equals("java-analysis-readiness.json"))
-              .findFirst()
-              .map(
-                  payload ->
-                      new String(payload.canonicalUtf8().copyToByteArray(), StandardCharsets.UTF_8))
-              .orElseThrow();
-      assertThat(JSON.readTree(readinessJson).path("problems").findValuesAsText("code"))
+      assertThat(saved.technicalOutput().problems())
+          .extracting(TechnicalProblemReference::code)
           .containsExactly("JAVA_COMPILATION_INPUT_CHANGED");
     }
     assertThat(sessionOpenCount).as("JDT session opener must not run").hasValue(0);
   }
 
   @Test
-  void v3AnalyzePersistenceConsumesSavedBackendRunWithoutJdtOrNodeAndR4ReopensEvidence()
-      throws Exception {
+  void readyCollectCodePersistsR1FrontendAndStep02Step03ThroughTheAgent() throws Exception {
     Path physicalRoot = temporaryDirectory.toRealPath();
-    Path sourceRoot = Files.createDirectory(physicalRoot.resolve("v3-r3-source"));
-    writeReadySource(sourceRoot, "V3R3");
+    Path sourceRoot = Files.createDirectory(physicalRoot.resolve("ready-r1-source"));
+    writeReadySource(sourceRoot, "ReadyR1");
     Files.writeString(
         sourceRoot.resolve("pom.xml"),
         """
         <project xmlns="http://maven.apache.org/POM/4.0.0">
           <modelVersion>4.0.0</modelVersion>
           <groupId>fixture.technical</groupId>
-          <artifactId>v3-r3-source</artifactId>
+          <artifactId>ready-r1-source</artifactId>
           <version>1.0</version>
           <dependencies>
             <dependency>
@@ -2194,8 +2296,557 @@ class TechnicalAnalysisSourceAdmissionTest {
         </project>
         """,
         StandardCharsets.UTF_8);
+    Path preparationWorkspace =
+        Files.createDirectory(physicalRoot.resolve("ready-r1-preparations"));
+    Path runStore = Files.createDirectory(physicalRoot.resolve("ready-r1-store"));
+    Path preparationConfig =
+        writeSourcePreparationConfig(
+            "ready-r1-source-preparation.yaml", sourceRoot, preparationWorkspace, runStore);
+
+    CliResult prepared = execute(preparationConfig, "prepare-source", "--format", "json");
+    assertThat(prepared.exitCode()).withFailMessage("stage=%s", prepared.stderr()).isZero();
+    String preparationRunId = JSON.readTree(prepared.stdout()).path("runId").asText();
+    String sourceVersion =
+        assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
+
+    ExternalCompilationInputFixture compilationInput =
+        writeValidExternalCompilationInput(
+            physicalRoot, sourceRoot, selectedSourceBasis(runStore, preparationRunId));
+    Path technicalPolicySet = writeTechnicalPolicySet();
+    FakeToolchainIdentityFixture fakeToolchain =
+        writeFakeToolchainIdentityFixture(physicalRoot.resolve("ready-r1-fake-toolchain"));
+    Path technicalConfig =
+        writeV2ExternalCollectTechnicalConfigFromInput(
+            preparationRunId,
+            runStore,
+            preparationWorkspace.resolve("prepared-source-archive"),
+            compilationInput.compilationInput(),
+            fakeToolchain.jdtInstallation(),
+            technicalPolicySet,
+            fakeToolchain.toolJavaHome());
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
+    assertThat(
+            new JavaReadinessPreparation()
+                .prepare(v2ReadinessRequestFromConfiguredRuntime(technicalConfig))
+                .status())
+        .isEqualTo(JavaReadinessPreparation.Status.READY);
+    assertThat(queuedRequest.selectedSourceBasis().snapshotId().value()).isEqualTo(sourceVersion);
+
+    AnalysisRunReference queuedRun;
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, queuedRequest);
+    }
+    assertThat(queuedRun.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.QUEUED);
+
+    ByteArrayOutputStream outputBytes = new ByteArrayOutputStream();
+    ByteArrayOutputStream errorBytes = new ByteArrayOutputStream();
+    AtomicInteger sessionOpenCount = new AtomicInteger();
+    AtomicInteger frontendToolSupplierCalls = new AtomicInteger();
+    int exitCode =
+        TechnicalAnalysisConfiguredRuntime.execute(
+            technicalConfig,
+            "collect-code",
+            List.of("--run", queuedRun.runId().value()),
+            new PrintWriter(outputBytes, true, StandardCharsets.UTF_8),
+            new PrintWriter(errorBytes, true, StandardCharsets.UTF_8),
+            environment -> {
+              sessionOpenCount.incrementAndGet();
+              assertThat(environment.sourceSnapshotId()).isEqualTo(sourceVersion);
+              return emptyCatalogSession(environment);
+            },
+            () -> {
+              frontendToolSupplierCalls.incrementAndGet();
+              throw new AssertionError("disabled frontend must not request a syntax tool");
+            });
+
+    assertThat(exitCode).withFailMessage("stdout=%s stderr=%s", outputBytes, errorBytes).isZero();
+    assertThat(errorBytes.toString(StandardCharsets.UTF_8)).isEmpty();
+    assertThat(outputBytes.toString(StandardCharsets.UTF_8)).contains(queuedRun.runId().value());
+    assertThat(sessionOpenCount).hasValue(1);
+    assertThat(frontendToolSupplierCalls).hasValue(0);
+    assertThat(Files.readString(fakeToolchain.jdtLauncher()))
+        .isEqualTo("test-only JDT launcher identity; never execute\n");
+    assertThat(Files.readString(fakeToolchain.jdtPluginMarker()))
+        .isEqualTo("test-only JDT distribution identity; never execute\n");
+    assertThat(Files.readString(fakeToolchain.toolJavaLauncher()))
+        .isEqualTo("test-only tool-Java launcher identity; never execute\n");
+    assertThat(Files.readString(fakeToolchain.toolJavaRelease()))
+        .isEqualTo("JAVA_VERSION=\"17.0.1\"\n");
+
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      LocalRepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(store);
+      var inspection = agent.inspect(queuedRun.runId().value());
+      assertThat(inspection.analysisRun().lifecycleState())
+          .isEqualTo(AnalysisRunLifecycleState.FINISHED);
+      assertThat(inspection.output())
+          .isEqualTo(
+              RunStoreBootstrap.reopenAnalysisRunOutput(store, queuedRun.runId()).orElseThrow());
+
+      AnalysisRunOutput saved = inspection.output();
+      assertThat(saved).isNotNull();
+      assertThat(saved.sourceRunId())
+          .isEqualTo(
+              queuedRequest.selectedSourceBasis().preparedSource().publication().address().runId());
+      TechnicalRunOutput technical = saved.technicalOutput();
+      assertThat(technical).isNotNull();
+      assertThat(technical.outputRunId()).isEqualTo(queuedRun.runId());
+      assertThat(technical.outputRunId()).isNotEqualTo(saved.sourceRunId());
+      assertThat(technical.selectedSourceBasis()).isEqualTo(queuedRequest.selectedSourceBasis());
+      assertThat(technical.upstreamPublication())
+          .isEqualTo(queuedRequest.technicalAnalysisInputs().upstreamPublication());
+      assertThat(technical.continuationStatus())
+          .isIn(
+              TechnicalContinuationStatus.READY,
+              TechnicalContinuationStatus.READY_WITH_LIMITATIONS);
+      assertThat(technical.inspectionStatus()).isEqualTo(TechnicalInspectionStatus.CHECKS_COMPLETE);
+      assertThat(technical.readinessReport()).isNotNull();
+      assertThat(technical.frontendIndex()).isNotNull();
+      assertThat(technical.applicationDiscovery()).isNotNull();
+      assertThat(technical.navigation()).isNotNull();
+      assertThat(technical.persistence()).isNull();
+      assertThat(technical.readingMaterials()).isNull();
+      assertThat(technical.availableOutputs())
+          .containsExactly(
+              TechnicalOutputArtifactKey.JAVA_ANALYSIS_READINESS,
+              TechnicalOutputArtifactKey.FRONTEND_HTTP_INDEX,
+              TechnicalOutputArtifactKey.APPLICATION_DISCOVERY,
+              TechnicalOutputArtifactKey.JAVA_CODE_INDEX);
+      assertThat(technical.readinessReport().address())
+          .isInstanceOfSatisfying(
+              AnalysisStepModuleAddress.class,
+              address -> assertThat(address.runId()).isEqualTo(queuedRun.runId()));
+      assertThat(technical.frontendIndex().address())
+          .isInstanceOfSatisfying(
+              AnalysisStepModuleAddress.class,
+              address -> assertThat(address.runId()).isEqualTo(queuedRun.runId()));
+      assertThat(technical.applicationDiscovery().address().runId()).isEqualTo(queuedRun.runId());
+      assertThat(technical.navigation().address().runId()).isEqualTo(queuedRun.runId());
+
+      CanonicalJsonCodec json = new CanonicalJsonCodec();
+      CanonicalArtifactPolicyRegistry policies =
+          SourceAnalysisTestPolicyRegistry.load(technicalPolicySet, json);
+      ArtifactStoreLimits limits =
+          new ArtifactStoreLimits(64, 64L * 1024L * 1024L, 256L * 1024L * 1024L, 4_096);
+      CanonicalModuleArtifactStore modules =
+          new FileSystemCanonicalModuleArtifactStore(store, json, policies, limits);
+      CanonicalAnalysisStepArtifactStore steps =
+          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, limits);
+      AnalysisRunRequest.TechnicalAnalysisInputs inputs = queuedRequest.technicalAnalysisInputs();
+      ArtifactControls controls =
+          new ArtifactControls(
+              inputs.toolchainRef().sha256(),
+              inputs.technicalProfileRef().sha256(),
+              inputs.schemaBundleRef().sha256(),
+              null,
+              new ArtifactPolicyRegistryReference(
+                  inputs.artifactPolicyRegistryRef().artifactId(),
+                  inputs.artifactPolicyRegistryRef().sha256()));
+      FrontendHttpIndex frontend =
+          new FrontendHttpIndexModulePublisher(modules)
+              .reopen(
+                  technical.frontendIndex(),
+                  queuedRun.runId(),
+                  queuedRequest.selectedSourceBasis(),
+                  controls);
+      assertThat(frontend.status()).isEqualTo(FrontendHttpIndex.Status.DISABLED);
+      assertThat(frontend.files()).isEmpty();
+      assertThat(frontend.requests()).isEmpty();
+      assertThat(frontend.entryLinks()).isEmpty();
+      assertThat(frontend.diagnostics()).isEmpty();
+
+      var applicationDiscovery = steps.reopen(technical.applicationDiscovery());
+      assertThat(applicationDiscovery.semanticPayloads())
+          .extracting(payload -> payload.descriptor().fileName())
+          .contains("entry-points.jsonl");
+      String entryPoints =
+          applicationDiscovery.semanticPayloads().stream()
+              .filter(payload -> payload.descriptor().fileName().equals("entry-points.jsonl"))
+              .findFirst()
+              .map(
+                  payload ->
+                      new String(payload.canonicalUtf8().copyToByteArray(), StandardCharsets.UTF_8))
+              .orElseThrow();
+      assertThat(entryPoints).isBlank();
+      var javaIndex =
+          new JavaCodeIndexReader(steps).reopen(new ProgramGraphsReference(technical.navigation()));
+      assertThat(javaIndex.snapshotId()).isEqualTo(sourceVersion);
+      assertThat(javaIndex.catalog().files()).contains("src/main/java/fixture/Entry.java");
+      assertThat(javaIndex.entries()).isEmpty();
+    }
+  }
+
+  @Test
+  void v2ReadyCollectCodeDerivesEnvironmentFromOfficialOutputsAndPersistsR1() throws Exception {
+    Path physicalRoot = temporaryDirectory.toRealPath();
+    Path sourceRoot = Files.createDirectory(physicalRoot.resolve("v2-ready-source"));
+    writeReadySource(sourceRoot, "V2Ready");
     Files.writeString(
-        sourceRoot.resolve("src/main/java/fixture/Entry.java"),
+        sourceRoot.resolve("pom.xml"),
+        """
+        <project xmlns="http://maven.apache.org/POM/4.0.0">
+          <modelVersion>4.0.0</modelVersion>
+          <groupId>fixture.technical</groupId>
+          <artifactId>source-v2ready</artifactId>
+          <version>1.0</version>
+          <dependencies>
+            <dependency>
+              <groupId>org.springframework</groupId>
+              <artifactId>spring-webmvc</artifactId>
+              <version>6.1.8</version>
+            </dependency>
+          </dependencies>
+        </project>
+        """,
+        StandardCharsets.UTF_8);
+    Path preparationWorkspace =
+        Files.createDirectory(physicalRoot.resolve("v2-ready-preparations"));
+    Path runStore = Files.createDirectory(physicalRoot.resolve("v2-ready-store"));
+    Path preparationConfig =
+        writeSourcePreparationConfig(
+            "v2-ready-source-preparation.yaml", sourceRoot, preparationWorkspace, runStore);
+
+    CliResult prepared = execute(preparationConfig, "prepare-source", "--format", "json");
+    assertThat(prepared.exitCode()).withFailMessage("stage=%s", prepared.stderr()).isZero();
+    String preparationRunId = JSON.readTree(prepared.stdout()).path("runId").asText();
+    String sourceVersion =
+        assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
+
+    V2OfficialCompilationOutputs official =
+        writeV2OfficialCompilationOutputs(physicalRoot, sourceRoot);
+    Path technicalPolicySet = writeTechnicalPolicySet();
+    FakeToolchainIdentityFixture fakeToolchain =
+        writeFakeToolchainIdentityFixture(physicalRoot.resolve("v2-ready-fake-toolchain"));
+    Path technicalConfig =
+        writeV2ExternalCollectTechnicalConfig(
+            preparationRunId,
+            runStore,
+            preparationWorkspace.resolve("prepared-source-archive"),
+            sourceRoot,
+            ".",
+            official.classpathFile(),
+            official.effectivePomFile(),
+            official.targetJavaHome(),
+            fakeToolchain.jdtInstallation(),
+            technicalPolicySet,
+            fakeToolchain.toolJavaHome());
+
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
+    JavaReadinessPreparation.Result readiness =
+        new JavaReadinessPreparation()
+            .prepare(v2ReadinessRequestFromConfiguredRuntime(technicalConfig));
+    assertThat(readiness.status()).isEqualTo(JavaReadinessPreparation.Status.READY);
+    assertThat(queuedRequest.selectedSourceBasis().snapshotId().value()).isEqualTo(sourceVersion);
+
+    AnalysisRunReference queuedRun;
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, queuedRequest);
+    }
+    assertThat(queuedRun.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.QUEUED);
+
+    ByteArrayOutputStream outputBytes = new ByteArrayOutputStream();
+    ByteArrayOutputStream errorBytes = new ByteArrayOutputStream();
+    AtomicInteger sessionOpenCount = new AtomicInteger();
+    AtomicInteger frontendToolSupplierCalls = new AtomicInteger();
+    int exitCode =
+        TechnicalAnalysisConfiguredRuntime.execute(
+            technicalConfig,
+            "collect-code",
+            List.of("--run", queuedRun.runId().value()),
+            new PrintWriter(outputBytes, true, StandardCharsets.UTF_8),
+            new PrintWriter(errorBytes, true, StandardCharsets.UTF_8),
+            environment -> {
+              sessionOpenCount.incrementAndGet();
+              assertThat(environment.sourceSnapshotId()).isEqualTo(sourceVersion);
+              JavaCompilationModuleEnvironment module = environment.modules().get(0);
+              assertThat(module.modulePath()).isEqualTo(".");
+              assertThat(module.project().sourceRoots()).containsExactly("src/main/java");
+              assertThat(module.compilationTarget().release()).isEqualTo("17");
+              return emptyCatalogSession(environment);
+            },
+            () -> {
+              frontendToolSupplierCalls.incrementAndGet();
+              throw new AssertionError("disabled frontend must not request a syntax tool");
+            });
+
+    assertThat(exitCode).withFailMessage("stdout=%s stderr=%s", outputBytes, errorBytes).isZero();
+    assertThat(errorBytes.toString(StandardCharsets.UTF_8)).isEmpty();
+    assertThat(outputBytes.toString(StandardCharsets.UTF_8)).contains(queuedRun.runId().value());
+    assertThat(sessionOpenCount).hasValue(1);
+    assertThat(frontendToolSupplierCalls).hasValue(0);
+
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      AnalysisRunReference inspected =
+          RunStoreBootstrap.reopenAnalysisRun(store, queuedRun.runId());
+      AnalysisRunOutput saved =
+          RunStoreBootstrap.reopenAnalysisRunOutput(store, queuedRun.runId()).orElseThrow();
+      assertThat(inspected.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.FINISHED);
+      assertThat(saved.technicalOutput()).isNotNull();
+      assertThat(saved.technicalOutput().continuationStatus())
+          .isIn(
+              TechnicalContinuationStatus.READY,
+              TechnicalContinuationStatus.READY_WITH_LIMITATIONS);
+      assertThat(saved.technicalOutput().readinessReport()).isNotNull();
+      assertThat(saved.technicalOutput().applicationDiscovery()).isNotNull();
+      assertThat(saved.technicalOutput().navigation()).isNotNull();
+    }
+  }
+
+  @Test
+  void analyzePersistencePublishesR2Step04FromExactR1WithoutJdtOrNode() throws Exception {
+    Path physicalRoot = temporaryDirectory.toRealPath();
+    Path sourceRootA = Files.createDirectory(physicalRoot.resolve("r2-source-a"));
+    writeReadySource(sourceRootA, "R2SourceA");
+    Files.writeString(
+        sourceRootA.resolve("pom.xml"),
+        """
+        <project xmlns="http://maven.apache.org/POM/4.0.0">
+          <modelVersion>4.0.0</modelVersion>
+          <groupId>fixture.technical</groupId>
+          <artifactId>r2-source-a</artifactId>
+          <version>1.0</version>
+          <dependencies>
+            <dependency>
+              <groupId>org.springframework</groupId>
+              <artifactId>spring-webmvc</artifactId>
+              <version>6.1.8</version>
+            </dependency>
+          </dependencies>
+        </project>
+        """,
+        StandardCharsets.UTF_8);
+    Path workspaceA = Files.createDirectory(physicalRoot.resolve("r2-preparations-a"));
+    Path runStore = Files.createDirectory(physicalRoot.resolve("r2-analysis-store"));
+    Path preparationConfigA =
+        writeSourcePreparationConfig(
+            "r2-source-preparation-a.yaml", sourceRootA, workspaceA, runStore);
+    CliResult preparedA = execute(preparationConfigA, "prepare-source", "--format", "json");
+    assertThat(preparedA.exitCode()).withFailMessage("stage=%s", preparedA.stderr()).isZero();
+    String preparationRunA = JSON.readTree(preparedA.stdout()).path("runId").asText();
+    String sourceVersionA =
+        assertIndependentlyReopenableReadyR0(preparationConfigA, preparationRunA);
+
+    ExternalCompilationInputFixture compilationInput =
+        writeValidExternalCompilationInput(
+            physicalRoot, sourceRootA, selectedSourceBasis(runStore, preparationRunA));
+    FakeToolchainIdentityFixture fakeToolchain =
+        writeFakeToolchainIdentityFixture(physicalRoot.resolve("r2-fake-toolchain"));
+    Path technicalPolicySet = writeTechnicalPolicySet();
+    Path collectConfig =
+        writeV2ExternalCollectTechnicalConfigFromInput(
+            preparationRunA,
+            runStore,
+            workspaceA.resolve("prepared-source-archive"),
+            compilationInput.compilationInput(),
+            fakeToolchain.jdtInstallation(),
+            technicalPolicySet,
+            fakeToolchain.toolJavaHome());
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(collectConfig);
+    AnalysisRunReference r1;
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      r1 = queueConfiguredCollectCodeRun(collectConfig, store, queuedRequest);
+    }
+
+    AtomicInteger javaSessionOpens = new AtomicInteger();
+    AtomicInteger frontendToolRequests = new AtomicInteger();
+    ByteArrayOutputStream collectOut = new ByteArrayOutputStream();
+    ByteArrayOutputStream collectErr = new ByteArrayOutputStream();
+    int collectExit =
+        TechnicalAnalysisConfiguredRuntime.execute(
+            collectConfig,
+            "collect-code",
+            List.of("--run", r1.runId().value()),
+            new PrintWriter(collectOut, true, StandardCharsets.UTF_8),
+            new PrintWriter(collectErr, true, StandardCharsets.UTF_8),
+            environment -> {
+              javaSessionOpens.incrementAndGet();
+              assertThat(environment.sourceSnapshotId()).isEqualTo(sourceVersionA);
+              return emptyCatalogSession(environment);
+            },
+            () -> {
+              frontendToolRequests.incrementAndGet();
+              throw new AssertionError("disabled frontend must not request a syntax tool");
+            });
+    assertThat(collectExit).withFailMessage("stdout=%s stderr=%s", collectOut, collectErr).isZero();
+    assertThat(javaSessionOpens).hasValue(1);
+    assertThat(frontendToolRequests).hasValue(0);
+
+    AnalysisRunOutput r1Output;
+    TechnicalRunOutput r1Technical;
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      assertThat(RunStoreBootstrap.reopenAnalysisRun(store, r1.runId()).lifecycleState())
+          .isEqualTo(AnalysisRunLifecycleState.FINISHED);
+      r1Output = RunStoreBootstrap.reopenAnalysisRunOutput(store, r1.runId()).orElseThrow();
+      r1Technical = r1Output.technicalOutput();
+      assertThat(r1Technical.operation())
+          .isEqualTo(AnalysisRunRequest.TechnicalOperation.COLLECT_CODE);
+      assertThat(r1Technical.selectedSourceBasis()).isEqualTo(queuedRequest.selectedSourceBasis());
+      assertThat(r1Technical.outputRunId()).isEqualTo(r1.runId());
+      assertThat(r1Technical.navigation()).isNotNull();
+      assertThat(r1Technical.applicationDiscovery()).isNotNull();
+      assertThat(r1Technical.persistence()).isNull();
+    }
+
+    Path persistenceConfigA =
+        writePersistenceOnlyTechnicalConfig(
+            preparationRunA,
+            runStore,
+            workspaceA.resolve("prepared-source-archive"),
+            technicalPolicySet);
+    ByteArrayOutputStream persistenceOut = new ByteArrayOutputStream();
+    ByteArrayOutputStream persistenceErr = new ByteArrayOutputStream();
+    int persistenceExit =
+        TechnicalAnalysisConfiguredRuntime.execute(
+            persistenceConfigA,
+            "analyze-persistence",
+            List.of("--code-run", r1.runId().value()),
+            new PrintWriter(persistenceOut, true, StandardCharsets.UTF_8),
+            new PrintWriter(persistenceErr, true, StandardCharsets.UTF_8),
+            environment -> {
+              javaSessionOpens.incrementAndGet();
+              throw new AssertionError("R2 must reopen Step03 and must not initialize JDT");
+            },
+            () -> {
+              frontendToolRequests.incrementAndGet();
+              throw new AssertionError("R2 must reuse saved frontend output without Node");
+            });
+    assertThat(persistenceExit)
+        .withFailMessage("stdout=%s stderr=%s", persistenceOut, persistenceErr)
+        .isZero();
+    assertThat(persistenceErr.toString(StandardCharsets.UTF_8)).isEmpty();
+    assertThat(javaSessionOpens).hasValue(1);
+    assertThat(frontendToolRequests).hasValue(0);
+
+    JsonNode r2Envelope = JSON.readTree(persistenceOut.toString(StandardCharsets.UTF_8));
+    assertThat(r2Envelope.path("operation").asText()).isEqualTo("ANALYZE_PERSISTENCE");
+    assertThat(r2Envelope.path("resultStatus").asText()).isEqualTo("COMPLETED");
+    AnalysisRunId r2RunId = AnalysisRunId.parse(r2Envelope.path("runId").asText());
+    AnalysisRunId r0RunId =
+        queuedRequest.selectedSourceBasis().preparedSource().publication().address().runId();
+    assertThat(r2RunId).isNotEqualTo(r1.runId()).isNotEqualTo(r0RunId);
+
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      LocalRepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(store);
+      var r2Inspection = agent.inspect(r2RunId.value());
+      assertThat(r2Inspection.analysisRun().lifecycleState())
+          .isEqualTo(AnalysisRunLifecycleState.FINISHED);
+      AnalysisRunOutput r2Output = r2Inspection.output();
+      assertThat(r2Output).isNotNull();
+      assertThat(r2Output.sourceRunId()).isEqualTo(r0RunId);
+      assertThat(r2Output.selectedSourceBasis()).isEqualTo(queuedRequest.selectedSourceBasis());
+
+      TechnicalRunOutput r2Technical = r2Output.technicalOutput();
+      assertThat(r2Technical).isNotNull();
+      assertThat(r2Technical.operation())
+          .isEqualTo(AnalysisRunRequest.TechnicalOperation.ANALYZE_PERSISTENCE);
+      assertThat(r2Technical.outputRunId()).isEqualTo(r2RunId);
+      assertThat(r2Technical.upstreamPublication()).isEqualTo(r1Technical.navigation());
+      assertThat(r2Technical.readinessReport()).isEqualTo(r1Technical.readinessReport());
+      assertThat(r2Technical.frontendIndex()).isEqualTo(r1Technical.frontendIndex());
+      assertThat(r2Technical.applicationDiscovery()).isEqualTo(r1Technical.applicationDiscovery());
+      assertThat(r2Technical.navigation()).isEqualTo(r1Technical.navigation());
+      assertThat(r2Technical.persistence()).isNotNull();
+      assertThat(r2Technical.persistence().address().runId()).isEqualTo(r2RunId);
+      assertThat(r2Technical.persistence().address().analysisStepKey())
+          .isEqualTo(AnalysisStepKey.PROVEN_CODE_FACTS);
+      assertThat(r2Technical.readingMaterials()).isNull();
+      assertThat(r2Technical.availableOutputs())
+          .containsExactly(
+              TechnicalOutputArtifactKey.JAVA_ANALYSIS_READINESS,
+              TechnicalOutputArtifactKey.FRONTEND_HTTP_INDEX,
+              TechnicalOutputArtifactKey.APPLICATION_DISCOVERY,
+              TechnicalOutputArtifactKey.JAVA_CODE_INDEX,
+              TechnicalOutputArtifactKey.PERSISTENCE_MATERIAL_INDEX);
+
+      CanonicalJsonCodec json = new CanonicalJsonCodec();
+      CanonicalArtifactPolicyRegistry policies =
+          SourceAnalysisTestPolicyRegistry.load(technicalPolicySet, json);
+      ArtifactStoreLimits limits =
+          new ArtifactStoreLimits(64, 64L * 1024L * 1024L, 256L * 1024L * 1024L, 4_096);
+      CanonicalAnalysisStepArtifactStore steps =
+          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, limits);
+      PersistenceMaterialIndex persistenceIndex =
+          new PersistenceMaterialReader(steps).reopen(r2Technical.persistence());
+      assertThat(persistenceIndex.header().sourceSnapshotId()).isEqualTo(sourceVersionA);
+      assertThat(persistenceIndex.header().navigationPublication())
+          .isEqualTo(new ProgramGraphsReference(r1Technical.navigation()));
+      assertThat(persistenceIndex.header().status())
+          .isEqualTo(PersistenceMaterialIndex.Status.ENABLED);
+      assertThat(persistenceIndex.resources()).isEmpty();
+      assertThat(persistenceIndex.statements()).isEmpty();
+      assertThat(persistenceIndex.bindings()).isEmpty();
+      assertThat(persistenceIndex.sqlAnalyses()).isEmpty();
+    }
+
+    Path sourceRootB = Files.createDirectory(physicalRoot.resolve("r2-source-b"));
+    writeReadySource(sourceRootB, "R2SourceB");
+    Path workspaceB = Files.createDirectory(physicalRoot.resolve("r2-preparations-b"));
+    Path preparationConfigB =
+        writeSourcePreparationConfig(
+            "r2-source-preparation-b.yaml", sourceRootB, workspaceB, runStore);
+    CliResult preparedB = execute(preparationConfigB, "prepare-source", "--format", "json");
+    assertThat(preparedB.exitCode()).withFailMessage("stage=%s", preparedB.stderr()).isZero();
+    String preparationRunB = JSON.readTree(preparedB.stdout()).path("runId").asText();
+    assertThat(AnalysisRunId.parse(preparationRunB)).isNotEqualTo(r0RunId);
+
+    Path persistenceConfigB =
+        writePersistenceOnlyTechnicalConfig(
+            preparationRunB,
+            runStore,
+            workspaceB.resolve("prepared-source-archive"),
+            technicalPolicySet);
+    Map<String, String> beforeMismatchedBasis = storeSnapshot(runStore);
+    ByteArrayOutputStream mismatchOut = new ByteArrayOutputStream();
+    ByteArrayOutputStream mismatchErr = new ByteArrayOutputStream();
+    int mismatchExit =
+        TechnicalAnalysisConfiguredRuntime.execute(
+            persistenceConfigB,
+            "analyze-persistence",
+            List.of("--code-run", r1.runId().value()),
+            new PrintWriter(mismatchOut, true, StandardCharsets.UTF_8),
+            new PrintWriter(mismatchErr, true, StandardCharsets.UTF_8),
+            environment -> {
+              javaSessionOpens.incrementAndGet();
+              throw new AssertionError("mismatched R0 must fail before JDT");
+            },
+            () -> {
+              frontendToolRequests.incrementAndGet();
+              throw new AssertionError("mismatched R0 must fail before Node");
+            });
+    assertThat(mismatchExit).isEqualTo(2);
+    assertThat(mismatchErr.toString(StandardCharsets.UTF_8))
+        .contains("TECHNICAL_UPSTREAM_NOT_READY")
+        .doesNotContain("TECHNICAL_CONFIGURATION_INVALID", "TECHNICAL_EXECUTION_NOT_CONNECTED");
+    assertThat(mismatchOut.toString(StandardCharsets.UTF_8)).isEmpty();
+    assertThat(storeSnapshot(runStore)).isEqualTo(beforeMismatchedBasis);
+    assertThat(javaSessionOpens).hasValue(1);
+    assertThat(frontendToolRequests).hasValue(0);
+  }
+
+  @Test
+  void assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools() throws Exception {
+    assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools(false);
+  }
+
+  @Test
+  void semanticPreparedSourceFlowsThroughActualTechnicalAndOntologyConsumersWithoutTools() throws Exception {
+    semanticPreparedSource = true;
+    assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools(false);
+  }
+
+  @Test
+  void configuredEntryCountLimitBlocksTwoEntriesAndReopensIndependently() throws Exception {
+    assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools(true);
+  }
+
+  private void assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools(boolean countLimit)
+      throws Exception {
+    Assumptions.assumeTrue(
+        Files.getFileStore(temporaryDirectory).supportsFileAttributeView("posix"),
+        "test-owned tool launch markers require POSIX executable files");
+    Path physicalRoot = temporaryDirectory.toRealPath();
+    Path sourceRoot = Files.createDirectory(physicalRoot.resolve("r3-source"));
+    writeReadySource(sourceRoot, "R3Source");
+    String baseControllerServiceSource =
         """
         package fixture;
 
@@ -2206,13 +2857,24 @@ class TechnicalAnalysisSourceAdmissionTest {
         final class Controller {
           private final OrderService orderService = new OrderService();
           @GetMapping("/list")
-          public String list() { return wrapper.wrap(String.valueOf(orderService.list())); }
+          public String list() { return orderService.list(); }
         }
 
         final class OrderService {
           String list() { return "ok"; }
         }
-        """,
+        """;
+    String controllerServiceSource =
+        countLimit
+            ? baseControllerServiceSource.replace(
+                "  public String list() { return orderService.list(); }\n}",
+                "  public String list() { return orderService.list(); }\n"
+                    + "  @GetMapping(\"/find\")\n"
+                    + "  public String find() { return \"found\"; }\n}")
+            : baseControllerServiceSource;
+    Files.writeString(
+        sourceRoot.resolve("src/main/java/fixture/Entry.java"),
+        controllerServiceSource,
         StandardCharsets.UTF_8);
     Files.writeString(
         sourceRoot.resolve("src/main/java/fixture/OrderMapper.java"),
@@ -2224,25 +2886,70 @@ class TechnicalAnalysisSourceAdmissionTest {
         }
         """,
         StandardCharsets.UTF_8);
-    Path preparationWorkspace = Files.createDirectory(physicalRoot.resolve("v3-r3-preparations"));
-    Path runStore = Files.createDirectory(physicalRoot.resolve("v3-r3-store"));
+    Files.createDirectories(sourceRoot.resolve("src/main/resources/fixture"));
+    Files.writeString(
+        sourceRoot.resolve("src/main/resources/fixture/OrderMapper.xml"),
+        """
+        <?xml version="1.0" encoding="UTF-8" ?>
+        <mapper namespace="fixture.OrderMapper">
+          <select id="selectOrders" resultType="string">
+            SELECT id, name FROM orders
+          </select>
+        </mapper>
+        """,
+        StandardCharsets.UTF_8);
+    String frontendSource =
+        """
+        <template><button @click="load">load</button></template>
+        <script>
+        export default {
+          name: "OrdersPage",
+          methods: {
+            load() { return this.$http.get('/orders/list'); /* FULL_FRONTEND_FUNCTION_END */ }
+          }
+        };
+        </script>
+        """;
+    String frontendPagePath = "web/src/pages/Orders.vue";
+    Path frontendPage = sourceRoot.resolve(frontendPagePath);
+    Files.createDirectories(frontendPage.getParent());
+    Files.writeString(frontendPage, frontendSource, StandardCharsets.UTF_8);
+    Files.writeString(
+        sourceRoot.resolve("pom.xml"),
+        """
+        <project xmlns="http://maven.apache.org/POM/4.0.0">
+          <modelVersion>4.0.0</modelVersion>
+          <groupId>fixture.technical</groupId>
+          <artifactId>r3-source</artifactId>
+          <version>1.0</version>
+          <dependencies>
+            <dependency>
+              <groupId>org.springframework</groupId>
+              <artifactId>spring-webmvc</artifactId>
+              <version>6.1.8</version>
+            </dependency>
+          </dependencies>
+        </project>
+        """,
+        StandardCharsets.UTF_8);
+    Path preparationWorkspace = Files.createDirectory(physicalRoot.resolve("r3-preparations"));
+    Path runStore = Files.createDirectory(physicalRoot.resolve("r3-analysis-store"));
     Path preparationConfig =
         writeSourcePreparationConfig(
-            "v3-r3-source-preparation.yaml", sourceRoot, preparationWorkspace, runStore);
+            "r3-source-preparation.yaml", sourceRoot, preparationWorkspace, runStore);
     CliResult prepared = execute(preparationConfig, "prepare-source", "--format", "json");
     assertThat(prepared.exitCode()).withFailMessage("stage=%s", prepared.stderr()).isZero();
     String preparationRunId = JSON.readTree(prepared.stdout()).path("runId").asText();
     String sourceVersion =
         assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
+    SelectedSourceBasis sourceBasis = selectedSourceBasis(runStore, preparationRunId);
+    AnalysisRunId r0RunId = sourceBasis.preparedSource().publication().address().runId();
 
     ExternalCompilationInputFixture compilationInput =
-        writeValidExternalCompilationInput(
-            physicalRoot, sourceRoot, selectedSourceBasis(runStore, preparationRunId));
+        writeValidExternalCompilationInput(physicalRoot, sourceRoot, sourceBasis);
     FakeToolchainIdentityFixture fakeToolchain =
-        writeFakeToolchainIdentityFixture(physicalRoot.resolve("v3-r3-toolchain"));
-    Path technicalPolicySet =
-        Path.of("tools/repository-run/technical-analysis-artifact-policy-set-v2.json")
-            .toAbsolutePath();
+        writeFakeToolchainIdentityFixture(physicalRoot.resolve("r3-fake-toolchain"));
+    Path technicalPolicySet = writeTechnicalPolicySet();
     Path collectConfig =
         writeV2ExternalCollectTechnicalConfigFromInput(
             preparationRunId,
@@ -2252,40 +2959,80 @@ class TechnicalAnalysisSourceAdmissionTest {
             fakeToolchain.jdtInstallation(),
             technicalPolicySet,
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(collectConfig, "technical-analysis-config-v3");
+    Path nodeLaunchMarker = physicalRoot.resolve("r3-node-launched.marker");
+    Path nodeExecutable = physicalRoot.resolve("r3-node");
+    writeMarkerScript(nodeExecutable, "node", nodeLaunchMarker);
+    writeEnabledFrontendSettings(
+        collectConfig,
+        nodeExecutable,
+        "web/src",
+        "@/",
+        "web/src/",
+        "fixture-ui",
+        "https://api.example.test",
+        "/jshERP-boot",
+        "",
+        List.of());
+    AnalysisRunRequest r1Request = collectRequestFromConfiguredRuntime(collectConfig);
+    AnalysisRunReference r1;
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      r1 = queueConfiguredCollectCodeRun(collectConfig, store, r1Request);
+    }
 
     AtomicInteger javaSessionOpens = new AtomicInteger();
+    AtomicInteger frontendToolRequests = new AtomicInteger();
+    AtomicReference<VerifiedSourceTextDocument> r0FrontendPage = new AtomicReference<>();
     List<EntrySeed> collectedSeeds = new ArrayList<>();
-    String entrySource =
-        Files.readString(
-            sourceRoot.resolve("src/main/java/fixture/Entry.java"), StandardCharsets.UTF_8);
     ByteArrayOutputStream collectOut = new ByteArrayOutputStream();
     ByteArrayOutputStream collectErr = new ByteArrayOutputStream();
     int collectExit =
         TechnicalAnalysisConfiguredRuntime.execute(
             collectConfig,
             "collect-code",
-            List.of(),
+            List.of("--run", r1.runId().value()),
             new PrintWriter(collectOut, true, StandardCharsets.UTF_8),
             new PrintWriter(collectErr, true, StandardCharsets.UTF_8),
             environment -> {
               javaSessionOpens.incrementAndGet();
               assertThat(environment.sourceSnapshotId()).isEqualTo(sourceVersion);
               return controllerServiceSession(
-                  environment, "src/main/java/fixture/Entry.java", entrySource, collectedSeeds);
+                  environment,
+                  "src/main/java/fixture/Entry.java",
+                  controllerServiceSource,
+                  collectedSeeds,
+                  countLimit);
             },
             () -> {
-              throw new AssertionError("v3 collect-code must not initialize Node");
+              frontendToolRequests.incrementAndGet();
+              return controllerServiceFrontendTool(r0FrontendPage);
             });
     assertThat(collectExit).withFailMessage("stdout=%s stderr=%s", collectOut, collectErr).isZero();
-    JsonNode collectEnvelope = JSON.readTree(collectOut.toString(StandardCharsets.UTF_8));
-    assertThat(collectEnvelope.path("operation").asText()).isEqualTo("COLLECT_CODE");
-    assertThat(collectEnvelope.path("resultStatus").asText()).isEqualTo("COMPLETED");
-    assertThat(availableOutputNames(collectEnvelope))
-        .containsExactly("JAVA_ANALYSIS_READINESS", "APPLICATION_DISCOVERY", "JAVA_CODE_INDEX_V3");
-    AnalysisRunId backendRun = AnalysisRunId.parse(collectEnvelope.path("runId").asText());
     assertThat(javaSessionOpens).hasValue(1);
-    assertThat(collectedSeeds).hasSize(1);
+    assertThat(frontendToolRequests).hasValue(1);
+    assertThat(Files.exists(nodeLaunchMarker)).isFalse();
+    if (countLimit) {
+      assertThat(collectedSeeds)
+          .extracting(EntrySeed::methodKey)
+          .containsExactlyInAnyOrder("method:controller-list", "method:controller-find");
+    } else {
+      assertThat(collectedSeeds)
+          .singleElement()
+          .satisfies(seed -> assertThat(seed.methodKey()).isEqualTo("method:controller-list"));
+    }
+
+    AnalysisRunOutput r1Output;
+    TechnicalRunOutput r1Technical;
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      assertThat(RunStoreBootstrap.reopenAnalysisRun(store, r1.runId()).lifecycleState())
+          .isEqualTo(AnalysisRunLifecycleState.FINISHED);
+      r1Output = RunStoreBootstrap.reopenAnalysisRunOutput(store, r1.runId()).orElseThrow();
+      r1Technical = r1Output.technicalOutput();
+      assertThat(r1Output.sourceRunId()).isEqualTo(r0RunId);
+      assertThat(r1Technical.outputRunId()).isEqualTo(r1.runId());
+      assertThat(r1Technical.selectedSourceBasis()).isEqualTo(sourceBasis);
+      assertThat(r1Technical.navigation()).isNotNull();
+      assertThat(r1Technical.persistence()).isNull();
+    }
 
     Path persistenceConfig =
         writePersistenceOnlyTechnicalConfig(
@@ -2299,47 +3046,54 @@ class TechnicalAnalysisSourceAdmissionTest {
         TechnicalAnalysisConfiguredRuntime.execute(
             persistenceConfig,
             "analyze-persistence",
-            List.of("--code-run", backendRun.value()),
+            List.of("--code-run", r1.runId().value(), "--format", "json"),
             new PrintWriter(persistenceOut, true, StandardCharsets.UTF_8),
             new PrintWriter(persistenceErr, true, StandardCharsets.UTF_8),
             environment -> {
-              throw new AssertionError("v3 R3 must reopen R2 and never initialize JDT");
+              javaSessionOpens.incrementAndGet();
+              throw new AssertionError("R2 must not initialize JDT");
             },
             () -> {
-              throw new AssertionError("v3 R3 must reopen R2 and never initialize Node");
+              frontendToolRequests.incrementAndGet();
+              throw new AssertionError("R2 must not start Node");
             });
     assertThat(persistenceExit)
         .withFailMessage("stdout=%s stderr=%s", persistenceOut, persistenceErr)
         .isZero();
     assertThat(persistenceErr.toString(StandardCharsets.UTF_8)).isEmpty();
-    JsonNode persistenceEnvelope = JSON.readTree(persistenceOut.toString(StandardCharsets.UTF_8));
-    assertThat(persistenceEnvelope.path("operation").asText()).isEqualTo("ANALYZE_PERSISTENCE");
-    assertThat(persistenceEnvelope.path("resultStatus").asText()).isEqualTo("COMPLETED");
-    // R3 consumes the saved R2 backend material only; the frontend index is a required R4
-    // double-upstream input and must not be advertised by the persistence run itself.
-    assertThat(availableOutputNames(persistenceEnvelope))
-        .containsExactly(
-            "JAVA_ANALYSIS_READINESS",
-            "APPLICATION_DISCOVERY",
-            "JAVA_CODE_INDEX_V3",
-            "PERSISTENCE_MATERIAL_INDEX_V2");
-    AnalysisRunId persistenceRun = AnalysisRunId.parse(persistenceEnvelope.path("runId").asText());
-    assertThat(persistenceRun).isNotEqualTo(backendRun);
+    JsonNode r2Envelope = JSON.readTree(persistenceOut.toString(StandardCharsets.UTF_8));
+    assertThat(r2Envelope.path("schemaVersion").asText())
+        .isEqualTo("source-analysis-command-result-v1");
+    assertThat(r2Envelope.path("operation").asText()).isEqualTo("analyze-persistence");
+    assertThat(r2Envelope.path("stage").asText()).isEqualTo("ANALYZE_PERSISTENCE");
+    AnalysisRunId r2RunId = AnalysisRunId.parse(r2Envelope.path("runId").asText());
+    assertThat(r2Envelope.path("lifecycleState").asText()).isEqualTo("FINISHED");
+    assertThat(r2Envelope.path("technical").path("inspectionStatus").asText())
+        .isEqualTo("CHECKS_COMPLETE");
+    assertThat(r2Envelope.path("technical").path("continuationStatus").asText())
+        .isEqualTo("READY");
+    assertThat(r2Envelope.hasNonNull("semanticReview")).isFalse();
+    assertThat(r2Envelope.hasNonNull("admission")).isFalse();
+    assertThat(r2Envelope.hasNonNull("contract")).isFalse();
+    assertThat(r2Envelope.path("upstream").toString()).contains(r1.runId().value());
+    assertThat(r2RunId).isNotEqualTo(r1.runId()).isNotEqualTo(r0RunId);
 
+    AnalysisRunOutput r2Output;
+    TechnicalRunOutput r2Technical;
+    PersistenceMaterialIndex r2PersistenceIndex;
     try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
-      AnalysisRunOutput output =
-          RunStoreBootstrap.reopenAnalysisRunOutput(store, persistenceRun).orElseThrow();
-      AnalysisRunOutput sourceOutput =
-          RunStoreBootstrap.reopenAnalysisRunOutput(store, AnalysisRunId.parse(preparationRunId))
-              .orElseThrow();
-      assertThat(sourceOutput.sourcePreparationCheckpoint()).isNotNull();
-      assertThat(output.sourceRunId()).isEqualTo(AnalysisRunId.parse(preparationRunId));
-      TechnicalRunOutput technical = output.technicalOutput();
-      assertThat(technical.operation())
-          .isEqualTo(AnalysisRunRequest.TechnicalOperation.ANALYZE_PERSISTENCE);
-      assertThat(technical.upstreamPublication()).isNotNull();
-      assertThat(technical.persistence()).isNotNull();
-      assertThat(technical.persistence().address().runId()).isEqualTo(persistenceRun);
+      LocalRepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(store);
+      var inspection = agent.inspect(r2RunId.value());
+      assertThat(inspection.analysisRun().lifecycleState())
+          .isEqualTo(AnalysisRunLifecycleState.FINISHED);
+      r2Output = inspection.output();
+      r2Technical = r2Output.technicalOutput();
+      assertThat(r2Technical.outputRunId()).isEqualTo(r2RunId);
+      assertThat(r2Technical.selectedSourceBasis()).isEqualTo(sourceBasis);
+      assertThat(r2Technical.upstreamPublication()).isEqualTo(r1Technical.navigation());
+      assertThat(r2Technical.navigation()).isEqualTo(r1Technical.navigation());
+      assertThat(r2Technical.persistence().address().runId()).isEqualTo(r2RunId);
+
       CanonicalJsonCodec json = new CanonicalJsonCodec();
       CanonicalArtifactPolicyRegistry policies =
           SourceAnalysisTestPolicyRegistry.load(technicalPolicySet, json);
@@ -2347,555 +3101,1241 @@ class TechnicalAnalysisSourceAdmissionTest {
           new ArtifactStoreLimits(64, 64L * 1024L * 1024L, 256L * 1024L * 1024L, 4_096);
       CanonicalAnalysisStepArtifactStore steps =
           new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, limits);
-      CanonicalModuleArtifactStore modules =
-          new FileSystemCanonicalModuleArtifactStore(store, json, policies, limits);
-      var javaPublication = steps.reopen(technical.navigation());
-      String javaPayload =
-          javaPublication.semanticPayloads().stream()
-              .filter(payload -> payload.descriptor().fileName().equals("java-code-index.jsonl"))
-              .findFirst()
-              .map(
-                  payload ->
-                      new String(payload.canonicalUtf8().copyToByteArray(), StandardCharsets.UTF_8))
-              .orElseThrow();
-      JsonNode externalCallRecord = null;
-      JsonNode hierarchyCallRecord = null;
-      JsonNode confirmedBudgetCallRecord = null;
-      JsonNode bindingMismatchCallRecord = null;
-      for (String line : javaPayload.strip().split("\\R")) {
-        JsonNode record = JSON.readTree(line);
-        if (!"CALL".equals(record.path("recordType").asText())) {
-          continue;
-        }
-        JsonNode call = record.path("payload").path("call");
-        if ("String.valueOf(orderService.list())".equals(call.path("expression").asText())) {
-          externalCallRecord = call;
-        }
-        if ("wrapper.wrap(String.valueOf(orderService.list()))"
-            .equals(call.path("expression").asText())) {
-          hierarchyCallRecord = call;
-        }
-        if ("orderMapper.selectOrders()".equals(call.path("expression").asText())) {
-          confirmedBudgetCallRecord = call;
-        }
-        if ("call:controller-binding-mismatch".equals(call.path("callKey").asText())) {
-          bindingMismatchCallRecord = call;
-        }
-      }
-      assertThat(externalCallRecord).isNotNull();
-      assertThat(externalCallRecord.path("resolution").asText()).isEqualTo("EXTERNAL");
-      assertThat(externalCallRecord.path("targets").isArray()).isTrue();
-      assertThat(externalCallRecord.path("targets").size()).isZero();
-      assertThat(externalCallRecord.path("observations").isArray()).isTrue();
-      assertThat(externalCallRecord.path("observations").toString())
-          .contains("java.lang.String.valueOf");
-      assertThat(hierarchyCallRecord).isNotNull();
-      assertThat(hierarchyCallRecord.path("resolution").asText()).isEqualTo("NAVIGATION_CONFLICT");
-      assertThat(hierarchyCallRecord.path("targets").isArray()).isTrue();
-      assertThat(hierarchyCallRecord.path("targets").size()).isZero();
-      assertThat(hierarchyCallRecord.path("observations").isArray()).isTrue();
-      assertThat(hierarchyCallRecord.path("observations").toString())
-          .contains(
-              "CALL_HIERARCHY",
-              "UNCONFIRMED_NAVIGATION_LOCATION",
-              "NAVIGATION_CONFLICT_NOT_EXPANDED");
-      assertThat(confirmedBudgetCallRecord).isNotNull();
-      assertThat(confirmedBudgetCallRecord.path("targets").isArray()).isTrue();
-      assertThat(confirmedBudgetCallRecord.path("targets").toString())
-          .contains("method:mapper-select-orders", "NOT_EXPANDED", "COLLECTION_LIMIT");
-      assertThat(confirmedBudgetCallRecord.path("observations").isArray()).isTrue();
-      assertThat(confirmedBudgetCallRecord.path("observations").size()).isZero();
-      assertThat(bindingMismatchCallRecord).isNotNull();
-      assertThat(bindingMismatchCallRecord.path("targets").isArray()).isTrue();
-      assertThat(bindingMismatchCallRecord.path("targets").size()).isZero();
-      assertThat(bindingMismatchCallRecord.path("observations").isArray()).isTrue();
-      assertThat(bindingMismatchCallRecord.path("observations").toString())
-          .contains("UNCONFIRMED_BINDING_LOCATION", "BINDING_DECLARATION_MISMATCH");
-      JavaCodeIndex reopenedJavaIndex =
-          new JavaCodeIndexReader(steps).reopen(new ProgramGraphsReference(technical.navigation()));
-      List<EntryCodeContext.CallSite> reopenedCalls =
-          reopenedJavaIndex.entries().stream()
-              .flatMap(
-                  entry ->
-                      entry.context() == null
-                          ? Stream.<EntryCodeContext.CallSite>empty()
-                          : entry.context().calls().stream())
-              .toList();
-      assertThat(reopenedCalls)
-          .filteredOn(call -> "String.valueOf(orderService.list())".equals(call.expression()))
-          .singleElement()
-          .satisfies(
-              call -> {
-                assertThat(call.resolution()).isEqualTo("EXTERNAL");
-                assertThat(call.targets()).isEmpty();
+      r2PersistenceIndex = new PersistenceMaterialReader(steps).reopen(r2Technical.persistence());
+      assertThat(r2PersistenceIndex.resources())
+          .anySatisfy(
+              resource -> {
+                assertThat(resource.resourcePath())
+                    .isEqualTo("src/main/resources/fixture/OrderMapper.xml");
+                assertThat(resource.rawSource()).contains("SELECT id, name FROM orders");
               });
-      assertThat(reopenedCalls)
-          .filteredOn(
-              call -> "wrapper.wrap(String.valueOf(orderService.list()))".equals(call.expression()))
-          .singleElement()
-          .satisfies(
-              call -> {
-                assertThat(call.resolution()).isEqualTo("NAVIGATION_CONFLICT");
-                assertThat(call.targets()).isEmpty();
-                assertThat(call.observations())
-                    .extracting(EntryCodeContext.CallObservation::code)
-                    .contains("UNCONFIRMED_NAVIGATION_LOCATION");
-                assertThat(call.observations())
-                    .extracting(EntryCodeContext.CallObservation::detail)
-                    .contains("NAVIGATION_CONFLICT_NOT_EXPANDED");
+      assertThat(r2PersistenceIndex.statements())
+          .anySatisfy(
+              statement -> {
+                assertThat(statement.statementId()).isEqualTo("selectOrders");
+                assertThat(statement.statementKind()).isEqualTo("select");
               });
-      assertThat(reopenedCalls)
-          .filteredOn(call -> "orderMapper.selectOrders()".equals(call.expression()))
-          .singleElement()
-          .satisfies(
-              call -> {
-                assertThat(call.targets())
-                    .singleElement()
-                    .satisfies(
-                        target -> {
-                          assertThat(target.methodKey()).isEqualTo("method:mapper-select-orders");
-                          assertThat(target.expansion()).isEqualTo("NOT_EXPANDED");
-                          assertThat(target.reason()).isEqualTo("COLLECTION_LIMIT");
-                        });
-                assertThat(call.observations()).isEmpty();
-              });
-      assertThat(reopenedCalls)
-          .filteredOn(call -> "call:controller-binding-mismatch".equals(call.callKey()))
-          .singleElement()
-          .satisfies(
-              call -> {
-                assertThat(call.targets()).isEmpty();
-                assertThat(call.observations())
-                    .extracting(EntryCodeContext.CallObservation::code)
-                    .contains("UNCONFIRMED_BINDING_LOCATION");
-                assertThat(call.observations())
-                    .extracting(EntryCodeContext.CallObservation::detail)
-                    .contains("BINDING_DECLARATION_MISMATCH");
-              });
-      var persistencePublication = steps.reopen(technical.persistence());
-      assertThat(persistencePublication.semanticPayloads()).hasSize(1);
-      assertThat(persistencePublication.semanticPayloads().get(0).descriptor().schemaVersion())
-          .isEqualTo("persistence-material-index-v2");
-      var persistenceModule =
-          modules.reopen(
-              ((AnalysisStepPublisherModuleProvenance)
-                      persistencePublication.receipt().publicationProvenance())
-                  .publisherSpecificationModuleReference());
-      assertThat(persistenceModule.receipt().moduleVersion()).isEqualTo("v3");
-      AnalysisStepModuleAddress persistenceModuleAddress =
-          (AnalysisStepModuleAddress) persistenceModule.reference().address();
-      assertThat(persistenceModuleAddress.analysisStepKey())
-          .isEqualTo(AnalysisStepKey.PROVEN_CODE_FACTS);
-      assertThat(persistenceModuleAddress.moduleNumber()).isEqualTo(4);
-      assertThat(persistenceModuleAddress.moduleKey()).isEqualTo("persistence-analysis");
-      String persistencePayload =
-          new String(
-              persistenceModule.payloads().get(0).canonicalUtf8().copyToByteArray(),
-              StandardCharsets.UTF_8);
-      assertThat(persistencePayload).contains("\"producer\":\"persistence-analysis-v3\"");
-      PersistenceMaterialReader historicalReader = new PersistenceMaterialReader(steps);
-      assertThatThrownBy(() -> historicalReader.reopen(technical.persistence()))
-          .isInstanceOf(IllegalArgumentException.class)
-          .hasMessage("PERSISTENCE_MATERIAL_INDEX_INVALID");
+      assertThat(r2PersistenceIndex.sqlAnalyses())
+          .anySatisfy(
+              analysis ->
+                  assertThat(analysis.analysisCopy()).contains("SELECT id, name FROM orders"));
+    }
+    assertThat(javaSessionOpens).hasValue(1);
+    assertThat(frontendToolRequests).hasValue(1);
 
-      AnalysisRunRequest backendRequest =
-          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, backendRun).request();
-      AnalysisRunRequest persistenceRequest =
-          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, persistenceRun).request();
-      ArtifactControls r1Controls = artifactControls(backendRequest);
-      ArtifactControls r2Controls = artifactControls(persistenceRequest);
+    if (countLimit) {
+      Path baseEntryEvidenceConfig =
+          writeEntryEvidenceV2TechnicalConfig(
+              preparationRunId,
+              runStore,
+              preparationWorkspace.resolve("prepared-source-archive"),
+              technicalPolicySet);
+      Path countLimitConfig =
+          writeEntryEvidenceCapacityConfig(
+              baseEntryEvidenceConfig, "entry-evidence-count-capacity.yaml", 65_536L,
+              1_048_576L, 1);
+      CliResult countLimitFailure =
+          execute(
+              countLimitConfig,
+              "assemble-materials",
+              "--persistence-run",
+              r2RunId.value(),
+              "--product",
+              "entry-evidence-v2",
+              "--format",
+              "json");
+      JsonNode failure =
+          assertCapacityFailureEnvelope(
+              countLimitFailure,
+              3,
+              1L,
+              null,
+              "ENTRY_EVIDENCE_ENTRY_COUNT_LIMIT_EXCEEDED");
+      assertThat(failure.at("/technical/capacityFailure/actual").asInt()).isEqualTo(2);
+      String failedRunId = failure.path("runId").asText();
+
+      Map<String, String> beforeInspect = storeSnapshot(runStore);
+      CliResult inspected =
+          execute(countLimitConfig, "inspect", "--run", failedRunId, "--format", "json");
+      JsonNode inspectedFailure =
+          assertCapacityFailureEnvelope(
+              inspected,
+              0,
+              1L,
+              null,
+              "ENTRY_EVIDENCE_ENTRY_COUNT_LIMIT_EXCEEDED");
+      assertThat(inspectedFailure.at("/technical/capacityFailure"))
+          .isEqualTo(failure.at("/technical/capacityFailure"));
+      assertThat(inspectedFailure.path("lifecycleState").asText()).isEqualTo("FAILED");
+      assertThat(storeSnapshot(runStore)).isEqualTo(beforeInspect);
+
+      try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+        var independentInspection = new LocalRepositoryAnalysisAgent(store).inspect(failedRunId);
+        assertThat(independentInspection.analysisRun().lifecycleState())
+            .isEqualTo(AnalysisRunLifecycleState.FAILED);
+        assertThat(independentInspection.output().technicalOutput().continuationStatus())
+            .isEqualTo(TechnicalContinuationStatus.BLOCKED);
+        assertThat(independentInspection.output().technicalOutput().entryEvidence()).isNull();
+      }
+      return;
+    }
+
+    Path readingMaterialsConfig =
+        writeReadingMaterialsOnlyTechnicalConfig(
+            preparationRunId,
+            runStore,
+            preparationWorkspace.resolve("prepared-source-archive"),
+            technicalPolicySet);
+    Files.writeString(
+        readingMaterialsConfig,
+        Files.readString(readingMaterialsConfig, StandardCharsets.UTF_8)
+            .replace("maxPacketUtf8Bytes: 4096", "maxPacketUtf8Bytes: 16384"),
+        StandardCharsets.UTF_8);
+    ByteArrayOutputStream materialsOut = new ByteArrayOutputStream();
+    ByteArrayOutputStream materialsErr = new ByteArrayOutputStream();
+    int materialsExit =
+        TechnicalAnalysisConfiguredRuntime.execute(
+            readingMaterialsConfig,
+            "assemble-materials",
+            List.of("--persistence-run", r2RunId.value(), "--format", "json"),
+            new PrintWriter(materialsOut, true, StandardCharsets.UTF_8),
+            new PrintWriter(materialsErr, true, StandardCharsets.UTF_8),
+            environment -> {
+              javaSessionOpens.incrementAndGet();
+              throw new AssertionError("R3 must reopen saved navigation without JDT");
+            },
+            () -> {
+              frontendToolRequests.incrementAndGet();
+              throw new AssertionError("R3 must reopen saved frontend output without Node");
+            });
+    assertThat(materialsExit)
+        .withFailMessage("stdout=%s stderr=%s", materialsOut, materialsErr)
+        .isZero();
+    assertThat(materialsErr.toString(StandardCharsets.UTF_8)).isEmpty();
+    assertThat(javaSessionOpens).hasValue(1);
+    assertThat(frontendToolRequests).hasValue(1);
+
+    JsonNode r3Envelope = JSON.readTree(materialsOut.toString(StandardCharsets.UTF_8));
+    assertThat(r3Envelope.path("schemaVersion").asText())
+        .isEqualTo("source-analysis-command-result-v1");
+    assertThat(r3Envelope.path("operation").asText()).isEqualTo("assemble-materials");
+    assertThat(r3Envelope.path("stage").asText()).isEqualTo("ASSEMBLE_MATERIALS");
+    AnalysisRunId r3RunId = AnalysisRunId.parse(r3Envelope.path("runId").asText());
+    assertThat(r3Envelope.path("lifecycleState").asText()).isEqualTo("FINISHED");
+    assertThat(r3Envelope.path("technical").path("inspectionStatus").asText())
+        .isEqualTo("CHECKS_COMPLETE");
+    assertThat(r3Envelope.path("technical").path("continuationStatus").asText())
+        .isEqualTo("READY");
+    assertThat(r3Envelope.hasNonNull("semanticReview")).isFalse();
+    assertThat(r3Envelope.hasNonNull("admission")).isFalse();
+    assertThat(r3Envelope.hasNonNull("contract")).isFalse();
+    assertThat(r3Envelope.path("upstream").toString()).contains(r2RunId.value());
+    assertThat(r3RunId).isNotEqualTo(r2RunId).isNotEqualTo(r1.runId()).isNotEqualTo(r0RunId);
+
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      LocalRepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(store);
+      var r3Inspection = agent.inspect(r3RunId.value());
+      assertThat(r3Inspection.analysisRun().lifecycleState())
+          .isEqualTo(AnalysisRunLifecycleState.FINISHED);
+      AnalysisRunOutput r3Output = r3Inspection.output();
+      assertThat(r3Output).isNotNull();
+      assertThat(r3Output.sourceRunId()).isEqualTo(r0RunId);
+      assertThat(r3Output.selectedSourceBasis()).isEqualTo(sourceBasis);
+
+      TechnicalRunOutput r3Technical = r3Output.technicalOutput();
+      assertThat(r3Technical).isNotNull();
+      assertThat(r3Technical.operation())
+          .isEqualTo(AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS);
+      assertThat(r3Technical.outputRunId()).isEqualTo(r3RunId);
+      assertThat(r3Technical.upstreamPublication()).isEqualTo(r2Technical.persistence());
+      assertThat(r3Technical.readinessReport()).isEqualTo(r1Technical.readinessReport());
+      assertThat(r3Technical.frontendIndex()).isEqualTo(r1Technical.frontendIndex());
+      assertThat(r3Technical.applicationDiscovery()).isEqualTo(r1Technical.applicationDiscovery());
+      assertThat(r3Technical.navigation()).isEqualTo(r1Technical.navigation());
+      assertThat(r3Technical.persistence()).isEqualTo(r2Technical.persistence());
+      assertThat(r3Technical.readingMaterials()).isNotNull();
+      assertThat(r3Technical.readingMaterials().address().runId()).isEqualTo(r3RunId);
+      assertThat(r3Technical.readingMaterials().address().analysisStepKey())
+          .isEqualTo(AnalysisStepKey.BUSINESS_FLOWS);
+      assertThat(r3Technical.availableOutputs())
+          .containsExactly(
+              TechnicalOutputArtifactKey.JAVA_ANALYSIS_READINESS,
+              TechnicalOutputArtifactKey.FRONTEND_HTTP_INDEX,
+              TechnicalOutputArtifactKey.APPLICATION_DISCOVERY,
+              TechnicalOutputArtifactKey.JAVA_CODE_INDEX,
+              TechnicalOutputArtifactKey.PERSISTENCE_MATERIAL_INDEX,
+              TechnicalOutputArtifactKey.CODE_READING_MATERIALS);
+
+      CanonicalJsonCodec json = new CanonicalJsonCodec();
+      CanonicalArtifactPolicyRegistry policies =
+          SourceAnalysisTestPolicyRegistry.load(technicalPolicySet, json);
+      ArtifactStoreLimits limits =
+          new ArtifactStoreLimits(64, 64L * 1024L * 1024L, 256L * 1024L * 1024L, 4_096);
+      CanonicalAnalysisStepArtifactStore steps =
+          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, limits);
+      AnalysisRunRequest r2Request =
+          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, r2RunId).request();
+      AnalysisRunRequest r3Request =
+          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, r3RunId).request();
+      ArtifactControls r1Controls = artifactControls(r1Request);
+      ArtifactControls r2Controls = artifactControls(r2Request);
+      ArtifactControls r3Controls = artifactControls(r3Request);
       CanonicalArtifactPolicyRegistry sourcePolicies =
-          SourceAnalysisTestPolicyRegistry.load(SOURCE_PREPARATION_POLICY_SET, json);
+          SourceAnalysisTestPolicyRegistry.load(selectedSourcePreparationPolicySet(), json);
       CanonicalAnalysisStepArtifactStore sourceSteps =
           new FileSystemCanonicalAnalysisStepArtifactStore(store, json, sourcePolicies, limits);
-      PersistenceMaterialIndex reopened =
+      // Exercise the exact technical-support reader used by configured ontology hydration
+      // against the R1/R2 artifacts just produced above.
+      PersistenceMaterialIndex hydratedPersistence =
           new PersistenceMaterialReader(steps, sourceSteps)
-              .reopenTechnicalV3(
-                  technical.persistence(),
-                  persistenceRun,
-                  new VerifiedSourceInventoryReference(sourceOutput.sourcePreparationCheckpoint()),
-                  new ApplicationDiscoveryReference(technical.applicationDiscovery()),
-                  new ProgramGraphsReference(technical.navigation()),
+              .reopenOntologyTechnicalSupport(
+                  r2Technical.persistence(),
+                  r2RunId,
+                  new org.sourceanalysis.app.analysis.inventory.VerifiedSourceInventoryReference(
+                      sourceBasis.preparedSource().publication()),
+                  new ApplicationDiscoveryReference(r1Technical.applicationDiscovery()),
+                  new ProgramGraphsReference(r1Technical.navigation()),
                   r1Controls,
-                  r2Controls);
-      assertThat(reopened.header().sourceSnapshotId()).isEqualTo(sourceVersion);
+                  r2Controls,
+                  sourceBasis.snapshotId().value());
+      assertThat(hydratedPersistence).isEqualTo(r2PersistenceIndex);
+      for (String variant : List.of("unknown-descriptor", "mixed-producer", "wrong-header-source")) {
+        CanonicalAnalysisStepArtifactStore projected =
+            persistencePayloadVariant(steps, r2Technical.persistence(), variant);
+        assertThatThrownBy(
+                () -> new PersistenceMaterialReader(projected, sourceSteps)
+                    .reopenOntologyTechnicalSupport(
+                        r2Technical.persistence(), r2RunId,
+                        new org.sourceanalysis.app.analysis.inventory.VerifiedSourceInventoryReference(
+                            sourceBasis.preparedSource().publication()),
+                        new ApplicationDiscoveryReference(r1Technical.applicationDiscovery()),
+                        new ProgramGraphsReference(r1Technical.navigation()), r1Controls, r2Controls,
+                        sourceBasis.snapshotId().value()))
+            .as(variant)
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("PERSISTENCE_MATERIAL_INDEX_INVALID");
+      }
+      assertThatThrownBy(
+              () -> new PersistenceMaterialReader(steps, sourceSteps)
+                  .reopenOntologyTechnicalSupport(
+                      r2Technical.persistence(), r2RunId,
+                      new org.sourceanalysis.app.analysis.inventory.VerifiedSourceInventoryReference(
+                          sourceBasis.preparedSource().publication()),
+                      new ApplicationDiscoveryReference(r1Technical.applicationDiscovery()),
+                      new ProgramGraphsReference(r1Technical.navigation()), r1Controls, r2Controls,
+                      "snapshot:" + "0".repeat(64)))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("PERSISTENCE_MATERIAL_INDEX_INVALID");
+      CanonicalModuleArtifactStore modules =
+          new FileSystemCanonicalModuleArtifactStore(store, json, policies, limits);
+      CodeReadingMaterialReader strictMaterialReader =
+          new CodeReadingMaterialReader(modules, steps, sourceSteps);
+      CodeReadingMaterialSet readingMaterials =
+          strictMaterialReader.reopenTechnical(
+              r3Technical.readingMaterials(),
+              r3RunId,
+              sourceBasis,
+              new ApplicationDiscoveryReference(r1Technical.applicationDiscovery()),
+              new ProgramGraphsReference(r1Technical.navigation()),
+              r2Technical.persistence(),
+              r1Controls,
+              r2Controls,
+              r3Controls);
+      assertThat(readingMaterials.header().sourceInventory().publication())
+          .isEqualTo(sourceBasis.preparedSource().publication());
+      assertThat(readingMaterials.header().frontendPublication())
+          .isEqualTo(r1Technical.frontendIndex());
+      assertThat(readingMaterials.header().navigationPublication())
+          .isEqualTo(new ProgramGraphsReference(r1Technical.navigation()));
+      assertThat(readingMaterials.header().persistencePublication())
+          .isEqualTo(r2Technical.persistence());
+      assertThat(readingMaterials.header().sourceSnapshotId()).isEqualTo(sourceVersion);
+      SelectedSourceBasis wrongR0Basis =
+          new SelectedSourceBasis(
+              SelectedSourceBasis.Kind.PREPARED_V1,
+              sourceBasis.preparedSource(),
+              null,
+              sourceBasis.snapshotId(),
+              digest('e'));
+      assertThatThrownBy(
+              () ->
+                  strictMaterialReader.reopenTechnical(
+                      r3Technical.readingMaterials(),
+                      r3RunId,
+                      wrongR0Basis,
+                      new ApplicationDiscoveryReference(r1Technical.applicationDiscovery()),
+                      new ProgramGraphsReference(r1Technical.navigation()),
+                      r2Technical.persistence(),
+                      r1Controls,
+                      r2Controls,
+                      r3Controls))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("CODE_READING_MATERIAL_SET_INVALID");
+      assertThat(readingMaterials.packets())
+          .singleElement()
+          .satisfies(
+              packet -> {
+                assertThat(packet.entries())
+                    .singleElement()
+                    .satisfies(
+                        entry -> assertThat(entry.methodKey()).isEqualTo("method:controller-list"));
+                assertThat(packet.frontendSelection().requestUses())
+                    .singleElement()
+                    .satisfies(
+                        use -> {
+                          assertThat(use.entryId()).isEqualTo(packet.entries().get(0).entryId());
+                          assertThat(use.requestId()).isEqualTo("request:orders-list");
+                          assertThat(use.instanceKey()).isEqualTo("OrdersPage");
+                          assertThat(use.request().resolvedPath()).isEqualTo("/orders/list");
+                          assertThat(use.entryLink().resolution())
+                              .isEqualTo(FrontendEntryLinkRecord.Resolution.MATCHED_UNIQUE);
+                        });
+              });
+      CodeReadingMaterialSet.Packet packet = readingMaterials.packets().get(0);
+      assertThat(readingMaterials.coverage())
+          .singleElement()
+          .satisfies(
+              coverage -> {
+                assertThat(coverage.entryId()).isEqualTo(packet.entries().get(0).entryId());
+                assertThat(coverage.packetIds()).containsExactly(packet.packetId());
+                assertThat(coverage.status())
+                    .isEqualTo(CodeReadingMaterialSet.CoverageStatus.COLLECTED);
+              });
+      assertThat(readingMaterials.frontendCoverage())
+          .singleElement()
+          .satisfies(
+              coverage ->
+                  assertThat(coverage.status())
+                      .isEqualTo(CodeReadingMaterialSet.FrontendCoverage.Status.SELECTED));
+
+      FrontendHttpIndexModulePublisher frontendPublisher =
+          new FrontendHttpIndexModulePublisher(modules);
+      FrontendHttpIndex frontend =
+          frontendPublisher.reopen(
+              r1Technical.frontendIndex(), r1.runId(), sourceBasis, r1Controls);
+      assertThat(frontend.status()).isEqualTo(FrontendHttpIndex.Status.ENABLED);
+      assertThat(frontend.files())
+          .anySatisfy(file -> assertThat(file.path()).isEqualTo(frontendPagePath));
+      assertThat(frontend.requests())
+          .singleElement()
+          .satisfies(
+              request -> {
+                assertThat(request.pagePath()).isEqualTo(frontendPagePath);
+                assertThat(request.instanceKey()).isEqualTo("OrdersPage");
+                assertThat(request.httpMethod()).isEqualTo("GET");
+                assertThat(request.resolvedPath()).isEqualTo("/orders/list");
+                assertThat(request.wrapperPath())
+                    .singleElement()
+                    .satisfies(
+                        wrapper -> {
+                          assertThat(wrapper.sourcePath()).isEqualTo(frontendPagePath);
+                          assertThat(wrapper.sourceSha256())
+                              .isEqualTo(r0FrontendPage.get().sha256().value());
+                          assertThat(wrapper.sourceUnitKind())
+                              .isEqualTo(FrontendWrapperCall.SourceUnitKind.FUNCTION);
+                          assertThat(wrapper.sourceUnitRange().startOffsetUtf16())
+                              .isLessThanOrEqualTo(wrapper.callRange().startOffsetUtf16());
+                          assertThat(
+                                  wrapper.sourceUnitRange().startOffsetUtf16()
+                                      + wrapper.sourceUnitRange().lengthUtf16())
+                              .isGreaterThanOrEqualTo(
+                                  wrapper.callRange().startOffsetUtf16()
+                                      + wrapper.callRange().lengthUtf16());
+                        });
+              });
+      JavaCodeIndex reopenedJavaIndex =
+          new JavaCodeIndexReader(steps)
+              .reopen(new ProgramGraphsReference(r1Technical.navigation()));
+      String entryId =
+          reopenedJavaIndex.entries().stream()
+              .filter(entry -> entry.seed().methodKey().equals("method:controller-list"))
+              .map(entry -> entry.seed().entryId())
+              .findFirst()
+              .orElseThrow();
+      assertThat(frontend.entryLinks())
+          .singleElement()
+          .satisfies(
+              link -> {
+                assertThat(link.requestId()).isEqualTo("request:orders-list");
+                assertThat(link.resolution())
+                    .isEqualTo(FrontendEntryLinkRecord.Resolution.MATCHED_UNIQUE);
+                assertThat(link.entryIds()).containsExactly(ArtifactId.parse(entryId));
+              });
+      VerifiedSourceTextDocument pageFromR0 = r0FrontendPage.get();
+      assertThat(pageFromR0).isNotNull();
+      String r0PageText =
+          new String(pageFromR0.rawUtf8().copyToByteArray(), StandardCharsets.UTF_8);
+      CodeReadingMaterialSet.FrontendRequestUse use =
+          packet.frontendSelection().requestUses().get(0);
+      FrontendSourceUnits.Unit selectedUnit =
+          packet.frontendSelection().sourceUnits().stream()
+              .filter(unit -> unit.sourceUnitId().equals(use.sourceUnitId()))
+              .findFirst()
+              .orElseThrow();
+      FrontendWrapperCall pageWrapper = frontend.requests().get(0).wrapperPath().get(0);
+      int unitStart = pageWrapper.sourceUnitRange().startOffsetUtf16();
+      int unitEnd = unitStart + pageWrapper.sourceUnitRange().lengthUtf16();
+      assertThat(selectedUnit.path()).isEqualTo(pageFromR0.path());
+      assertThat(selectedUnit.sourceSha256()).isEqualTo(pageFromR0.sha256().value());
+      assertThat(selectedUnit.sourceUnitRange()).isEqualTo(pageWrapper.sourceUnitRange());
+      assertThat(selectedUnit.sourceUnitKind())
+          .isEqualTo(FrontendWrapperCall.SourceUnitKind.FUNCTION);
+      assertThat(selectedUnit.text()).isEqualTo(r0PageText.substring(unitStart, unitEnd));
+      assertThat(selectedUnit.text()).contains("FULL_FRONTEND_FUNCTION_END");
+      assertThat(CodeReadingMaterialMarkdown.renderPacket(packet)).contains(selectedUnit.text());
+
+      assertThat(new PersistenceMaterialReader(steps).reopen(r3Technical.persistence()))
+          .isEqualTo(r2PersistenceIndex);
     }
 
-    ByteArrayOutputStream frontendOut = new ByteArrayOutputStream();
-    ByteArrayOutputStream frontendErr = new ByteArrayOutputStream();
-    int frontendExit =
+    Map<String, String> beforeWrongPredecessor = storeSnapshot(runStore);
+    ByteArrayOutputStream wrongPredecessorOut = new ByteArrayOutputStream();
+    ByteArrayOutputStream wrongPredecessorErr = new ByteArrayOutputStream();
+    int wrongPredecessorExit =
         TechnicalAnalysisConfiguredRuntime.execute(
-            collectConfig,
-            "collect-frontend",
-            List.of(),
-            new PrintWriter(frontendOut, true, StandardCharsets.UTF_8),
-            new PrintWriter(frontendErr, true, StandardCharsets.UTF_8),
-            environment -> {
-              throw new AssertionError("disabled R1 frontend must not initialize JDT");
-            },
-            () -> {
-              throw new AssertionError("disabled R1 frontend must not start Node");
-            });
-    assertThat(frontendExit)
-        .withFailMessage("stdout=%s stderr=%s", frontendOut, frontendErr)
-        .isZero();
-    JsonNode frontendEnvelope = JSON.readTree(frontendOut.toString(StandardCharsets.UTF_8));
-    assertThat(frontendEnvelope.path("operation").asText()).isEqualTo("COLLECT_FRONTEND");
-    assertThat(frontendEnvelope.path("resultStatus").asText()).isEqualTo("COMPLETED");
-    assertThat(availableOutputNames(frontendEnvelope)).containsExactly("FRONTEND_HTTP_INDEX_V2");
-    AnalysisRunId frontendRun = AnalysisRunId.parse(frontendEnvelope.path("runId").asText());
-    assertThat(frontendRun).isNotEqualTo(backendRun).isNotEqualTo(persistenceRun);
-
-    CliResult frontendV2Artifact =
-        execute(
-            collectConfig,
-            "artifact",
-            "--run",
-            frontendRun.value(),
-            "--key",
-            "FRONTEND_HTTP_INDEX_V2",
-            "--max-bytes",
-            "65536");
-    assertThat(frontendV2Artifact.exitCode())
-        .withFailMessage(
-            "frontend v2 artifact must match its advertised output: stdout=%s stderr=%s",
-            frontendV2Artifact.stdout(), frontendV2Artifact.stderr())
-        .isZero();
-    assertThat(frontendV2Artifact.stdout()).contains("frontend-http-index-v2");
-
-    CliResult javaV3Artifact =
-        execute(
-            collectConfig,
-            "artifact",
-            "--run",
-            backendRun.value(),
-            "--key",
-            "JAVA_CODE_INDEX_V3",
-            "--max-bytes",
-            "65536");
-    assertThat(javaV3Artifact.exitCode())
-        .withFailMessage(
-            "Java index v3 artifact must match its advertised output: stdout=%s stderr=%s",
-            javaV3Artifact.stdout(), javaV3Artifact.stderr())
-        .isZero();
-    assertThat(javaV3Artifact.stdout()).contains("java-code-index-v3");
-
-    CliResult persistenceV2Artifact =
-        execute(
-            persistenceConfig,
-            "artifact",
-            "--run",
-            persistenceRun.value(),
-            "--key",
-            "PERSISTENCE_MATERIAL_INDEX_V2",
-            "--max-bytes",
-            "65536");
-    assertThat(persistenceV2Artifact.exitCode())
-        .withFailMessage(
-            "persistence v2 artifact must match its advertised output: stdout=%s stderr=%s",
-            persistenceV2Artifact.stdout(), persistenceV2Artifact.stderr())
-        .isZero();
-    assertThat(persistenceV2Artifact.stdout()).contains("persistence-material-index-v2");
-
-    Path assembleConfig = temporaryDirectory.resolve("v3-r4-assemble.yaml");
-    Files.writeString(
-        assembleConfig,
-        """
-        schemaVersion: technical-analysis-config-v3
-        source:
-          preparationRunId: %s
-        storage:
-          root: %s
-          preparedSourceArchive: %s
-          sourcePreparationPolicyRegistry: %s
-          artifactPolicyRegistry: %s
-        evidence:
-          httpMappings: []
-          maxEntryUtf8Bytes: 65536
-          maxPublicationUtf8Bytes: 1048576
-          maxEntries: 64
-        """
-            .formatted(
-                preparationRunId,
-                yamlQuoted(runStore),
-                yamlQuoted(preparationWorkspace.resolve("prepared-source-archive")),
-                yamlQuoted(SOURCE_PREPARATION_POLICY_SET),
-                yamlQuoted(technicalPolicySet)),
-        StandardCharsets.UTF_8);
-    ByteArrayOutputStream assembleOut = new ByteArrayOutputStream();
-    ByteArrayOutputStream assembleErr = new ByteArrayOutputStream();
-    int assembleExit =
-        TechnicalAnalysisConfiguredRuntime.execute(
-            assembleConfig,
+            readingMaterialsConfig,
             "assemble-materials",
-            List.of(
-                "--persistence-run", persistenceRun.value(), "--frontend-run", frontendRun.value()),
-            new PrintWriter(assembleOut, true, StandardCharsets.UTF_8),
-            new PrintWriter(assembleErr, true, StandardCharsets.UTF_8),
+            List.of("--persistence-run", r1.runId().value()),
+            new PrintWriter(wrongPredecessorOut, true, StandardCharsets.UTF_8),
+            new PrintWriter(wrongPredecessorErr, true, StandardCharsets.UTF_8),
             environment -> {
-              throw new AssertionError("R4 must reopen saved R1/R2 material without JDT");
+              javaSessionOpens.incrementAndGet();
+              throw new AssertionError("wrong predecessor must fail before JDT");
             },
             () -> {
-              throw new AssertionError("R4 must reopen disabled frontend material without Node");
+              frontendToolRequests.incrementAndGet();
+              throw new AssertionError("wrong predecessor must fail before Node");
             });
-    assertThat(assembleExit)
-        .withFailMessage("stdout=%s stderr=%s", assembleOut, assembleErr)
-        .isZero();
-    assertThat(assembleErr.toString(StandardCharsets.UTF_8)).isEmpty();
-    JsonNode assembleEnvelope = JSON.readTree(assembleOut.toString(StandardCharsets.UTF_8));
-    assertThat(assembleEnvelope.path("operation").asText()).isEqualTo("ASSEMBLE_MATERIALS");
-    assertThat(assembleEnvelope.path("resultStatus").asText()).isEqualTo("COMPLETED");
-    assertThat(assembleEnvelope.path("continuationStatus").asText()).isEqualTo("READY");
-    assertThat(availableOutputNames(assembleEnvelope))
-        .containsExactly(
-            "JAVA_ANALYSIS_READINESS",
-            "FRONTEND_HTTP_INDEX_V2",
-            "APPLICATION_DISCOVERY",
-            "JAVA_CODE_INDEX_V3",
-            "PERSISTENCE_MATERIAL_INDEX_V2",
-            "ENTRY_EVIDENCE_INDEX",
-            "ENTRY_EVIDENCE",
-            "FRONTEND_EVIDENCE_COVERAGE");
-    AnalysisRunId r4Run = AnalysisRunId.parse(assembleEnvelope.path("runId").asText());
+    assertThat(wrongPredecessorExit).isEqualTo(2);
+    assertThat(wrongPredecessorErr.toString(StandardCharsets.UTF_8))
+        .contains("TECHNICAL_UPSTREAM_NOT_READY")
+        .doesNotContain("TECHNICAL_CONFIGURATION_INVALID", "TECHNICAL_EXECUTION_NOT_CONNECTED");
+    assertThat(wrongPredecessorOut.toString(StandardCharsets.UTF_8)).isEmpty();
+    assertThat(storeSnapshot(runStore)).isEqualTo(beforeWrongPredecessor);
+    assertThat(javaSessionOpens).hasValue(1);
+    assertThat(frontendToolRequests).hasValue(1);
 
-    CliResult inspected = execute(assembleConfig, "inspect", "--run", r4Run.value());
-    assertThat(inspected.exitCode())
-        .withFailMessage("stdout=%s stderr=%s", inspected.stdout(), inspected.stderr())
-        .isZero();
-    assertThat(inspected.stdout())
-        .contains("runId=" + r4Run.value(), "lifecycle=FINISHED", "continuationStatus=READY");
-    CliResult indexArtifact =
-        execute(
-            assembleConfig,
-            "artifact",
-            "--run",
-            r4Run.value(),
-            "--key",
-            "ENTRY_EVIDENCE_INDEX",
-            "--max-bytes",
-            "65536");
-    assertThat(indexArtifact.exitCode())
-        .withFailMessage("stdout=%s stderr=%s", indexArtifact.stdout(), indexArtifact.stderr())
-        .isZero();
-    assertThat(indexArtifact.stdout())
-        .contains("entry-evidence-index-v1", collectedSeeds.get(0).entryId());
-    String entryId =
-        JSON.readTree(indexArtifact.stdout()).path("entries").get(0).path("entryId").asText();
-    assertThat(entryId).isEqualTo(collectedSeeds.get(0).entryId());
-    CliResult entryArtifact =
-        execute(
-            assembleConfig,
-            "artifact",
-            "--run",
-            r4Run.value(),
-            "--key",
-            "ENTRY_EVIDENCE",
-            "--entry-id",
-            entryId,
-            "--max-bytes",
-            "65536");
-    assertThat(entryArtifact.exitCode())
-        .withFailMessage("stdout=%s stderr=%s", entryArtifact.stdout(), entryArtifact.stderr())
-        .isZero();
-    assertThat(entryArtifact.stdout()).contains("entry-evidence-v1", entryId);
-
-    CliResult missingEntryId =
-        execute(
-            assembleConfig,
-            "artifact",
-            "--run",
-            r4Run.value(),
-            "--key",
-            "ENTRY_EVIDENCE",
-            "--max-bytes",
-            "65536");
-    assertThat(missingEntryId.exitCode()).isNotZero();
-    assertThat(missingEntryId.stdout()).isEmpty();
-
-    CliResult unknownEntryId =
-        execute(
-            assembleConfig,
-            "artifact",
-            "--run",
-            r4Run.value(),
-            "--key",
-            "ENTRY_EVIDENCE",
-            "--entry-id",
-            "entry:" + "f".repeat(64),
-            "--max-bytes",
-            "65536");
-    assertThat(unknownEntryId.exitCode()).isNotZero();
-    assertThat(unknownEntryId.stdout()).isEmpty();
-
-    CliResult pathEntryId =
-        execute(
-            assembleConfig,
-            "artifact",
-            "--run",
-            r4Run.value(),
-            "--key",
-            "ENTRY_EVIDENCE",
-            "--entry-id",
-            "../entry-" + entryId.substring("entry:".length()) + ".json",
-            "--max-bytes",
-            "65536");
-    assertThat(pathEntryId.exitCode()).isNotZero();
-    assertThat(pathEntryId.stdout()).isEmpty();
-
-    CliResult coverageArtifact =
-        execute(
-            assembleConfig,
-            "artifact",
-            "--run",
-            r4Run.value(),
-            "--key",
-            "FRONTEND_EVIDENCE_COVERAGE",
-            "--max-bytes",
-            "65536");
-    assertThat(coverageArtifact.exitCode())
-        .withFailMessage(
-            "stdout=%s stderr=%s", coverageArtifact.stdout(), coverageArtifact.stderr())
-        .isZero();
-    assertThat(coverageArtifact.stdout()).contains("frontend-evidence-coverage-v1");
-
-    Path changedQueryConfig = temporaryDirectory.resolve("v3-r4-query-with-smaller-budget.yaml");
-    Files.writeString(
-        changedQueryConfig,
-        Files.readString(assembleConfig, StandardCharsets.UTF_8)
-            .replace("maxEntryUtf8Bytes: 65536", "maxEntryUtf8Bytes: 1")
-            .replace("maxPublicationUtf8Bytes: 1048576", "maxPublicationUtf8Bytes: 1")
-            .replace("maxEntries: 64", "maxEntries: 1"),
-        StandardCharsets.UTF_8);
-    CliResult reopenedWithChangedProfile =
-        execute(changedQueryConfig, "inspect", "--run", r4Run.value());
-    assertThat(reopenedWithChangedProfile.exitCode())
-        .withFailMessage(
-            "saved R4 query must use its persisted profile; stdout=%s stderr=%s",
-            reopenedWithChangedProfile.stdout(), reopenedWithChangedProfile.stderr())
-        .isZero();
-    CliResult artifactWithChangedProfile =
-        execute(
-            changedQueryConfig,
-            "artifact",
-            "--run",
-            r4Run.value(),
-            "--key",
-            "ENTRY_EVIDENCE_INDEX",
-            "--max-bytes",
-            "65536");
-    assertThat(artifactWithChangedProfile.exitCode())
-        .withFailMessage(
-            "saved R4 artifact must use its persisted profile; stdout=%s stderr=%s",
-            artifactWithChangedProfile.stdout(), artifactWithChangedProfile.stderr())
-        .isZero();
-    assertThat(artifactWithChangedProfile.stdout()).contains("entry-evidence-index-v1");
-
-    Path missingEvidenceQueryConfig =
-        temporaryDirectory.resolve("v3-r4-query-without-evidence.yaml");
-    String configuredWithEvidence = Files.readString(assembleConfig, StandardCharsets.UTF_8);
-    int evidenceStart = configuredWithEvidence.indexOf("evidence:\n");
-    assertThat(evidenceStart).isGreaterThanOrEqualTo(0);
-    Files.writeString(
-        missingEvidenceQueryConfig,
-        configuredWithEvidence.substring(0, evidenceStart),
-        StandardCharsets.UTF_8);
-    CliResult reopenedWithoutCurrentProfile =
-        execute(missingEvidenceQueryConfig, "inspect", "--run", r4Run.value());
-    assertThat(reopenedWithoutCurrentProfile.exitCode())
-        .withFailMessage(
-            "saved R4 inspect must not require current evidence config; stdout=%s stderr=%s",
-            reopenedWithoutCurrentProfile.stdout(), reopenedWithoutCurrentProfile.stderr())
-        .isZero();
-
-    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
-      AnalysisRunOutput r4Output =
-          RunStoreBootstrap.reopenAnalysisRunOutput(store, r4Run).orElseThrow();
-      AnalysisRunRequest r4Request =
-          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, r4Run).request();
-      assertThat(r4Request.technicalAnalysisInputs().entryEvidenceProfile().maxEntryUtf8Bytes())
-          .isEqualTo(65_536L);
-      assertThat(
-              r4Request.technicalAnalysisInputs().entryEvidenceProfile().maxPublicationUtf8Bytes())
-          .isEqualTo(1_048_576L);
-      assertThat(r4Request.technicalAnalysisInputs().entryEvidenceProfile().maxEntries())
-          .isEqualTo(64);
-      assertThat(r4Output.sourceRunId()).isEqualTo(AnalysisRunId.parse(preparationRunId));
-      assertThat(r4Output.technicalOutput().readingMaterials()).isNotNull();
-      assertThat(r4Output.technicalOutput().frontendIndex()).isNotNull();
-      assertThat(r4Output.technicalOutput().persistence()).isNotNull();
+    Map<String, String> beforeCompletedQueries = storeSnapshot(runStore);
+    for (AnalysisRunId completedRun : List.of(r1.runId(), r2RunId, r3RunId)) {
+      CliResult inspected =
+          executeConfiguredQueryWithoutTools(
+              readingMaterialsConfig,
+              "inspect",
+              completedRun.value(),
+              null,
+              javaSessionOpens,
+              frontendToolRequests);
+      assertThat(inspected.exitCode())
+          .withFailMessage("inspect run=%s stderr=%s", completedRun, inspected.stderr())
+          .isZero();
+      assertThat(inspected.stderr()).isEmpty();
+      assertThat(inspected.stdout())
+          .contains(
+              "runId=" + completedRun.value(), "lifecycle=FINISHED", "continuationStatus=READY");
     }
-
-    // A capacity-blocked V5 R4 is still a saved, inspectable observation.  The one-entry fixture
-    // uses the byte limit so the producer is reached without inventing a second backend entry;
-    // importantly, no Step05 receipt is written for this run.
-    Path capacityConfig = temporaryDirectory.resolve("v3-r4-capacity.yaml");
-    Files.writeString(
-        capacityConfig,
-        Files.readString(assembleConfig, StandardCharsets.UTF_8)
-            .replace("maxEntryUtf8Bytes: 65536", "maxEntryUtf8Bytes: 1"),
-        StandardCharsets.UTF_8);
-    ByteArrayOutputStream capacityOut = new ByteArrayOutputStream();
-    ByteArrayOutputStream capacityErr = new ByteArrayOutputStream();
-    int capacityExit =
-        TechnicalAnalysisConfiguredRuntime.execute(
-            capacityConfig,
-            "assemble-materials",
-            List.of(
-                "--persistence-run", persistenceRun.value(), "--frontend-run", frontendRun.value()),
-            new PrintWriter(capacityOut, true, StandardCharsets.UTF_8),
-            new PrintWriter(capacityErr, true, StandardCharsets.UTF_8),
-            environment -> {
-              throw new AssertionError("capacity R4 must reopen saved R1/R2 material without JDT");
-            },
-            () -> {
-              throw new AssertionError(
-                  "capacity R4 must reopen saved frontend material without Node");
-            });
-    JsonNode capacityEnvelope = JSON.readTree(capacityOut.toString(StandardCharsets.UTF_8));
-    assertThat(capacityExit)
-        .withFailMessage("stdout=%s stderr=%s", capacityOut, capacityErr)
-        .isEqualTo(3);
-    assertThat(capacityErr.toString(StandardCharsets.UTF_8)).isEmpty();
-    assertThat(capacityEnvelope.path("resultStatus").asText()).isEqualTo("BLOCKED");
-    assertThat(capacityEnvelope.path("continuationStatus").asText()).isEqualTo("BLOCKED");
-    assertThat(capacityEnvelope.path("availableOutputs").isArray()).isTrue();
-    assertThat(capacityEnvelope.path("availableOutputs").size()).isZero();
-    assertThat(capacityEnvelope.path("problems").findValuesAsText("code"))
-        .containsExactly("ENTRY_EVIDENCE_ENTRY_BYTE_LIMIT_EXCEEDED");
-    AnalysisRunId capacityRun = AnalysisRunId.parse(capacityEnvelope.path("runId").asText());
-    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
-      AnalysisRunReference saved = RunStoreBootstrap.reopenAnalysisRun(store, capacityRun);
-      assertThat(saved.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.FAILED);
-      AnalysisRunOutput output =
-          RunStoreBootstrap.reopenAnalysisRunOutput(store, capacityRun).orElseThrow();
-      assertThat(output.technicalOutput().continuationStatus())
-          .isEqualTo(TechnicalContinuationStatus.BLOCKED);
-      assertThat(output.technicalOutput().readingMaterials()).isNull();
-      assertThat(output.technicalOutput().problems())
-          .extracting(TechnicalProblemReference::code)
-          .containsExactly("ENTRY_EVIDENCE_ENTRY_BYTE_LIMIT_EXCEEDED");
-    }
-
-    CliResult blockedInspect = execute(capacityConfig, "inspect", "--run", capacityRun.value());
-    assertThat(blockedInspect.exitCode())
-        .withFailMessage("stdout=%s stderr=%s", blockedInspect.stdout(), blockedInspect.stderr())
+    CliResult r1FrontendArtifact =
+        executeConfiguredQueryWithoutTools(
+            readingMaterialsConfig,
+            "artifact",
+            r1.runId().value(),
+            "FRONTEND_HTTP_INDEX",
+            javaSessionOpens,
+            frontendToolRequests);
+    assertThat(r1FrontendArtifact.exitCode())
+        .withFailMessage("R1 artifact stderr=%s", r1FrontendArtifact.stderr())
         .isZero();
-    assertThat(blockedInspect.stdout())
+    assertThat(r1FrontendArtifact.stderr()).isEmpty();
+    assertThat(r1FrontendArtifact.stdout())
+        .contains("frontend-http-index-v1", "request:orders-list");
+
+    CliResult r2PersistenceArtifact =
+        executeConfiguredQueryWithoutTools(
+            readingMaterialsConfig,
+            "artifact",
+            r2RunId.value(),
+            "PERSISTENCE_MATERIAL_INDEX",
+            javaSessionOpens,
+            frontendToolRequests);
+    assertThat(r2PersistenceArtifact.exitCode())
+        .withFailMessage("R2 artifact stderr=%s", r2PersistenceArtifact.stderr())
+        .isZero();
+    assertThat(r2PersistenceArtifact.stderr()).isEmpty();
+    assertThat(r2PersistenceArtifact.stdout()).contains("persistence-material-index-v1");
+
+    CliResult r3MaterialsArtifact =
+        executeConfiguredQueryWithoutTools(
+            readingMaterialsConfig,
+            "artifact",
+            r3RunId.value(),
+            "CODE_READING_MATERIALS_V2",
+            javaSessionOpens,
+            frontendToolRequests);
+    assertThat(r3MaterialsArtifact.exitCode())
+        .withFailMessage("R3 artifact stderr=%s", r3MaterialsArtifact.stderr())
+        .isZero();
+    assertThat(r3MaterialsArtifact.stderr()).isEmpty();
+    assertThat(r3MaterialsArtifact.stdout())
         .contains(
-            capacityRun.value(), "FAILED", "BLOCKED", "ENTRY_EVIDENCE_ENTRY_BYTE_LIMIT_EXCEEDED");
-    assertThat(blockedInspect.stdout()).doesNotContain("availableOutput=");
-    CliResult blockedArtifact =
+            "code-reading-material-set-v2",
+            "request:orders-list",
+            "OrdersPage",
+            "FULL_FRONTEND_FUNCTION_END");
+    Path markdownOutput = physicalRoot.resolve("r3-code-reading-materials.md");
+    CliResult renderedMarkdown =
         execute(
-            capacityConfig,
+            readingMaterialsConfig,
             "artifact",
             "--run",
-            capacityRun.value(),
+            r3RunId.value(),
             "--key",
-            "ENTRY_EVIDENCE_INDEX",
+            "CODE_READING_MATERIALS_V2",
             "--max-bytes",
-            "65536");
-    assertThat(blockedArtifact.exitCode()).isNotZero();
-    assertThat(blockedArtifact.stdout()).isEmpty();
+            "65536",
+            "--format",
+            "markdown",
+            "--output",
+            markdownOutput.toString());
+    assertThat(renderedMarkdown.exitCode())
+        .withFailMessage(
+            "markdown stdout=%s stderr=%s", renderedMarkdown.stdout(), renderedMarkdown.stderr())
+        .isZero();
+    assertThat(renderedMarkdown.stderr()).isEmpty();
+    assertThat(renderedMarkdown.stdout()).contains("artifactOutput=" + markdownOutput);
+    assertThat(Files.readString(markdownOutput, StandardCharsets.UTF_8))
+        .contains(
+            "request:orders-list",
+            "src/main/resources/fixture/OrderMapper.xml",
+            "SELECT id, name FROM orders",
+            "### Mapper XML",
+            "### SQL analysis copies");
+    assertThat(storeSnapshot(runStore)).isEqualTo(beforeCompletedQueries);
+    assertThat(javaSessionOpens).hasValue(1);
+    assertThat(frontendToolRequests).hasValue(1);
+    assertThat(Files.exists(nodeLaunchMarker)).isFalse();
+
+    Path entryEvidenceConfig =
+        writeEntryEvidenceV2TechnicalConfig(
+            preparationRunId,
+            runStore,
+            preparationWorkspace.resolve("prepared-source-archive"),
+            technicalPolicySet);
+    ByteArrayOutputStream entryEvidenceOut = new ByteArrayOutputStream();
+    ByteArrayOutputStream entryEvidenceErr = new ByteArrayOutputStream();
+    int entryEvidenceExit =
+        TechnicalAnalysisConfiguredRuntime.execute(
+            entryEvidenceConfig,
+            "assemble-materials",
+            List.of(
+                "--persistence-run",
+                r2RunId.value(),
+                "--product",
+                "entry-evidence-v2"),
+            new PrintWriter(entryEvidenceOut, true, StandardCharsets.UTF_8),
+            new PrintWriter(entryEvidenceErr, true, StandardCharsets.UTF_8),
+            environment -> {
+              javaSessionOpens.incrementAndGet();
+              throw new AssertionError("v2 R3 must reopen saved navigation without JDT");
+            },
+            () -> {
+              frontendToolRequests.incrementAndGet();
+              throw new AssertionError("v2 R3 must reopen saved frontend output without Node");
+            });
+    assertThat(entryEvidenceExit)
+        .withFailMessage(
+            "v2 stdout=%s stderr=%s", entryEvidenceOut, entryEvidenceErr)
+        .isZero();
+    assertThat(entryEvidenceErr.toString(StandardCharsets.UTF_8)).isEmpty();
+    assertThat(javaSessionOpens).hasValue(1);
+    assertThat(frontendToolRequests).hasValue(1);
+
+    JsonNode entryEvidenceEnvelope =
+        JSON.readTree(entryEvidenceOut.toString(StandardCharsets.UTF_8));
+    assertThat(entryEvidenceEnvelope.path("operation").asText())
+        .isEqualTo("ASSEMBLE_MATERIALS");
+    assertThat(entryEvidenceEnvelope.path("resultStatus").asText()).isEqualTo("COMPLETED");
+    AnalysisRunId entryEvidenceRunId =
+        AnalysisRunId.parse(entryEvidenceEnvelope.path("runId").asText());
+    assertThat(entryEvidenceRunId)
+        .isNotEqualTo(r3RunId)
+        .isNotEqualTo(r2RunId)
+        .isNotEqualTo(r1.runId())
+        .isNotEqualTo(r0RunId);
+    List<String> envelopeOutputNames = new ArrayList<>();
+    entryEvidenceEnvelope
+        .path("availableOutputs")
+        .forEach(value -> envelopeOutputNames.add(value.asText()));
+    assertThat(envelopeOutputNames)
+        .contains("ENTRY_EVIDENCE", "ENTRY_EVIDENCE_INDEX", "FRONTEND_EVIDENCE_COVERAGE")
+        .doesNotContain("CODE_READING_MATERIALS");
+
+    Path semanticEntryConfig = physicalRoot.resolve("semantic-entry-evidence.yaml");
+    Files.writeString(semanticEntryConfig, Files.readString(entryEvidenceConfig)
+        .replace("technical-analysis-config-v3", "technical-analysis-config-with-entry-evidence"));
+    CliResult semanticAssembly = execute(semanticEntryConfig, "assemble-materials", "--persistence-run",
+        r2RunId.value(), "--product", "entry-evidence", "--format", "json");
+    assertThat(semanticAssembly.exitCode()).withFailMessage("%s", semanticAssembly.stderr()).isZero();
+    String semanticRun = JSON.readTree(semanticAssembly.stdout()).path("runId").asText();
+    assertThat(semanticRun).isNotEqualTo(entryEvidenceRunId.value());
+    CliResult semanticIndex = executeOntologyFresh(physicalRoot, semanticEntryConfig, Map.of(),
+        "artifact", "--run", semanticRun,
+        "--key", "ENTRY_EVIDENCE_INDEX", "--max-bytes", "65536");
+    assertThat(semanticIndex.exitCode()).withFailMessage("%s", semanticIndex.stderr()).isZero();
+    var semanticDirectory = JSON.readTree(semanticIndex.stdout());
+    assertThat(semanticDirectory.path("schemaVersion").asText())
+        .isEqualTo("entry-evidence-index-with-frontend-request-context");
+    String semanticEntryId = semanticDirectory.at("/entries/0/entryId").asText();
+    CliResult semanticEntry = execute(semanticEntryConfig, "artifact", "--run", semanticRun,
+        "--key", "ENTRY_EVIDENCE", "--entry-id", semanticEntryId, "--max-bytes", "65536");
+    assertThat(semanticEntry.exitCode()).withFailMessage("%s", semanticEntry.stderr()).isZero();
+    CliResult originalEntry = execute(entryEvidenceConfig, "artifact", "--run", entryEvidenceRunId.value(),
+        "--key", "ENTRY_EVIDENCE", "--entry-id", semanticEntryId, "--max-bytes", "65536");
+    assertThat(originalEntry.exitCode()).withFailMessage("%s", originalEntry.stderr()).isZero();
+    var semanticEntryJson = (ObjectNode) JSON.readTree(semanticEntry.stdout());
+    var originalEntryJson = (ObjectNode) JSON.readTree(originalEntry.stdout());
+    assertThat(semanticEntryJson.path("schemaVersion").asText())
+        .isEqualTo("entry-evidence-with-frontend-request-context");
+    assertThat(originalEntryJson.path("schemaVersion").asText()).isEqualTo("entry-evidence-v2");
+    ObjectNode semanticHeader = (ObjectNode) semanticEntryJson.path("header");
+    ObjectNode legacyHeader = (ObjectNode) originalEntryJson.path("header");
+    assertThat(legacyHeader.has("v2PageContextCount")).isTrue();
+    assertThat(legacyHeader.has("frontendPageContextCount")).isFalse();
+    assertThat(semanticHeader.has("frontendPageContextCount")).isTrue();
+    assertThat(semanticHeader.has("v2PageContextCount")).isFalse();
+    semanticHeader.set("v2PageContextCount", semanticHeader.remove("frontendPageContextCount"));
+    semanticEntryJson.remove(List.of("schemaVersion", "producer", "artifactId"));
+    originalEntryJson.remove(List.of("schemaVersion", "producer", "artifactId"));
+    assertThat(semanticEntryJson).isEqualTo(originalEntryJson);
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      AnalysisRunId owner = AnalysisRunId.parse(semanticRun);
+      var savedRequest = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, owner).request();
+      var semanticOutput = RunStoreBootstrap.reopenAnalysisRunOutput(store, owner).orElseThrow().technicalOutput();
+      var semanticPolicies = EntryEvidenceContract.frontendContextPolicies(new CanonicalJsonCodec());
+      var semanticModules = new FileSystemCanonicalModuleArtifactStore(store, new CanonicalJsonCodec(),
+          semanticPolicies, new ArtifactStoreLimits(128, 1_048_576L, 16_777_216L, 4096));
+      var semanticSteps = new FileSystemCanonicalAnalysisStepArtifactStore(store, new CanonicalJsonCodec(),
+          semanticPolicies, new ArtifactStoreLimits(128, 1_048_576L, 16_777_216L, 4096));
+      var adapter = new OntologyMaterialAdapter(semanticModules, semanticSteps, () -> sourceBasis);
+      var material = new OntologyMaterialInput(semanticOutput.entryEvidence(), owner, sourceBasis,
+          artifactControls(savedRequest), EntryEvidenceContract.FRONTEND_CONTEXT_ENTRY_SCHEMA);
+      assertThat(adapter.reopen(material).entries()).containsKey(semanticEntryId);
+      var reader = new EntryEvidenceReader(semanticModules, semanticSteps);
+      assertThatThrownBy(() -> reader.reopenV2(semanticOutput.entryEvidence(), owner, sourceBasis,
+          artifactControls(savedRequest))).hasMessage("ENTRY_EVIDENCE_READER_INVALID");
+    }
+
+    assertThat(execute(entryEvidenceConfig, "assemble-materials", "--persistence-run",
+        r2RunId.value(), "--product", "entry-evidence").exitCode()).isNotZero();
+    assertThat(execute(semanticEntryConfig, "assemble-materials", "--persistence-run",
+        r2RunId.value(), "--product", "entry-evidence-v2").exitCode()).isNotZero();
+
+    // A second valid R2 on the same R0/R1 is not the R2 named by this Step05.
+    ByteArrayOutputStream alternateR2Out = new ByteArrayOutputStream();
+    ByteArrayOutputStream alternateR2Err = new ByteArrayOutputStream();
+    int alternateR2Exit = TechnicalAnalysisConfiguredRuntime.execute(
+        persistenceConfig, "analyze-persistence", List.of("--code-run", r1.runId().value(), "--format", "json"),
+        new PrintWriter(alternateR2Out, true, StandardCharsets.UTF_8),
+        new PrintWriter(alternateR2Err, true, StandardCharsets.UTF_8),
+        environment -> { throw new AssertionError("alternate R2 must not initialize JDT"); },
+        () -> { throw new AssertionError("alternate R2 must not start Node"); });
+    assertThat(alternateR2Exit).withFailMessage("%s", alternateR2Err).isZero();
+    AnalysisRunId alternateR2RunId = AnalysisRunId.parse(
+        JSON.readTree(alternateR2Out.toString(StandardCharsets.UTF_8)).path("runId").asText());
+    assertThat(alternateR2RunId).isNotEqualTo(r2RunId);
+
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      AnalysisRunOutput entryEvidenceOutput =
+          RunStoreBootstrap.reopenAnalysisRunOutput(store, entryEvidenceRunId).orElseThrow();
+      AnalysisRunRequest entryEvidenceRequest =
+          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, entryEvidenceRunId).request();
+      TechnicalRunOutput entryEvidenceTechnical = entryEvidenceOutput.technicalOutput();
+      assertThat(entryEvidenceOutput.sourceRunId()).isEqualTo(r0RunId);
+      assertThat(entryEvidenceOutput.selectedSourceBasis()).isEqualTo(sourceBasis);
+      assertThat(entryEvidenceTechnical).isNotNull();
+      assertThat(entryEvidenceTechnical.outputRunId()).isEqualTo(entryEvidenceRunId);
+      assertThat(entryEvidenceTechnical.upstreamPublication())
+          .isEqualTo(r2Technical.persistence());
+      assertThat(entryEvidenceTechnical.readingMaterials()).isNull();
+
+      Object entryEvidenceMember =
+          requiredNoArgMember(entryEvidenceTechnical, "entryEvidence");
+      assertThat(entryEvidenceMember)
+          .as("TechnicalRunOutput.entryEvidence() must be the v2 Step05 publication")
+          .isInstanceOf(AnalysisStepPublicationReference.class);
+      AnalysisStepPublicationReference entryEvidencePublication =
+          (AnalysisStepPublicationReference) entryEvidenceMember;
+      assertThat(entryEvidencePublication.address().runId()).isEqualTo(entryEvidenceRunId);
+      assertThat(entryEvidencePublication.address().analysisStepKey())
+          .isEqualTo(AnalysisStepKey.BUSINESS_FLOWS);
+      List<String> availableOutputNames =
+          entryEvidenceTechnical.availableOutputs().stream().map(String::valueOf).toList();
+      assertThat(availableOutputNames)
+          .contains("ENTRY_EVIDENCE", "ENTRY_EVIDENCE_INDEX", "FRONTEND_EVIDENCE_COVERAGE")
+          .doesNotContain("CODE_READING_MATERIALS");
+
+      AnalysisRunRequest.TechnicalAnalysisInputs entryEvidenceInputs =
+          entryEvidenceRequest.technicalAnalysisInputs();
+      assertThat(entryEvidenceRequest.selectedSourceBasis()).isEqualTo(sourceBasis);
+      assertThat(entryEvidenceInputs.upstreamPublication())
+          .isEqualTo(r2Technical.persistence());
+      CanonicalJsonCodec json = new CanonicalJsonCodec();
+      CanonicalArtifactPolicyRegistry policies =
+          SourceAnalysisTestPolicyRegistry.load(technicalPolicySet, json);
+      assertThat(entryEvidenceInputs.artifactPolicyRegistryRef().artifactId())
+          .isEqualTo(policies.reference().artifactId());
+      assertThat(entryEvidenceInputs.artifactPolicyRegistryRef().sha256())
+          .isEqualTo(policies.reference().sha256());
+      Object materialProduct = requiredNoArgMember(entryEvidenceInputs, "materialProduct");
+      assertThat(String.valueOf(materialProduct)).isEqualTo("ENTRY_EVIDENCE_V2");
+      Object entryEvidenceProfile =
+          requiredNoArgMember(entryEvidenceInputs, "entryEvidenceProfile");
+      assertThat(requiredNoArgMember(entryEvidenceProfile, "maxEntryUtf8Bytes"))
+          .isEqualTo(65_536L);
+      assertThat(requiredNoArgMember(entryEvidenceProfile, "maxPublicationUtf8Bytes"))
+          .isEqualTo(1_048_576L);
+      assertThat(requiredNoArgMember(entryEvidenceProfile, "maxEntries")).isEqualTo(64);
+
+      ArtifactStoreLimits limits =
+          new ArtifactStoreLimits(64, 256L * 1024L * 1024L, 512L * 1024L * 1024L, 4_096);
+      CanonicalAnalysisStepArtifactStore steps =
+          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, limits);
+      CanonicalModuleArtifactStore modules =
+          new FileSystemCanonicalModuleArtifactStore(store, json, policies, limits);
+      ArtifactControls entryEvidenceControls = artifactControls(entryEvidenceRequest);
+      EntryEvidenceReader reader = new EntryEvidenceReader(modules, steps);
+      EntryEvidenceReader.Directory directory =
+          reader.reopenV2(
+              entryEvidencePublication,
+              entryEvidenceRunId,
+              sourceBasis,
+              entryEvidenceControls);
+      JsonNode index =
+          JSON.readTree(
+              new String(
+                  directory.indexCanonicalJson().copyToByteArray(), StandardCharsets.UTF_8));
+      assertThat(index.path("schemaVersion").asText())
+          .isEqualTo(EntryEvidenceContract.V2_INDEX_SCHEMA);
+      assertThat(index.path("producer").asText()).isEqualTo(EntryEvidenceContract.V2_PRODUCER);
+      assertThat(index.path("header").path("sourceBasis")).isNotEmpty();
+      assertThat(index.path("header").path("v2PageContextCount").asInt()).isEqualTo(1);
+      assertThat(index.path("entries")).hasSize(1);
+      String entryId = index.path("entries").get(0).path("entryId").asText();
+      assertThat(entryId).isEqualTo(collectedSeeds.get(0).entryId());
+      assertThat(index.path("entries").get(0).path("file").asText())
+          .isEqualTo(EntryEvidenceContract.entryFileName(entryId));
+      assertThat(directory.entries()).hasSize(1);
+      JsonNode entryDocument =
+          JSON.readTree(
+              new String(
+                  directory.entries().get(0).canonicalJson().copyToByteArray(),
+                  StandardCharsets.UTF_8));
+      assertThat(entryDocument.path("schemaVersion").asText())
+          .isEqualTo(EntryEvidenceContract.V2_ENTRY_SCHEMA);
+      assertThat(entryDocument.path("producer").asText())
+          .isEqualTo(EntryEvidenceContract.V2_PRODUCER);
+      assertThat(entryDocument.path("entryId").asText()).isEqualTo(entryId);
+      assertThat(entryDocument.path("sourceBasis"))
+          .isEqualTo(index.path("header").path("sourceBasis"));
+      assertThat(entryDocument.path("upstream").path("applicationDiscovery")).isNotEmpty();
+      assertThat(entryDocument.path("upstream").path("navigationPublication")).isNotEmpty();
+      assertThat(entryDocument.path("upstream").path("persistencePublication")).isNotEmpty();
+      assertThat(entryDocument.path("upstream").path("frontendPublication")).isNotEmpty();
+      assertThat(entryDocument.path("java").path("methods"))
+          .anySatisfy(
+              method -> {
+                assertThat(method.path("bodyPresent").asBoolean()).isTrue();
+                assertThat(method.path("source").path("text").asText())
+                    .contains("return orderService.list();");
+              });
+      assertThat(entryDocument.path("persistence").path("bindings")).isEmpty();
+      assertThat(entryDocument.path("persistence").path("statements")).isEmpty();
+      assertThat(entryDocument.path("persistence").path("resources")).isEmpty();
+      assertThat(entryDocument.path("persistence").path("sqlAnalyses")).isEmpty();
+
+      JsonNode frontend = entryDocument.path("frontend");
+      assertThat(frontend.path("requestUses")).hasSize(1);
+      JsonNode requestUse = frontend.path("requestUses").get(0);
+      assertThat(requestUse.path("request").path("requestId").asText())
+          .isEqualTo("request:orders-list");
+      assertThat(requestUse.path("resolution").asText()).isEqualTo("MATCHED_UNIQUE");
+      assertThat(requestUse.path("pageContexts")).hasSize(1);
+      String contextId = requestUse.path("pageContexts").get(0).asText();
+      assertThat(frontend.path("pageContexts")).hasSize(1);
+      JsonNode pageContext = frontend.path("pageContexts").get(0);
+      assertThat(pageContext.path("contextId").asText()).isEqualTo(contextId);
+      assertThat(pageContext.path("pagePath").asText()).isEqualTo(frontendPagePath);
+      assertThat(pageContext.path("sourceSha256").asText())
+          .isEqualTo(r0FrontendPage.get().sha256().value());
+      assertThat(pageContext.path("instanceKey").asText()).isEqualTo("OrdersPage");
+      List<String> pageContextRequestIds = new ArrayList<>();
+      pageContext
+          .path("requestIds")
+          .forEach(value -> pageContextRequestIds.add(value.asText()));
+      assertThat(pageContextRequestIds).contains("request:orders-list");
+      JsonNode savedFileUnit = onlyFrontendUnitOfKind(frontend.path("units"), "FILE_FALLBACK");
+      assertFullFrontendFileUnit(
+          savedFileUnit, frontendPagePath, r0FrontendPage.get().sha256().value(), frontendSource);
+      JsonNode contextFileUnit =
+          onlyFrontendUnitOfKind(pageContext.path("sourceUnits"), "FILE_FALLBACK");
+      assertFrontendFileUnitMetadata(
+          contextFileUnit,
+          frontendPagePath,
+          r0FrontendPage.get().sha256().value(),
+          frontendSource);
+      assertThat(contextFileUnit.path("unitRef").asText())
+          .isEqualTo(savedFileUnit.path("sourceUnitId").asText());
+      assertThat(requestUse.path("sourceUnitIds").isArray()).isTrue();
+
+      String coverageJsonl =
+          new String(
+              directory.frontendCoverageCanonicalJsonl().copyToByteArray(),
+              StandardCharsets.UTF_8);
+      List<JsonNode> coverageRecords = new ArrayList<>();
+      for (String line : coverageJsonl.lines().toList()) {
+        coverageRecords.add(JSON.readTree(line));
+      }
+      JsonNode requestCoverage =
+          coverageRecords.stream()
+              .filter(record -> "REQUEST_COVERAGE".equals(record.path("recordType").asText()))
+              .map(record -> record.path("payload"))
+              .filter(payload -> "request:orders-list".equals(payload.path("requestId").asText()))
+              .findFirst()
+              .orElseThrow();
+      List<String> requestCoverageContexts = new ArrayList<>();
+      requestCoverage
+          .path("pageContexts")
+          .forEach(value -> requestCoverageContexts.add(value.asText()));
+      assertThat(requestCoverageContexts).contains(contextId);
+      assertFrontendFileUnitMetadataOrFull(
+          onlyFrontendUnitOfKind(requestCoverage.path("units"), "FILE_FALLBACK"),
+          frontendPagePath,
+          r0FrontendPage.get().sha256().value(),
+          frontendSource);
+      JsonNode contextCoverage =
+          coverageRecords.stream()
+              .filter(
+                  record ->
+                      "PAGE_CONTEXT_COVERAGE".equals(record.path("recordType").asText())
+                          && contextId.equals(record.path("payload").path("contextId").asText()))
+              .map(record -> record.path("payload"))
+              .findFirst()
+              .orElseThrow();
+      List<String> contextCoverageEntries = new ArrayList<>();
+      contextCoverage
+          .path("includedEntryIds")
+          .forEach(value -> contextCoverageEntries.add(value.asText()));
+      assertThat(contextCoverageEntries).contains(entryId);
+      assertFrontendFileUnitMetadataOrFull(
+          onlyFrontendUnitOfKind(contextCoverage.path("units"), "FILE_FALLBACK"),
+          frontendPagePath,
+          r0FrontendPage.get().sha256().value(),
+          frontendSource);
+
+      OntologyMaterialAdapter adapter =
+          new OntologyMaterialAdapter(modules, steps, () -> sourceBasis);
+      var corpus =
+          adapter.reopen(
+              new OntologyMaterialInput(
+                  entryEvidencePublication,
+                  entryEvidenceRunId,
+                  sourceBasis,
+                  entryEvidenceControls,
+                  EntryEvidenceContract.V2_ENTRY_SCHEMA));
+      assertThat(corpus.entryIds()).containsExactly(entryId);
+      assertThat(corpus.entry(entryId)).isEqualTo(entryDocument);
+
+      CanonicalArtifactPolicyRegistry sourcePolicies =
+          SourceAnalysisTestPolicyRegistry.load(selectedSourcePreparationPolicySet(), json);
+      CanonicalAnalysisStepArtifactStore sourceSteps =
+          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, sourcePolicies, limits);
+      CanonicalModuleArtifactStore sourceModules =
+          new FileSystemCanonicalModuleArtifactStore(store, json, sourcePolicies, limits);
+      Path preparedArchive = preparationWorkspace.resolve("prepared-source-archive");
+      var sourceReader = new org.sourceanalysis.app.analysis.inventory.SourcePreparationReader(
+          sourceModules, sourceSteps,
+          new org.sourceanalysis.app.capture.preparation.PreparedSourceArchive(preparedArchive));
+      Class<?> storesType = Class.forName(OntologyConfiguredRuntime.class.getName() + "$OpenedStores");
+      var storesConstructor = storesType.getDeclaredConstructors()[0];
+      storesConstructor.setAccessible(true);
+      Object ontologyStores = storesConstructor.newInstance(
+          store, preparedArchive, policies, policies, sourcePolicies, policies,
+          modules, steps, steps, sourceModules, sourceSteps, modules);
+      Method hydrate = OntologyConfiguredRuntime.class.getDeclaredMethod(
+          "hydrateTechnicalSupport", ProgramGraphsReference.class,
+          AnalysisStepPublicationReference.class, SelectedSourceBasis.class,
+          AnalysisStepPublicationReference.class,
+          org.sourceanalysis.app.analysis.inventory.SourcePreparationReader.class,
+          storesType, org.sourceanalysis.app.analysis.interpretation.ontology.OntologyEvidenceCorpus.class);
+      hydrate.setAccessible(true);
+      var hydrated = (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyEvidenceCorpus)
+          invokePrivate(hydrate, null, new ProgramGraphsReference(r1Technical.navigation()),
+              r2Technical.persistence(), sourceBasis, sourceBasis.preparedSource().publication(),
+              sourceReader, ontologyStores, corpus);
+      assertThat(hydrated.sourceSupport()).isPresent();
+      assertThat(hydrated.sourceSupport().orElseThrow().persistence())
+          .contains(r2PersistenceIndex);
+      assertThatThrownBy(() -> invokePrivate(hydrate, null,
+          new ProgramGraphsReference(r1Technical.navigation()), null, sourceBasis,
+          sourceBasis.preparedSource().publication(), sourceReader, ontologyStores, corpus))
+          .isInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(() -> invokePrivate(hydrate, null,
+          null, r2Technical.persistence(), sourceBasis, sourceBasis.preparedSource().publication(),
+          sourceReader, ontologyStores, corpus)).isInstanceOf(IllegalArgumentException.class);
+      AnalysisStepPublicationReference alternatePersistence =
+          RunStoreBootstrap.reopenAnalysisRunOutput(store, alternateR2RunId).orElseThrow()
+              .technicalOutput().persistence();
+      assertThat(alternatePersistence).isNotEqualTo(r2Technical.persistence());
+      assertThatThrownBy(() -> invokePrivate(hydrate, null,
+          new ProgramGraphsReference(r1Technical.navigation()), alternatePersistence, sourceBasis,
+          sourceBasis.preparedSource().publication(), sourceReader, ontologyStores, corpus))
+          .isInstanceOf(IllegalArgumentException.class);
+
+      assertConfiguredV2Handoff(
+          physicalRoot, runStore, preparedArchive, technicalPolicySet, entryEvidencePublication,
+          entryEvidenceRunId, entryEvidenceControls, sourceBasis,
+          new ProgramGraphsReference(r1Technical.navigation()), r2Technical.persistence(),
+          hydrated, entryId, frontendPagePath);
+
+      EntryEvidenceReader.EntryDocument entryDocumentPayload =
+          directory.entries().stream()
+              .filter(document -> document.entryId().equals(entryId))
+              .findFirst()
+              .orElseThrow();
+      byte[] expectedIndexBytes = directory.indexCanonicalJson().copyToByteArray();
+      byte[] expectedCoverageBytes =
+          directory.frontendCoverageCanonicalJsonl().copyToByteArray();
+      byte[] expectedEntryBytes = entryDocumentPayload.canonicalJson().copyToByteArray();
+      String expectedIndex = new String(expectedIndexBytes, StandardCharsets.UTF_8);
+      String expectedCoverage = new String(expectedCoverageBytes, StandardCharsets.UTF_8);
+      String expectedEntry = new String(expectedEntryBytes, StandardCharsets.UTF_8);
+      Map<String, String> beforeEntryEvidenceQueries = storeSnapshot(runStore);
+
+      CliResult queriedIndex =
+          executeConfiguredQueryWithoutTools(
+              entryEvidenceConfig,
+              "artifact",
+              entryEvidenceRunId.value(),
+              TechnicalOutputArtifactKey.ENTRY_EVIDENCE_INDEX.name(),
+              null,
+              expectedIndexBytes.length,
+              javaSessionOpens,
+              frontendToolRequests);
+      assertThat(queriedIndex.exitCode())
+          .withFailMessage("entry evidence index stderr=%s", queriedIndex.stderr())
+          .isZero();
+      assertThat(queriedIndex.stderr()).isEmpty();
+      assertThat(queriedIndex.stdout()).isEqualTo(expectedIndex);
+
+      CliResult queriedCoverage =
+          executeConfiguredQueryWithoutTools(
+              entryEvidenceConfig,
+              "artifact",
+              entryEvidenceRunId.value(),
+              TechnicalOutputArtifactKey.FRONTEND_EVIDENCE_COVERAGE.name(),
+              null,
+              expectedCoverageBytes.length,
+              javaSessionOpens,
+              frontendToolRequests);
+      assertThat(queriedCoverage.exitCode())
+          .withFailMessage("frontend evidence coverage stderr=%s", queriedCoverage.stderr())
+          .isZero();
+      assertThat(queriedCoverage.stderr()).isEmpty();
+      assertThat(queriedCoverage.stdout()).isEqualTo(expectedCoverage);
+
+      CliResult queriedEntry =
+          executeConfiguredQueryWithoutTools(
+              entryEvidenceConfig,
+              "artifact",
+              entryEvidenceRunId.value(),
+              TechnicalOutputArtifactKey.ENTRY_EVIDENCE.name(),
+              entryId,
+              expectedEntryBytes.length,
+              javaSessionOpens,
+              frontendToolRequests);
+      assertThat(queriedEntry.exitCode())
+          .withFailMessage("entry evidence entry stderr=%s", queriedEntry.stderr())
+          .isZero();
+      assertThat(queriedEntry.stderr()).isEmpty();
+      assertThat(queriedEntry.stdout()).isEqualTo(expectedEntry);
+
+      CliResult inspectedEntryEvidence =
+          executeConfiguredQueryWithoutTools(
+              entryEvidenceConfig,
+              "inspect",
+              entryEvidenceRunId.value(),
+              null,
+              javaSessionOpens,
+              frontendToolRequests);
+      assertThat(inspectedEntryEvidence.exitCode())
+          .withFailMessage("entry evidence inspect stderr=%s", inspectedEntryEvidence.stderr())
+          .isZero();
+      assertThat(inspectedEntryEvidence.stderr()).isEmpty();
+      assertThat(inspectedEntryEvidence.stdout())
+          .contains(
+              "runId=" + entryEvidenceRunId.value(),
+              "lifecycle=FINISHED",
+              "continuationStatus=READY",
+              "availableOutput=ENTRY_EVIDENCE",
+              "availableOutput=ENTRY_EVIDENCE_INDEX",
+              "availableOutput=FRONTEND_EVIDENCE_COVERAGE");
+
+      Map<String, String> beforeEntryEvidenceJsonInspect = storeSnapshot(runStore);
+      CliResult inspectedEntryEvidenceJson =
+          execute(
+              entryEvidenceConfig,
+              "inspect",
+              "--run",
+              entryEvidenceRunId.value(),
+              "--format",
+              "json");
+      JsonNode entryEvidenceJson = JSON.readTree(inspectedEntryEvidenceJson.stdout());
+      List<String> entryEvidenceGroups = new ArrayList<>();
+      entryEvidenceJson
+          .path("outputs")
+          .path("availableOutputGroups")
+          .forEach(value -> entryEvidenceGroups.add(value.asText()));
+      JsonNode entryEvidenceQueryableKeys =
+          entryEvidenceJson.path("outputs").path("queryableKeys");
+      List<JsonNode> entryEvidenceQueryableKeyNodes = new ArrayList<>();
+      entryEvidenceQueryableKeys.forEach(entryEvidenceQueryableKeyNodes::add);
+      List<String> entryEvidenceQueryableKeyNames = new ArrayList<>();
+      entryEvidenceQueryableKeyNodes.forEach(
+          value -> entryEvidenceQueryableKeyNames.add(value.path("key").asText()));
+      JsonNode entryEvidenceKey =
+          entryEvidenceQueryableKeyNodes.stream()
+              .filter(value -> "ENTRY_EVIDENCE".equals(value.path("key").asText()))
+              .findFirst()
+              .orElseThrow();
+      assertThat(inspectedEntryEvidenceJson.exitCode())
+          .withFailMessage("entry evidence JSON inspect stderr=%s", inspectedEntryEvidenceJson.stderr())
+          .isZero();
+      assertThat(inspectedEntryEvidenceJson.stderr()).isEmpty();
+      assertThat(entryEvidenceJson.path("schemaVersion").asText())
+          .isEqualTo("source-analysis-command-result-v1");
+      assertThat(entryEvidenceJson.path("operation").asText()).isEqualTo("inspect");
+      assertThat(entryEvidenceJson.path("stage").asText()).isEqualTo("ASSEMBLE_MATERIALS");
+      assertThat(entryEvidenceJson.path("runId").asText()).isEqualTo(entryEvidenceRunId.value());
+      assertThat(entryEvidenceJson.path("lifecycleState").asText()).isEqualTo("FINISHED");
+      assertThat(entryEvidenceJson.path("technical").path("inspectionStatus").asText())
+          .isEqualTo("CHECKS_COMPLETE");
+      assertThat(entryEvidenceJson.path("technical").path("continuationStatus").asText())
+          .isEqualTo("READY");
+      assertThat(entryEvidenceJson.path("technical").path("materialProduct").asText())
+          .isEqualTo("ENTRY_EVIDENCE_V2");
+      assertThat(entryEvidenceGroups).containsExactlyElementsOf(availableOutputNames);
+      assertThat(entryEvidenceQueryableKeyNodes).hasSize(3);
+      assertThat(entryEvidenceQueryableKeyNodes)
+          .allSatisfy(value -> assertThat(value.isObject()).isTrue());
+      assertThat(entryEvidenceQueryableKeyNames)
+          .containsExactlyInAnyOrder(
+              "ENTRY_EVIDENCE_INDEX", "FRONTEND_EVIDENCE_COVERAGE", "ENTRY_EVIDENCE");
+      assertThat(entryEvidenceKey.path("requiresEntryId").asBoolean()).isTrue();
+      assertThat(entryEvidenceJson.hasNonNull("semanticReview")).isFalse();
+      assertThat(entryEvidenceJson.hasNonNull("admission")).isFalse();
+      assertThat(entryEvidenceJson.hasNonNull("contract")).isFalse();
+      assertThat(entryEvidenceJson.toString()).doesNotContain(physicalRoot.toString());
+      assertThat(storeSnapshot(runStore)).isEqualTo(beforeEntryEvidenceJsonInspect);
+      assertThat(storeSnapshot(runStore)).isEqualTo(beforeEntryEvidenceQueries);
+
+      String wrongEntryId =
+          "entry:" + (entryId.charAt(6) == '0' ? '1' : '0') + entryId.substring(7);
+      List<String> invalidEntryIds = new ArrayList<>();
+      invalidEntryIds.add(null);
+      invalidEntryIds.add(wrongEntryId);
+      invalidEntryIds.add("../" + entryId);
+      for (String invalidEntryId : invalidEntryIds) {
+        CliResult rejectedEntry =
+            executeConfiguredQueryWithoutTools(
+                entryEvidenceConfig,
+                "artifact",
+                entryEvidenceRunId.value(),
+                TechnicalOutputArtifactKey.ENTRY_EVIDENCE.name(),
+                invalidEntryId,
+                expectedEntryBytes.length,
+                javaSessionOpens,
+                frontendToolRequests);
+        assertThat(rejectedEntry.exitCode()).isNotZero();
+        assertThat(rejectedEntry.stdout()).isEmpty();
+        assertThat(rejectedEntry.stderr()).doesNotContain(expectedEntry);
+      }
+      assertThat(storeSnapshot(runStore)).isEqualTo(beforeEntryEvidenceQueries);
+      assertThat(javaSessionOpens).hasValue(1);
+      assertThat(frontendToolRequests).hasValue(1);
+
+      SelectedSourceBasis wrongR0Basis =
+          new SelectedSourceBasis(
+              SelectedSourceBasis.Kind.PREPARED_V1,
+              sourceBasis.preparedSource(),
+              null,
+              sourceBasis.snapshotId(),
+              digest('e'));
+      assertThatThrownBy(
+              () ->
+                  reader.reopenV2(
+                      entryEvidencePublication,
+                      entryEvidenceRunId,
+                      wrongR0Basis,
+                      entryEvidenceControls))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("ENTRY_EVIDENCE_READER_INVALID");
+      assertThatThrownBy(
+              () ->
+                  new OntologyMaterialAdapter(modules, steps, () -> sourceBasis)
+                      .reopen(
+                          new OntologyMaterialInput(
+                              entryEvidencePublication,
+                              entryEvidenceRunId,
+                              wrongR0Basis,
+                              entryEvidenceControls,
+                              EntryEvidenceContract.V2_ENTRY_SCHEMA)))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("ONTOLOGY_MATERIAL_INVALID");
+
+      Path entryCapacityConfig =
+          writeEntryEvidenceCapacityConfig(
+              entryEvidenceConfig, "entry-evidence-entry-capacity.yaml", 1L, 1_048_576L, 64);
+      CliResult entryCapacityFailure =
+          execute(
+              entryCapacityConfig,
+              "assemble-materials",
+              "--persistence-run",
+              r2RunId.value(),
+              "--product",
+              "entry-evidence-v2",
+              "--format",
+              "json");
+      JsonNode entryFailure =
+          assertCapacityFailureEnvelope(
+              entryCapacityFailure,
+              3,
+              1L,
+              entryId,
+              "ENTRY_EVIDENCE_ENTRY_BYTE_LIMIT_EXCEEDED");
+      String capacityFailedRunId = entryFailure.path("runId").asText();
+      Map<String, String> beforeCapacityInspect = storeSnapshot(runStore);
+      CliResult inspectedCapacityFailure =
+          execute(
+              entryCapacityConfig,
+              "inspect",
+              "--run",
+              capacityFailedRunId,
+              "--format",
+              "json");
+      JsonNode inspectedFailure =
+          assertCapacityFailureEnvelope(
+              inspectedCapacityFailure,
+              0,
+              1L,
+              entryId,
+              "ENTRY_EVIDENCE_ENTRY_BYTE_LIMIT_EXCEEDED");
+      assertThat(inspectedFailure.path("lifecycleState").asText()).isEqualTo("FAILED");
+      assertThat(storeSnapshot(runStore)).isEqualTo(beforeCapacityInspect);
+      Path privateFailure = runStore.resolve("analysis-runs").resolve(capacityFailedRunId)
+          .resolve("technical-entry-evidence-failure.json");
+      byte[] originalFailure = Files.readAllBytes(privateFailure);
+      try {
+        for (String changedField : List.of("requestSha256", "actual")) {
+          ObjectNode tampered = (ObjectNode) JSON.readTree(originalFailure);
+          if (changedField.equals("requestSha256")) tampered.put(changedField, "0".repeat(64));
+          else tampered.put(changedField, tampered.path(changedField).asLong() + 1);
+          Files.write(privateFailure, new CanonicalJsonCodec().encodeCanonical(tampered).copyToByteArray());
+          CliResult rejected = execute(entryCapacityConfig, "inspect", "--run", capacityFailedRunId, "--format", "json");
+          assertThat(rejected.exitCode()).isEqualTo(2);
+          assertThat(rejected.stdout()).isEmpty();
+          assertThat(rejected.stderr()).doesNotContain(privateFailure.toString());
+        }
+      } finally {
+        Files.write(privateFailure, originalFailure);
+      }
+      try (RunStoreHandle capacityStore = RunStoreBootstrap.open(runStore)) {
+        AnalysisRunId failedRunId = AnalysisRunId.parse(capacityFailedRunId);
+        assertThat(RunStoreBootstrap.reopenAnalysisRun(capacityStore, failedRunId).lifecycleState())
+            .isEqualTo(AnalysisRunLifecycleState.FAILED);
+        AnalysisRunOutput failedOutput =
+            RunStoreBootstrap.reopenAnalysisRunOutput(capacityStore, failedRunId).orElseThrow();
+        AnalysisRunRequest failedRequest =
+            RunStoreBootstrap.reopenPersistedAnalysisRunRequest(capacityStore, failedRunId)
+                .request();
+        assertThat(failedOutput.sourceRunId()).isEqualTo(r0RunId);
+        assertThat(failedOutput.selectedSourceBasis()).isEqualTo(sourceBasis);
+        assertThat(failedOutput.technicalOutput().upstreamPublication())
+            .isEqualTo(r2Technical.persistence());
+        assertThat(failedOutput.technicalOutput().entryEvidence()).isNull();
+        assertThat(failedOutput.technicalOutput().readingMaterials()).isNull();
+        assertThat(failedRequest.technicalAnalysisInputs().materialProduct())
+            .isEqualTo(AnalysisRunRequest.MaterialProduct.ENTRY_EVIDENCE_V2);
+        assertThat(failedOutput.technicalOutput().availableOutputs())
+            .doesNotContain(
+                TechnicalOutputArtifactKey.ENTRY_EVIDENCE,
+                TechnicalOutputArtifactKey.ENTRY_EVIDENCE_INDEX,
+                TechnicalOutputArtifactKey.FRONTEND_EVIDENCE_COVERAGE);
+
+        // Projection-only check: the saved fixture has one entry, so do not persist a made-up
+        // count failure or claim that this run passed through the count exception branch.
+        ObjectNode countObservation = JSON.createObjectNode()
+            .put("reasonCode", "ENTRY_EVIDENCE_ENTRY_COUNT_LIMIT_EXCEEDED")
+            .put("limit", 1).put("actual", 2).put("unit", "ENTRIES");
+        Class<?> configType = Class.forName(
+            TechnicalAnalysisConfiguredRuntime.class.getName() + "$Configuration");
+        Method writeCapacityJson = configType.getDeclaredMethod("writeCapacityJson",
+            String.class, AnalysisRunReference.class, TechnicalRunOutput.class,
+            AnalysisRunRequest.MaterialProduct.class, ObjectNode.class, PrintWriter.class);
+        writeCapacityJson.setAccessible(true);
+        ByteArrayOutputStream countOutput = new ByteArrayOutputStream();
+        invokePrivate(writeCapacityJson, null, "inspect",
+            RunStoreBootstrap.reopenAnalysisRun(capacityStore, failedRunId),
+            failedOutput.technicalOutput(), failedRequest.technicalAnalysisInputs().materialProduct(), countObservation,
+            new PrintWriter(countOutput, true, StandardCharsets.UTF_8));
+        JsonNode countSummary = JSON.readTree(countOutput.toString(StandardCharsets.UTF_8));
+        assertThat(countSummary.at("/technical/capacityFailure")).isEqualTo(countObservation);
+        assertThat(countSummary.at("/outputs/queryableKeys")).isEmpty();
+        assertThat(countSummary.toString()).doesNotContain(physicalRoot.toString());
+      }
+
+      long publicationCapacity = expectedEntryBytes.length
+          + (directory.indexCanonicalJson().size()
+              + directory.frontendCoverageCanonicalJsonl().size()) / 2L;
+      Path publicationCapacityConfig =
+          writeEntryEvidenceCapacityConfig(
+              entryEvidenceConfig, "entry-evidence-publication-capacity.yaml",
+              publicationCapacity, publicationCapacity, 64);
+      CliResult publicationCapacityFailure =
+          execute(
+              publicationCapacityConfig,
+              "assemble-materials",
+              "--persistence-run",
+              r2RunId.value(),
+              "--product",
+              "entry-evidence-v2",
+              "--format",
+              "json");
+      JsonNode publicationFailure = assertCapacityFailureEnvelope(
+          publicationCapacityFailure,
+          3,
+          publicationCapacity,
+          null,
+          "ENTRY_EVIDENCE_PUBLICATION_BYTE_LIMIT_EXCEEDED");
+      CliResult inspectedPublicationFailure = execute(
+          publicationCapacityConfig, "inspect", "--run",
+          publicationFailure.path("runId").asText(), "--format", "json");
+      JsonNode publicationFailureOnDisk = assertCapacityFailureEnvelope(
+          inspectedPublicationFailure, 0, publicationCapacity, null,
+          "ENTRY_EVIDENCE_PUBLICATION_BYTE_LIMIT_EXCEEDED");
+      assertThat(publicationFailureOnDisk.path("lifecycleState").asText()).isEqualTo("FAILED");
+      assertThat(publicationFailureOnDisk.at("/technical/capacityFailure"))
+          .isEqualTo(publicationFailure.at("/technical/capacityFailure"));
+
+      long exactPublicationBytes = (long) expectedIndexBytes.length
+          + expectedCoverageBytes.length + expectedEntryBytes.length;
+      Path exactCapacityConfig = writeEntryEvidenceCapacityConfig(
+          entryEvidenceConfig, "entry-evidence-exact-capacity.yaml",
+          expectedEntryBytes.length, exactPublicationBytes, 1);
+      CliResult exactCapacity = execute(
+          exactCapacityConfig, "assemble-materials", "--persistence-run", r2RunId.value(),
+          "--product", "entry-evidence-v2", "--format", "json");
+      assertThat(exactCapacity.exitCode()).withFailMessage("stderr=%s", exactCapacity.stderr()).isZero();
+      assertThat(JSON.readTree(exactCapacity.stdout()).path("lifecycleState").asText())
+          .isEqualTo("FINISHED");
+    }
   }
 
   @Test
@@ -3002,9 +4442,8 @@ class TechnicalAnalysisSourceAdmissionTest {
             preparationWorkspace.resolve("prepared-source-archive"),
             compilationInput.compilationInput(),
             fakeToolchain.jdtInstallation(),
-            V3_TECHNICAL_POLICY_SET,
+            writeTechnicalPolicySet(),
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
     Path launchMarkers =
         physicalRoot.resolve("frontend-config-identity-unexpected-tool-starts.log");
     Path nodeExecutable = physicalRoot.resolve("frontend-config-identity-node");
@@ -3021,7 +4460,7 @@ class TechnicalAnalysisSourceAdmissionTest {
         "/jshERP-boot",
         "/jshERP-boot",
         List.of("vue.config.js"));
-    AnalysisRunRequest queuedRequest = collectFrontendRequestFromConfiguredRuntime(technicalConfig);
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     AnalysisRunRequest.TechnicalAnalysisInputs queuedInputs =
         queuedRequest.technicalAnalysisInputs();
     assertThat(queuedRequest.selectedSourceBasis().snapshotId().value()).isEqualTo(sourceVersion);
@@ -3039,7 +4478,7 @@ class TechnicalAnalysisSourceAdmissionTest {
         "/jshERP-boot",
         List.of("vue.config.js", "public/index.html"));
     AnalysisRunRequest requestAfterConfigurationChange =
-        collectFrontendRequestFromConfiguredRuntime(technicalConfig);
+        collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(requestAfterConfigurationChange.selectedSourceBasis())
         .isEqualTo(queuedRequest.selectedSourceBasis());
     assertThat(requestAfterConfigurationChange.technicalAnalysisInputs().toolchainRef())
@@ -3052,7 +4491,7 @@ class TechnicalAnalysisSourceAdmissionTest {
 
     AnalysisRunReference queuedRun;
     try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
-      queuedRun = queueConfiguredCollectFrontendRun(technicalConfig, store, queuedRequest);
+      queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, queuedRequest);
     }
     assertThat(queuedRun.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.QUEUED);
     Map<String, String> storeBeforeAttempt = storeSnapshot(runStore);
@@ -3063,16 +4502,13 @@ class TechnicalAnalysisSourceAdmissionTest {
     int exitCode =
         TechnicalAnalysisConfiguredRuntime.execute(
             technicalConfig,
-            "collect-frontend",
+            "collect-code",
             List.of("--run", queuedRun.runId().value()),
             new PrintWriter(outputBytes, true, StandardCharsets.UTF_8),
             new PrintWriter(errorBytes, true, StandardCharsets.UTF_8),
             environment -> {
               sessionOpenCount.incrementAndGet();
               return emptyCatalogSession(environment);
-            },
-            () -> {
-              throw new AssertionError("frontend syntax tool must not start before admission");
             });
     Map<String, String> storeAfterAttempt = storeSnapshot(runStore);
 
@@ -3175,9 +4611,8 @@ class TechnicalAnalysisSourceAdmissionTest {
             preparationWorkspace.resolve("prepared-source-archive"),
             compilationInput.compilationInput(),
             fakeToolchain.jdtInstallation(),
-            V3_TECHNICAL_POLICY_SET,
+            writeTechnicalPolicySet(),
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
     Path launchMarkers = physicalRoot.resolve("frontend-node-identity-tool-starts.log");
     Path nodeExecutable = physicalRoot.resolve("frontend-node-identity-node");
     writeMarkerScript(nodeExecutable, "node-before-change", launchMarkers);
@@ -3192,14 +4627,14 @@ class TechnicalAnalysisSourceAdmissionTest {
         "/jshERP-boot",
         "/jshERP-boot");
 
-    AnalysisRunRequest queuedRequest = collectFrontendRequestFromConfiguredRuntime(technicalConfig);
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     AnalysisRunRequest.TechnicalAnalysisInputs queuedInputs =
         queuedRequest.technicalAnalysisInputs();
     assertThat(queuedRequest.selectedSourceBasis().snapshotId().value()).isEqualTo(sourceVersion);
 
     AnalysisRunReference queuedRun;
     try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
-      queuedRun = queueConfiguredCollectFrontendRun(technicalConfig, store, queuedRequest);
+      queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, queuedRequest);
     }
     assertThat(queuedRun.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.QUEUED);
 
@@ -3214,7 +4649,7 @@ class TechnicalAnalysisSourceAdmissionTest {
         .isNotEqualTo(sha256Hex(nodeBytesBefore));
 
     AnalysisRunRequest requestAfterNodeChange =
-        collectFrontendRequestFromConfiguredRuntime(technicalConfig);
+        collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(requestAfterNodeChange.selectedSourceBasis())
         .isEqualTo(queuedRequest.selectedSourceBasis());
     assertThat(requestAfterNodeChange.technicalAnalysisInputs().toolchainRef())
@@ -3233,16 +4668,13 @@ class TechnicalAnalysisSourceAdmissionTest {
     int exitCode =
         TechnicalAnalysisConfiguredRuntime.execute(
             technicalConfig,
-            "collect-frontend",
+            "collect-code",
             List.of("--run", queuedRun.runId().value()),
             new PrintWriter(outputBytes, true, StandardCharsets.UTF_8),
             new PrintWriter(errorBytes, true, StandardCharsets.UTF_8),
             environment -> {
               sessionOpenCount.incrementAndGet();
               return emptyCatalogSession(environment);
-            },
-            () -> {
-              throw new AssertionError("frontend syntax tool must not start before admission");
             });
     Map<String, String> storeAfterAttempt = storeSnapshot(runStore);
 
@@ -3333,9 +4765,8 @@ class TechnicalAnalysisSourceAdmissionTest {
             preparationWorkspace.resolve("prepared-source-archive"),
             compilationInput.compilationInput(),
             fakeToolchain.jdtInstallation(),
-            V3_TECHNICAL_POLICY_SET,
+            writeTechnicalPolicySet(),
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
     Path nodeExecutable = physicalRoot.resolve("frontend-tool-content-node");
     Files.writeString(
         nodeExecutable, "test-owned Node bytes; never execute\n", StandardCharsets.UTF_8);
@@ -3353,56 +4784,60 @@ class TechnicalAnalysisSourceAdmissionTest {
     Path frameworkHelper = Path.of("tools/frontend-syntax-helper/main.cjs").toAbsolutePath();
     Path frameworkLockfile =
         Path.of("tools/frontend-syntax-helper/package-lock.json").toAbsolutePath();
-    Path frameworkHome = physicalRoot.resolve("frontend-tool-content-framework");
-    Path helperCopy = frameworkHome.resolve("tools/frontend-syntax-helper/main.cjs");
-    Path lockfileCopy = frameworkHome.resolve("tools/frontend-syntax-helper/package-lock.json");
-    Files.createDirectories(helperCopy.getParent());
+    Path helperCopy = physicalRoot.resolve("frontend-tool-content-main-copy.cjs");
+    Path lockfileCopy = physicalRoot.resolve("frontend-tool-content-lock-copy.json");
     Files.copy(frameworkHelper, helperCopy);
     Files.copy(frameworkLockfile, lockfileCopy);
-    String previousFrameworkHome = System.getProperty("sourceanalysis.framework.home");
-    try {
-      // The production request seam reads the framework-owned helper/lockfile through this
-      // explicit test home, allowing the v3 frontend run to observe content identity changes.
-      System.setProperty("sourceanalysis.framework.home", frameworkHome.toString());
-      AnalysisRunRequest fixedPathRequest =
-          collectFrontendRequestFromConfiguredRuntime(technicalConfig);
-      byte[] originalHelper = Files.readAllBytes(helperCopy);
-      byte[] originalLockfile = Files.readAllBytes(lockfileCopy);
+    byte[] originalHelper = Files.readAllBytes(helperCopy);
+    byte[] originalLockfile = Files.readAllBytes(lockfileCopy);
 
-      Files.writeString(
-          helperCopy,
-          "\n// changed helper identity fixture\n",
-          StandardCharsets.UTF_8,
-          java.nio.file.StandardOpenOption.APPEND);
-      AnalysisRunRequest changedHelperRequest =
-          collectFrontendRequestFromConfiguredRuntime(technicalConfig);
-      assertThat(changedHelperRequest.technicalAnalysisInputs().toolchainRef())
-          .isNotEqualTo(fixedPathRequest.technicalAnalysisInputs().toolchainRef());
-      assertThat(changedHelperRequest.technicalAnalysisInputs().technicalProfileRef())
-          .isEqualTo(fixedPathRequest.technicalAnalysisInputs().technicalProfileRef());
+    AnalysisRunRequest fixedPathRequest = collectRequestFromConfiguredRuntime(technicalConfig);
+    FrontendToolIdentity copiedFrameworkIdentity =
+        FrontendToolIdentity.fromFiles(nodeExecutable, helperCopy, lockfileCopy);
+    AnalysisRunRequest copiedIdentityRequest =
+        collectRequestFromConfiguredRuntime(technicalConfig, copiedFrameworkIdentity);
+    assertThat(copiedIdentityRequest.selectedSourceBasis())
+        .isEqualTo(fixedPathRequest.selectedSourceBasis());
+    assertThat(copiedIdentityRequest.technicalAnalysisInputs().toolchainRef())
+        .isEqualTo(fixedPathRequest.technicalAnalysisInputs().toolchainRef());
+    assertThat(copiedIdentityRequest.technicalAnalysisInputs().technicalProfileRef())
+        .isEqualTo(fixedPathRequest.technicalAnalysisInputs().technicalProfileRef());
 
-      Files.write(helperCopy, originalHelper);
-      Files.writeString(
-          lockfileCopy, "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
-      AnalysisRunRequest changedLockfileRequest =
-          collectFrontendRequestFromConfiguredRuntime(technicalConfig);
-      assertThat(changedLockfileRequest.technicalAnalysisInputs().toolchainRef())
-          .isNotEqualTo(fixedPathRequest.technicalAnalysisInputs().toolchainRef());
-      assertThat(changedLockfileRequest.technicalAnalysisInputs().technicalProfileRef())
-          .isEqualTo(fixedPathRequest.technicalAnalysisInputs().technicalProfileRef());
+    Files.write(helperCopy, originalHelper);
+    Files.writeString(
+        helperCopy,
+        "\n// changed helper identity fixture\n",
+        StandardCharsets.UTF_8,
+        java.nio.file.StandardOpenOption.APPEND);
+    FrontendToolIdentity changedHelperIdentity =
+        FrontendToolIdentity.fromFiles(nodeExecutable, helperCopy, lockfileCopy);
+    AnalysisRunRequest changedHelperRequest =
+        collectRequestFromConfiguredRuntime(technicalConfig, changedHelperIdentity);
+    assertThat(changedHelperRequest.technicalAnalysisInputs().toolchainRef())
+        .isNotEqualTo(fixedPathRequest.technicalAnalysisInputs().toolchainRef());
+    assertThat(changedHelperRequest.technicalAnalysisInputs().technicalProfileRef())
+        .isEqualTo(fixedPathRequest.technicalAnalysisInputs().technicalProfileRef());
 
-      String savedRequestInputs =
-          JSON.writeValueAsString(fixedPathRequest.technicalAnalysisInputs());
-      assertThat(savedRequestInputs)
-          .doesNotContain(
-              frameworkHome.toString(), frameworkHelper.toString(), frameworkLockfile.toString());
-    } finally {
-      if (previousFrameworkHome == null) {
-        System.clearProperty("sourceanalysis.framework.home");
-      } else {
-        System.setProperty("sourceanalysis.framework.home", previousFrameworkHome);
-      }
-    }
+    Files.write(helperCopy, originalHelper);
+    Files.write(lockfileCopy, originalLockfile);
+    Files.writeString(
+        lockfileCopy, "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
+    FrontendToolIdentity changedLockfileIdentity =
+        FrontendToolIdentity.fromFiles(nodeExecutable, helperCopy, lockfileCopy);
+    AnalysisRunRequest changedLockfileRequest =
+        collectRequestFromConfiguredRuntime(technicalConfig, changedLockfileIdentity);
+    assertThat(changedLockfileRequest.technicalAnalysisInputs().toolchainRef())
+        .isNotEqualTo(fixedPathRequest.technicalAnalysisInputs().toolchainRef());
+    assertThat(changedLockfileRequest.technicalAnalysisInputs().technicalProfileRef())
+        .isEqualTo(fixedPathRequest.technicalAnalysisInputs().technicalProfileRef());
+
+    String savedRequestInputs = JSON.writeValueAsString(fixedPathRequest.technicalAnalysisInputs());
+    assertThat(savedRequestInputs)
+        .doesNotContain(
+            frameworkHelper.toString(),
+            frameworkLockfile.toString(),
+            helperCopy.toString(),
+            lockfileCopy.toString());
   }
 
   @Test
@@ -3482,9 +4917,8 @@ class TechnicalAnalysisSourceAdmissionTest {
             preparationWorkspace.resolve("prepared-source-archive"),
             compilationInput.compilationInput(),
             fakeToolchain.jdtInstallation(),
-            V3_TECHNICAL_POLICY_SET,
+            writeTechnicalPolicySet(),
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
     Path launchMarkers = physicalRoot.resolve("frontend-identity-unexpected-tool-starts.log");
     Path nodeExecutable = physicalRoot.resolve("frontend-identity-node");
     writeMarkerScript(nodeExecutable, "node", launchMarkers);
@@ -3499,7 +4933,7 @@ class TechnicalAnalysisSourceAdmissionTest {
         "https://api.example.test",
         "/jshERP-boot",
         "/jshERP-boot");
-    AnalysisRunRequest queuedRequest = collectFrontendRequestFromConfiguredRuntime(technicalConfig);
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(queuedRequest.selectedSourceBasis().snapshotId().value()).isEqualTo(sourceVersion);
     AnalysisRunRequest.TechnicalAnalysisInputs queuedInputs =
         queuedRequest.technicalAnalysisInputs();
@@ -3515,7 +4949,7 @@ class TechnicalAnalysisSourceAdmissionTest {
         "/jshERP-boot",
         "/jshERP-boot");
     AnalysisRunRequest requestAfterRootChange =
-        collectFrontendRequestFromConfiguredRuntime(technicalConfig);
+        collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(requestAfterRootChange.technicalAnalysisInputs().technicalProfileRef())
         .isNotEqualTo(queuedInputs.technicalProfileRef());
 
@@ -3530,7 +4964,7 @@ class TechnicalAnalysisSourceAdmissionTest {
         "/jshERP-boot",
         "/jshERP-boot");
     AnalysisRunRequest requestAfterAliasChange =
-        collectFrontendRequestFromConfiguredRuntime(technicalConfig);
+        collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(requestAfterAliasChange.technicalAnalysisInputs().technicalProfileRef())
         .isNotEqualTo(queuedInputs.technicalProfileRef());
 
@@ -3545,11 +4979,9 @@ class TechnicalAnalysisSourceAdmissionTest {
         "/api-v2",
         "/boot-v2");
     AnalysisRunRequest requestAfterMappingChange =
-        collectFrontendRequestFromConfiguredRuntime(technicalConfig);
-    // HTTP address mappings belong to the later R4 assembly profile; they are not part of the
-    // independent R1 frontend technical identity.
+        collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(requestAfterMappingChange.technicalAnalysisInputs().technicalProfileRef())
-        .isEqualTo(queuedInputs.technicalProfileRef());
+        .isNotEqualTo(queuedInputs.technicalProfileRef());
 
     writeEnabledFrontendSettings(
         technicalConfig,
@@ -3562,7 +4994,7 @@ class TechnicalAnalysisSourceAdmissionTest {
         "/api-v2",
         "/boot-v2");
     AnalysisRunRequest requestAfterFrontendChange =
-        collectFrontendRequestFromConfiguredRuntime(technicalConfig);
+        collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(requestAfterFrontendChange.selectedSourceBasis())
         .isEqualTo(queuedRequest.selectedSourceBasis());
     assertThat(requestAfterFrontendChange.technicalAnalysisInputs().toolchainRef())
@@ -3573,7 +5005,7 @@ class TechnicalAnalysisSourceAdmissionTest {
 
     AnalysisRunReference queuedRun;
     try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
-      queuedRun = queueConfiguredCollectFrontendRun(technicalConfig, store, queuedRequest);
+      queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, queuedRequest);
     }
     assertThat(queuedRun.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.QUEUED);
     Map<String, String> storeBeforeAttempt = storeSnapshot(runStore);
@@ -3584,16 +5016,13 @@ class TechnicalAnalysisSourceAdmissionTest {
     int exitCode =
         TechnicalAnalysisConfiguredRuntime.execute(
             technicalConfig,
-            "collect-frontend",
+            "collect-code",
             List.of("--run", queuedRun.runId().value()),
             new PrintWriter(outputBytes, true, StandardCharsets.UTF_8),
             new PrintWriter(errorBytes, true, StandardCharsets.UTF_8),
             environment -> {
               sessionOpenCount.incrementAndGet();
               return emptyCatalogSession(environment);
-            },
-            () -> {
-              throw new AssertionError("frontend syntax tool must not start before admission");
             });
     Map<String, String> storeAfterAttempt = storeSnapshot(runStore);
 
@@ -3628,14 +5057,276 @@ class TechnicalAnalysisSourceAdmissionTest {
   }
 
   @Test
-  void v3FrontendFailureDoesNotMutateSavedBackendRun() throws Exception {
+  void readyCollectCodePersistsEnabledFrontendLinkAndControllerServiceInStep03() throws Exception {
+    Path physicalRoot = temporaryDirectory.toRealPath();
+    Path sourceRoot = Files.createDirectory(physicalRoot.resolve("controller-service-r1-source"));
+    writeReadySource(sourceRoot, "ControllerService");
+    String controllerServiceSource =
+        """
+        package fixture;
+
+        import org.springframework.web.bind.annotation.GetMapping;
+        import org.springframework.web.bind.annotation.RequestMapping;
+
+        @RequestMapping("/orders")
+        final class Controller {
+          private final OrderService orderService = new OrderService();
+          @GetMapping("/list")
+          public String list() { return orderService.list(); }
+        }
+
+        final class OrderService {
+          String list() { return "ok"; }
+        }
+        """;
+    Files.writeString(
+        sourceRoot.resolve("src/main/java/fixture/Entry.java"),
+        controllerServiceSource,
+        StandardCharsets.UTF_8);
+    String frontendSource =
+        """
+        <template><button @click="load">load</button></template>
+        <script>
+        export default {
+          name: "OrdersPage",
+          methods: {
+            load() { return this.$http.get('/orders/list'); }
+          }
+        };
+        </script>
+        """;
+    String frontendPagePath = "web/src/pages/Orders.vue";
+    Path frontendPage = sourceRoot.resolve(frontendPagePath);
+    Files.createDirectories(frontendPage.getParent());
+    Files.writeString(frontendPage, frontendSource, StandardCharsets.UTF_8);
+    Files.writeString(
+        sourceRoot.resolve("pom.xml"),
+        """
+        <project xmlns="http://maven.apache.org/POM/4.0.0">
+          <modelVersion>4.0.0</modelVersion>
+          <groupId>fixture.technical</groupId>
+          <artifactId>controller-service-r1</artifactId>
+          <version>1.0</version>
+          <dependencies>
+            <dependency>
+              <groupId>org.springframework.boot</groupId>
+              <artifactId>spring-boot-starter-web</artifactId>
+              <version>3.2.0</version>
+            </dependency>
+          </dependencies>
+        </project>
+        """,
+        StandardCharsets.UTF_8);
+
+    Path preparationWorkspace =
+        Files.createDirectory(physicalRoot.resolve("controller-service-r1-preparations"));
+    Path runStore = Files.createDirectory(physicalRoot.resolve("controller-service-r1-store"));
+    Path preparationConfig =
+        writeSourcePreparationConfig(
+            "controller-service-r1-source-preparation.yaml",
+            sourceRoot,
+            preparationWorkspace,
+            runStore);
+    CliResult prepared = execute(preparationConfig, "prepare-source", "--format", "json");
+    assertThat(prepared.exitCode()).withFailMessage("stage=%s", prepared.stderr()).isZero();
+    String preparationRunId = JSON.readTree(prepared.stdout()).path("runId").asText();
+    String sourceVersion =
+        assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
+
+    ExternalCompilationInputFixture compilationInput =
+        writeValidExternalCompilationInput(
+            physicalRoot, sourceRoot, selectedSourceBasis(runStore, preparationRunId));
+    Path jdtInstallation = physicalRoot.resolve("controller-service-r1-jdt");
+    Path jdtLauncher = jdtInstallation.resolve("bin/jdtls");
+    Files.createDirectories(jdtLauncher.getParent());
+    Files.writeString(jdtLauncher, "fixture JDT launcher; never execute\n", StandardCharsets.UTF_8);
+    Path toolJavaHome = physicalRoot.resolve("controller-service-r1-tool-java");
+    Path toolJavaLauncher = toolJavaHome.resolve("bin/java");
+    Files.createDirectories(toolJavaLauncher.getParent());
+    Files.writeString(
+        toolJavaLauncher, "fixture tool Java launcher; never execute\n", StandardCharsets.UTF_8);
+    Files.writeString(
+        toolJavaHome.resolve("release"), "JAVA_VERSION=\"17.0.1\"\n", StandardCharsets.UTF_8);
+    Path technicalPolicySet = writeTechnicalPolicySet();
+    Path technicalConfig =
+        writeV2ExternalCollectTechnicalConfigFromInput(
+            preparationRunId,
+            runStore,
+            preparationWorkspace.resolve("prepared-source-archive"),
+            compilationInput.compilationInput(),
+            jdtInstallation,
+            technicalPolicySet,
+            toolJavaHome);
+    Path nodeLaunchMarker = physicalRoot.resolve("controller-service-r1-node-launched.marker");
+    Path nodeExecutable = physicalRoot.resolve("controller-service-r1-node");
+    writeMarkerScript(nodeExecutable, "node", nodeLaunchMarker);
+    writeEnabledFrontendSettings(
+        technicalConfig,
+        nodeExecutable,
+        "web/src",
+        "@/",
+        "web/src/",
+        "fixture-ui",
+        "https://api.example.test",
+        "/jshERP-boot",
+        "",
+        List.of());
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
+    assertThat(queuedRequest.selectedSourceBasis().snapshotId().value()).isEqualTo(sourceVersion);
+    AnalysisRunReference queuedRun;
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, queuedRequest);
+    }
+
+    List<EntrySeed> collectedSeeds = new ArrayList<>();
+    AtomicInteger sessionOpenCount = new AtomicInteger();
+    AtomicInteger frontendToolSupplierCalls = new AtomicInteger();
+    ByteArrayOutputStream outputBytes = new ByteArrayOutputStream();
+    ByteArrayOutputStream errorBytes = new ByteArrayOutputStream();
+    int exitCode =
+        TechnicalAnalysisConfiguredRuntime.execute(
+            technicalConfig,
+            "collect-code",
+            List.of("--run", queuedRun.runId().value()),
+            new PrintWriter(outputBytes, true, StandardCharsets.UTF_8),
+            new PrintWriter(errorBytes, true, StandardCharsets.UTF_8),
+            environment -> {
+              sessionOpenCount.incrementAndGet();
+              return controllerServiceSession(
+                  environment,
+                  "src/main/java/fixture/Entry.java",
+                  controllerServiceSource,
+                  collectedSeeds);
+            },
+            () -> {
+              frontendToolSupplierCalls.incrementAndGet();
+              return controllerServiceFrontendTool();
+            });
+
+    assertThat(exitCode).withFailMessage("stdout=%s stderr=%s", outputBytes, errorBytes).isZero();
+    assertThat(errorBytes.toString(StandardCharsets.UTF_8)).isEmpty();
+    assertThat(sessionOpenCount).hasValue(1);
+    assertThat(frontendToolSupplierCalls).hasValue(1);
+    assertThat(Files.exists(nodeLaunchMarker)).isFalse();
+    assertThat(collectedSeeds)
+        .singleElement()
+        .satisfies(seed -> assertThat(seed.methodKey()).isEqualTo("method:controller-list"));
+
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      LocalRepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(store);
+      var inspection = agent.inspect(queuedRun.runId().value());
+      assertThat(inspection.analysisRun().lifecycleState())
+          .isEqualTo(AnalysisRunLifecycleState.FINISHED);
+      AnalysisRunOutput saved = inspection.output();
+      assertThat(saved).isNotNull();
+      assertThat(saved.sourceRunId())
+          .isEqualTo(
+              queuedRequest.selectedSourceBasis().preparedSource().publication().address().runId());
+      TechnicalRunOutput technical = saved.technicalOutput();
+      assertThat(technical).isNotNull();
+      assertThat(technical.outputRunId()).isEqualTo(queuedRun.runId());
+      assertThat(technical.navigation()).isNotNull();
+      assertThat(technical.applicationDiscovery()).isNotNull();
+
+      CanonicalJsonCodec json = new CanonicalJsonCodec();
+      CanonicalArtifactPolicyRegistry policies =
+          SourceAnalysisTestPolicyRegistry.load(technicalPolicySet, json);
+      ArtifactStoreLimits limits =
+          new ArtifactStoreLimits(64, 64L * 1024L * 1024L, 256L * 1024L * 1024L, 4_096);
+      CanonicalAnalysisStepArtifactStore steps =
+          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, limits);
+      String entryPoints =
+          steps.reopen(technical.applicationDiscovery()).semanticPayloads().stream()
+              .filter(payload -> payload.descriptor().fileName().equals("entry-points.jsonl"))
+              .findFirst()
+              .map(
+                  payload ->
+                      new String(payload.canonicalUtf8().copyToByteArray(), StandardCharsets.UTF_8))
+              .orElseThrow();
+      JsonNode discoveredEntry = JSON.readTree(entryPoints.strip());
+      String discoveredEntryId = discoveredEntry.path("entryId").asText();
+      assertThat(discoveredEntryId).isNotBlank();
+      assertThat(discoveredEntry.path("methodKey").asText()).isEqualTo("method:controller-list");
+      assertThat(discoveredEntry.path("route").asText()).isEqualTo("/orders/list");
+
+      FrontendHttpIndex frontend =
+          new FrontendHttpIndexModulePublisher(
+                  new FileSystemCanonicalModuleArtifactStore(store, json, policies, limits))
+              .reopen(
+                  technical.frontendIndex(),
+                  queuedRun.runId(),
+                  queuedRequest.selectedSourceBasis(),
+                  new ArtifactControls(
+                      queuedRequest.technicalAnalysisInputs().toolchainRef().sha256(),
+                      queuedRequest.technicalAnalysisInputs().technicalProfileRef().sha256(),
+                      queuedRequest.technicalAnalysisInputs().schemaBundleRef().sha256(),
+                      null,
+                      new org.sourceanalysis.app.artifact.ArtifactPolicyRegistryReference(
+                          queuedRequest
+                              .technicalAnalysisInputs()
+                              .artifactPolicyRegistryRef()
+                              .artifactId(),
+                          queuedRequest
+                              .technicalAnalysisInputs()
+                              .artifactPolicyRegistryRef()
+                              .sha256())));
+      assertThat(frontend.status()).isEqualTo(FrontendHttpIndex.Status.ENABLED);
+      assertThat(frontend.requests())
+          .singleElement()
+          .satisfies(
+              request -> {
+                assertThat(request.pagePath()).isEqualTo(frontendPagePath);
+                assertThat(request.resolvedPath()).isEqualTo("/orders/list");
+                assertThat(request.instanceKey()).isEqualTo("OrdersPage");
+              });
+      assertThat(frontend.entryLinks())
+          .singleElement()
+          .satisfies(
+              link -> {
+                assertThat(link.resolution())
+                    .isEqualTo(FrontendEntryLinkRecord.Resolution.MATCHED_UNIQUE);
+                assertThat(link.entryIds())
+                    .extracting(ArtifactId::value)
+                    .containsExactly(discoveredEntryId);
+              });
+
+      JavaCodeIndex javaIndex =
+          new JavaCodeIndexReader(steps).reopen(new ProgramGraphsReference(technical.navigation()));
+      assertThat(javaIndex.snapshotId()).isEqualTo(sourceVersion);
+      assertThat(javaIndex.entries())
+          .singleElement()
+          .satisfies(
+              entry -> {
+                assertThat(entry.collectionStatus()).isEqualTo("COLLECTED");
+                assertThat(entry.seed().methodKey()).isEqualTo("method:controller-list");
+                assertThat(entry.context().methods())
+                    .extracting(EntryCodeContext.MethodCode::methodKey)
+                    .containsExactlyInAnyOrder("method:controller-list", "method:service-list");
+                assertThat(entry.context().calls())
+                    .singleElement()
+                    .satisfies(
+                        call -> {
+                          assertThat(call.expression()).isEqualTo("orderService.list()");
+                          assertThat(call.targets())
+                              .singleElement()
+                              .satisfies(
+                                  target ->
+                                      assertThat(target.methodKey())
+                                          .isEqualTo("method:service-list"));
+                        });
+              });
+    }
+  }
+
+  @Test
+  void readyCollectCodePreservesStep02WhenFrontendToolRuntimeFails() throws Exception {
     Assumptions.assumeTrue(
         Files.getFileStore(temporaryDirectory).supportsFileAttributeView("posix"),
         "test-owned frontend process requires POSIX executable files");
 
     Path physicalRoot = temporaryDirectory.toRealPath();
-    Path sourceRoot = Files.createDirectory(physicalRoot.resolve("v3-frontend-failure-source"));
-    writeReadySource(sourceRoot, "V3FrontendFailure");
+    Path sourceRoot = Files.createDirectory(physicalRoot.resolve("frontend-tool-failure-source"));
+    writeReadySource(sourceRoot, "FrontendToolFailure");
     String controllerServiceSource =
         """
         package fixture;
@@ -3664,7 +5355,7 @@ class TechnicalAnalysisSourceAdmissionTest {
         <project xmlns="http://maven.apache.org/POM/4.0.0">
           <modelVersion>4.0.0</modelVersion>
           <groupId>fixture.technical</groupId>
-          <artifactId>v3-frontend-failure</artifactId>
+          <artifactId>frontend-tool-failure</artifactId>
           <version>1.0</version>
           <dependencies>
             <dependency>
@@ -3684,25 +5375,25 @@ class TechnicalAnalysisSourceAdmissionTest {
         StandardCharsets.UTF_8);
 
     Path preparationWorkspace =
-        Files.createDirectory(physicalRoot.resolve("v3-frontend-failure-preparations"));
-    Path runStore = Files.createDirectory(physicalRoot.resolve("v3-frontend-failure-store"));
+        Files.createDirectory(physicalRoot.resolve("frontend-tool-failure-preparations"));
+    Path runStore = Files.createDirectory(physicalRoot.resolve("frontend-tool-failure-store"));
     Path preparationConfig =
         writeSourcePreparationConfig(
-            "v3-frontend-failure-source-preparation.yaml",
+            "frontend-tool-failure-source-preparation.yaml",
             sourceRoot,
             preparationWorkspace,
             runStore);
     CliResult prepared = execute(preparationConfig, "prepare-source", "--format", "json");
     assertThat(prepared.exitCode()).withFailMessage("stage=%s", prepared.stderr()).isZero();
     String preparationRunId = JSON.readTree(prepared.stdout()).path("runId").asText();
-    String sourceVersion =
-        assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
+    assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
 
     ExternalCompilationInputFixture compilationInput =
         writeValidExternalCompilationInput(
             physicalRoot, sourceRoot, selectedSourceBasis(runStore, preparationRunId));
     FakeToolchainIdentityFixture fakeToolchain =
-        writeFakeToolchainIdentityFixture(physicalRoot.resolve("v3-frontend-failure-jdt"));
+        writeFakeToolchainIdentityFixture(physicalRoot.resolve("frontend-tool-failure-jdt"));
+    Path technicalPolicySet = writeTechnicalPolicySet();
     Path technicalConfig =
         writeV2ExternalCollectTechnicalConfigFromInput(
             preparationRunId,
@@ -3710,47 +5401,10 @@ class TechnicalAnalysisSourceAdmissionTest {
             preparationWorkspace.resolve("prepared-source-archive"),
             compilationInput.compilationInput(),
             fakeToolchain.jdtInstallation(),
-            V3_TECHNICAL_POLICY_SET,
+            technicalPolicySet,
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
-
-    String entrySource =
-        Files.readString(
-            sourceRoot.resolve("src/main/java/fixture/Entry.java"), StandardCharsets.UTF_8);
-    List<EntrySeed> collectedSeeds = new ArrayList<>();
-    AtomicInteger javaSessionOpens = new AtomicInteger();
-    ByteArrayOutputStream backendOut = new ByteArrayOutputStream();
-    ByteArrayOutputStream backendErr = new ByteArrayOutputStream();
-    int backendExit =
-        TechnicalAnalysisConfiguredRuntime.execute(
-            technicalConfig,
-            "collect-code",
-            List.of(),
-            new PrintWriter(backendOut, true, StandardCharsets.UTF_8),
-            new PrintWriter(backendErr, true, StandardCharsets.UTF_8),
-            environment -> {
-              javaSessionOpens.incrementAndGet();
-              assertThat(environment.sourceSnapshotId()).isEqualTo(sourceVersion);
-              return controllerServiceSession(
-                  environment, "src/main/java/fixture/Entry.java", entrySource, collectedSeeds);
-            },
-            () -> {
-              throw new AssertionError("R2 backend collection must not initialize Node");
-            });
-    assertThat(backendExit).withFailMessage("stdout=%s stderr=%s", backendOut, backendErr).isZero();
-    assertThat(backendErr.toString(StandardCharsets.UTF_8)).isEmpty();
-    JsonNode backendEnvelope = JSON.readTree(backendOut.toString(StandardCharsets.UTF_8));
-    assertThat(backendEnvelope.path("operation").asText()).isEqualTo("COLLECT_CODE");
-    assertThat(backendEnvelope.path("resultStatus").asText()).isEqualTo("COMPLETED");
-    assertThat(availableOutputNames(backendEnvelope))
-        .containsExactly("JAVA_ANALYSIS_READINESS", "APPLICATION_DISCOVERY", "JAVA_CODE_INDEX_V3");
-    AnalysisRunId backendRun = AnalysisRunId.parse(backendEnvelope.path("runId").asText());
-    assertThat(javaSessionOpens).hasValue(1);
-    assertThat(collectedSeeds).hasSize(1);
-    Map<String, String> backendFiles = storeSnapshot(runStore);
-
-    Path nodeExecutable = physicalRoot.resolve("v3-frontend-failure-node");
-    Path nodeMarker = physicalRoot.resolve("v3-frontend-failure-node.marker");
+    Path nodeExecutable = physicalRoot.resolve("frontend-tool-failure-node");
+    Path nodeMarker = physicalRoot.resolve("frontend-tool-failure-node.marker");
     writeFailingMarkerScript(nodeExecutable, "frontend-node", nodeMarker, 23);
     writeEnabledFrontendSettings(
         technicalConfig,
@@ -3764,18 +5418,32 @@ class TechnicalAnalysisSourceAdmissionTest {
         "",
         List.of());
 
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
+    AnalysisRunReference queuedRun;
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, queuedRequest);
+    }
+    assertThat(queuedRun.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.QUEUED);
+
+    List<EntrySeed> collectedSeeds = new ArrayList<>();
+    AtomicInteger sessionOpenCount = new AtomicInteger();
     AtomicInteger frontendToolSupplierCalls = new AtomicInteger();
-    ByteArrayOutputStream frontendOut = new ByteArrayOutputStream();
-    ByteArrayOutputStream frontendErr = new ByteArrayOutputStream();
-    int frontendExit =
+    ByteArrayOutputStream outputBytes = new ByteArrayOutputStream();
+    ByteArrayOutputStream errorBytes = new ByteArrayOutputStream();
+    int exitCode =
         TechnicalAnalysisConfiguredRuntime.execute(
             technicalConfig,
-            "collect-frontend",
-            List.of(),
-            new PrintWriter(frontendOut, true, StandardCharsets.UTF_8),
-            new PrintWriter(frontendErr, true, StandardCharsets.UTF_8),
+            "collect-code",
+            List.of("--run", queuedRun.runId().value()),
+            new PrintWriter(outputBytes, true, StandardCharsets.UTF_8),
+            new PrintWriter(errorBytes, true, StandardCharsets.UTF_8),
             environment -> {
-              throw new AssertionError("R1 frontend collection must not initialize JDT");
+              sessionOpenCount.incrementAndGet();
+              return controllerServiceSession(
+                  environment,
+                  "src/main/java/fixture/Entry.java",
+                  controllerServiceSource,
+                  collectedSeeds);
             },
             () -> {
               frontendToolSupplierCalls.incrementAndGet();
@@ -3785,27 +5453,35 @@ class TechnicalAnalysisSourceAdmissionTest {
                   Duration.ofSeconds(5),
                   65_536);
             });
-    assertThat(frontendExit)
-        .withFailMessage("stdout=%s stderr=%s", frontendOut, frontendErr)
-        .isEqualTo(4);
-    assertThat(frontendOut.toString(StandardCharsets.UTF_8)).isEmpty();
-    assertThat(frontendErr.toString(StandardCharsets.UTF_8))
+
+    String error = errorBytes.toString(StandardCharsets.UTF_8);
+    Map<String, String> savedFiles = storeSnapshot(runStore);
+    assertThat(exitCode).isEqualTo(4);
+    assertThat(error)
         .contains("SOURCE_ANALYSIS_FAILED:FRONTEND_SYNTAX_TOOL_FAILED")
         .doesNotContain("TECHNICAL_CONFIGURATION_INVALID", physicalRoot.toString());
+    assertThat(outputBytes.toString(StandardCharsets.UTF_8)).isEmpty();
+    assertThat(sessionOpenCount).hasValue(1);
     assertThat(frontendToolSupplierCalls).hasValue(1);
     assertThat(Files.readString(nodeMarker, StandardCharsets.UTF_8)).isEqualTo("frontend-node\n");
-
-    Map<String, String> filesAfterFrontendFailure = storeSnapshot(runStore);
-    assertThat(filesAfterFrontendFailure).containsAllEntriesOf(backendFiles);
+    assertThat(collectedSeeds).isEmpty();
+    assertThat(savedFiles.keySet())
+        .anyMatch(path -> path.endsWith("/modules/05-java-analysis-readiness/module-receipt.json"));
+    String entryPointsPath =
+        savedFiles.keySet().stream()
+            .filter(path -> path.endsWith("/02-application-discovery/entry-points.jsonl"))
+            .findFirst()
+            .orElseThrow();
+    JsonNode savedEntry =
+        JSON.readTree(
+            Files.readString(runStore.resolve(entryPointsPath), StandardCharsets.UTF_8).strip());
+    assertThat(savedEntry.path("route").asText()).isEqualTo("/orders/list");
+    assertThat(savedFiles.keySet())
+        .anyMatch(
+            path -> path.endsWith("/02-application-discovery/application-discovery-receipt.json"));
     try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
-      AnalysisRunReference savedBackend = RunStoreBootstrap.reopenAnalysisRun(store, backendRun);
-      assertThat(savedBackend.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.FINISHED);
-      AnalysisRunOutput savedOutput =
-          RunStoreBootstrap.reopenAnalysisRunOutput(store, backendRun).orElseThrow();
-      assertThat(savedOutput.technicalOutput()).isNotNull();
-      assertThat(savedOutput.technicalOutput().applicationDiscovery()).isNotNull();
-      assertThat(savedOutput.technicalOutput().navigation()).isNotNull();
-      assertThat(savedOutput.sourceRunId()).isEqualTo(AnalysisRunId.parse(preparationRunId));
+      assertThat(RunStoreBootstrap.reopenAnalysisRun(store, queuedRun.runId()).lifecycleState())
+          .isEqualTo(AnalysisRunLifecycleState.FAILED);
     }
   }
 
@@ -3835,7 +5511,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     assertThat(JSON.readTree(prepared.stdout()).path("readiness").asText()).isEqualTo("READY");
     assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
 
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     Path launchMarkers = physicalRoot.resolve("compilation-input-unexpected-tool-starts.log");
     Path jdtInstallation = physicalRoot.resolve("compilation-input-jdt");
     writeMarkerScript(jdtInstallation.resolve("bin/jdtls"), "jdt", launchMarkers);
@@ -3870,8 +5546,7 @@ class TechnicalAnalysisSourceAdmissionTest {
             targetJavaHome,
             jdtInstallation,
             technicalPolicySet);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
-    AnalysisRunRequest queuedRequest = collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(
             new JavaReadinessPreparation()
                 .prepare(v2ReadinessRequestFromConfiguredRuntime(technicalConfig))
@@ -3934,8 +5609,8 @@ class TechnicalAnalysisSourceAdmissionTest {
   }
 
   @Test
-  void collectCodePersistsPrivateCompilationInputSidecarBeforeExecution() throws Exception {
-    QueuedCompilationFixture fixture = queueCompilationFixture("sidecar-create");
+  void v2CollectCodePersistsPrivateCompilationInputSidecarBeforeExecution() throws Exception {
+    V2QueuedCompilationFixture fixture = queueV2CompilationFixture("v2-sidecar-create");
     Path sidecar = privateCompilationInputSidecar(fixture.runStore(), fixture.queuedRun());
 
     assertThat(sidecar).isRegularFile();
@@ -3981,8 +5656,9 @@ class TechnicalAnalysisSourceAdmissionTest {
   }
 
   @Test
-  void queuedCollectRunWithMissingPrivateCompilationInputSidecarBlocksBeforeJdt() throws Exception {
-    QueuedCompilationFixture fixture = queueCompilationFixture("sidecar-missing");
+  void v2QueuedCollectRunWithMissingPrivateCompilationInputSidecarBlocksBeforeJdt()
+      throws Exception {
+    V2QueuedCompilationFixture fixture = queueV2CompilationFixture("v2-sidecar-missing");
     Path sidecar = privateCompilationInputSidecar(fixture.runStore(), fixture.queuedRun());
     Files.deleteIfExists(sidecar);
     AtomicInteger sessionOpenCount = new AtomicInteger();
@@ -4017,8 +5693,9 @@ class TechnicalAnalysisSourceAdmissionTest {
   }
 
   @Test
-  void queuedCollectRunWithCorruptPrivateCompilationInputSidecarBlocksBeforeJdt() throws Exception {
-    QueuedCompilationFixture fixture = queueCompilationFixture("sidecar-corrupt");
+  void v2QueuedCollectRunWithCorruptPrivateCompilationInputSidecarBlocksBeforeJdt()
+      throws Exception {
+    V2QueuedCompilationFixture fixture = queueV2CompilationFixture("v2-sidecar-corrupt");
     Path sidecar = privateCompilationInputSidecar(fixture.runStore(), fixture.queuedRun());
     Files.writeString(sidecar, "{\"schemaVersion\":\"not-v2\"}\n", StandardCharsets.UTF_8);
     AtomicInteger sessionOpenCount = new AtomicInteger();
@@ -4055,7 +5732,7 @@ class TechnicalAnalysisSourceAdmissionTest {
   @Test
   void collectCodeReadinessDisclosesUnconfirmedDiagnosticCoverageWithoutCompletionProof()
       throws Exception {
-    QueuedCompilationFixture fixture = queueCompilationFixture("diagnostic-coverage");
+    V2QueuedCompilationFixture fixture = queueV2CompilationFixture("v2-diagnostic-coverage");
 
     try (RunStoreHandle store = RunStoreBootstrap.open(fixture.runStore())) {
       LocalRepositoryAnalysisAgent agent =
@@ -4138,7 +5815,7 @@ class TechnicalAnalysisSourceAdmissionTest {
         writeV2OfficialCompilationOutputs(physicalRoot, sourceRoot);
     Files.writeString(
         official.effectivePomFile(), "<project><broken></project>first\n", StandardCharsets.UTF_8);
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     FakeToolchainIdentityFixture fakeToolchain =
         writeFakeToolchainIdentityFixture(physicalRoot.resolve("v2-blocked-pom-change-toolchain"));
     Path technicalConfig =
@@ -4154,8 +5831,7 @@ class TechnicalAnalysisSourceAdmissionTest {
             fakeToolchain.jdtInstallation(),
             technicalPolicySet,
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
-    AnalysisRunRequest queuedRequest = collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(
             new JavaReadinessPreparation()
                     .prepare(v2ReadinessRequestFromConfiguredRuntime(technicalConfig))
@@ -4202,11 +5878,11 @@ class TechnicalAnalysisSourceAdmissionTest {
   }
 
   @Test
-  void collectCodeWithMissingProjectDirectoryPersistsBlockedR1() throws Exception {
-    QueuedCompilationFixture fixture = queueCompilationFixture("missing-project-directory");
+  void v2CollectCodeWithMissingProjectDirectoryPersistsBlockedR1() throws Exception {
+    V2QueuedCompilationFixture fixture = queueV2CompilationFixture("v2-missing-project-directory");
     Path technicalConfig = fixture.technicalConfig();
     Path missingProjectDirectory =
-        fixture.sourceRoot().resolveSibling("missing-project-directory-unavailable");
+        fixture.sourceRoot().resolveSibling("v2-missing-project-directory-unavailable");
     String withUnavailableProjectDirectory =
         Files.readString(technicalConfig, StandardCharsets.UTF_8)
             .replaceFirst(
@@ -4270,11 +5946,11 @@ class TechnicalAnalysisSourceAdmissionTest {
   }
 
   @Test
-  void v3SavedBackendRunRunsPersistenceAfterExternalMavenOutputsAreRemoved() throws Exception {
-    V3QueuedCompilationFixture fixture = queueV3CompilationFixture("v3-saved-backend-reuse");
+  void completedV2R1RunsR2AndR3AfterExternalMavenOutputsAreRemoved() throws Exception {
+    V2QueuedCompilationFixture fixture = queueV2CompilationFixture("v2-saved-r1-reuse");
     AtomicInteger javaSessionOpens = new AtomicInteger();
     AtomicInteger frontendToolRequests = new AtomicInteger();
-    AnalysisRunReference backendRun;
+    AnalysisRunReference r1;
 
     try (RunStoreHandle store = RunStoreBootstrap.open(fixture.runStore())) {
       LocalRepositoryAnalysisAgent agent =
@@ -4285,11 +5961,11 @@ class TechnicalAnalysisSourceAdmissionTest {
                 javaSessionOpens.incrementAndGet();
                 return emptyCatalogSession(environment);
               });
-      backendRun =
+      r1 =
           agent.executeStep(
               new AnalysisStepExecutionRequest(
                   fixture.queuedRun().runId(), AnalysisExecutionIntent.COLLECT_CODE, null, null));
-      assertThat(backendRun.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.FINISHED);
+      assertThat(r1.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.FINISHED);
     }
     assertThat(javaSessionOpens).hasValue(1);
 
@@ -4309,28 +5985,45 @@ class TechnicalAnalysisSourceAdmissionTest {
             persistenceConfig,
             "analyze-persistence",
             "--code-run",
-            backendRun.runId().value(),
+            r1.runId().value(),
             javaSessionOpens,
             frontendToolRequests);
     assertThat(persistence.exitCode())
         .withFailMessage("stdout=%s stderr=%s", persistence.stdout(), persistence.stderr())
         .isZero();
     assertThat(persistence.stderr()).isEmpty();
-    JsonNode envelope = JSON.readTree(persistence.stdout());
-    assertThat(envelope.path("operation").asText()).isEqualTo("ANALYZE_PERSISTENCE");
-    assertThat(envelope.path("resultStatus").asText()).isEqualTo("COMPLETED");
-    assertThat(availableOutputNames(envelope))
-        .contains(
-            "JAVA_ANALYSIS_READINESS",
-            "APPLICATION_DISCOVERY",
-            "JAVA_CODE_INDEX_V3",
-            "PERSISTENCE_MATERIAL_INDEX_V2");
+    JsonNode r2Envelope = JSON.readTree(persistence.stdout());
+    assertThat(r2Envelope.path("operation").asText()).isEqualTo("ANALYZE_PERSISTENCE");
+    assertThat(r2Envelope.path("resultStatus").asText()).isEqualTo("COMPLETED");
+    AnalysisRunId r2 = AnalysisRunId.parse(r2Envelope.path("runId").asText());
+
+    Path materialsConfig =
+        writeReadingMaterialsOnlyTechnicalConfig(
+            fixture.preparationRunId(),
+            fixture.runStore(),
+            fixture.preparedSourceArchive(),
+            fixture.technicalPolicySet());
+    CliResult materials =
+        executeConfiguredWithoutTools(
+            materialsConfig,
+            "assemble-materials",
+            "--persistence-run",
+            r2.value(),
+            javaSessionOpens,
+            frontendToolRequests);
+    assertThat(materials.exitCode())
+        .withFailMessage("stdout=%s stderr=%s", materials.stdout(), materials.stderr())
+        .isZero();
+    assertThat(materials.stderr()).isEmpty();
+    JsonNode r3Envelope = JSON.readTree(materials.stdout());
+    assertThat(r3Envelope.path("operation").asText()).isEqualTo("ASSEMBLE_MATERIALS");
+    assertThat(r3Envelope.path("resultStatus").asText()).isEqualTo("COMPLETED");
     assertThat(javaSessionOpens).hasValue(1);
     assertThat(frontendToolRequests).hasValue(0);
   }
 
   @Test
-  void v3QueuedCollectRunWithChangedOfficialJarPersistsBlockBeforeTools() throws Exception {
+  void v2QueuedCollectRunWithChangedOfficialJarPersistsBlockBeforeTools() throws Exception {
     Assumptions.assumeTrue(
         Files.getFileStore(temporaryDirectory).supportsFileAttributeView("posix"),
         "test-owned tool launch markers require POSIX executable files");
@@ -4371,7 +6064,7 @@ class TechnicalAnalysisSourceAdmissionTest {
 
     V2OfficialCompilationOutputs official =
         writeV2OfficialCompilationOutputs(physicalRoot, sourceRoot);
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     Path launchMarkers = physicalRoot.resolve("v2-input-change-unexpected-tool-starts.log");
     FakeToolchainIdentityFixture fakeToolchain =
         writeFakeToolchainIdentityFixture(physicalRoot.resolve("v2-input-change-toolchain"));
@@ -4388,8 +6081,7 @@ class TechnicalAnalysisSourceAdmissionTest {
             fakeToolchain.jdtInstallation(),
             technicalPolicySet,
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
-    AnalysisRunRequest queuedRequest = collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+    AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(
             new JavaReadinessPreparation()
                 .prepare(v2ReadinessRequestFromConfiguredRuntime(technicalConfig))
@@ -4467,8 +6159,7 @@ class TechnicalAnalysisSourceAdmissionTest {
             official.effectivePomFile(),
             official.targetJavaHome(),
             jdtInstallation,
-            V3_TECHNICAL_POLICY_SET);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
+            writeTechnicalPolicySet());
     Map<String, String> storeBeforeAttempt = storeSnapshot(runStore);
 
     CliResult result = execute(technicalConfig, "collect-code", "--run", completedPreparationRunId);
@@ -4570,8 +6261,7 @@ class TechnicalAnalysisSourceAdmissionTest {
             officialA.effectivePomFile(),
             officialA.targetJavaHome(),
             jdtInstallation,
-            V3_TECHNICAL_POLICY_SET);
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
+            writeTechnicalPolicySet());
     Map<String, String> storeBeforeAttempt = storeSnapshot(runStore);
 
     CliResult result =
@@ -4719,7 +6409,7 @@ class TechnicalAnalysisSourceAdmissionTest {
                 preparationRunId,
                 yamlQuoted(runStore),
                 yamlQuoted(preparationWorkspace.resolve("prepared-source-archive")),
-                yamlQuoted(SOURCE_PREPARATION_POLICY_SET),
+                yamlQuoted(selectedSourcePreparationPolicySet()),
                 yamlQuoted(invalidPolicyRegistry),
                 yamlQuoted(jdtInstallation),
                 yamlQuoted(nodeExecutable)),
@@ -4741,6 +6431,51 @@ class TechnicalAnalysisSourceAdmissionTest {
           softly.assertThat(result.stdout()).isEmpty();
           softly.assertThat(Files.exists(toolStartMarker)).isFalse();
           softly.assertThat(storeAfterInspect).isEqualTo(storeBeforeInspect);
+        });
+  }
+
+  @Test
+  void assembleMaterialsAcceptsOnlyReadingMaterialsConfigAndPreservesPersistenceRun()
+      throws Exception {
+    Path physicalRoot = temporaryDirectory.toRealPath();
+    Path sourceRoot = Files.createDirectory(physicalRoot.resolve("materials-source"));
+    writeReadySource(sourceRoot, "Materials");
+    Path preparationWorkspace =
+        Files.createDirectory(physicalRoot.resolve("materials-preparations"));
+    Path runStore = Files.createDirectory(physicalRoot.resolve("materials-analysis-store"));
+    Path preparationConfig =
+        writeSourcePreparationConfig(
+            "materials-source-preparation.yaml", sourceRoot, preparationWorkspace, runStore);
+
+    CliResult prepared = execute(preparationConfig, "prepare-source", "--format", "json");
+    assertThat(prepared.exitCode()).withFailMessage("stage=%s", prepared.stderr()).isZero();
+    JsonNode preparedEnvelope = JSON.readTree(prepared.stdout());
+    assertThat(preparedEnvelope.path("readiness").asText()).isEqualTo("READY");
+    String preparationRunId = preparedEnvelope.path("runId").asText();
+    assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
+
+    String absentPersistenceRunId = "analysis-run:" + "0".repeat(64);
+    assertThat(absentPersistenceRunId).isNotEqualTo(preparationRunId);
+    Path technicalConfig =
+        writeReadingMaterialsOnlyTechnicalConfig(
+            preparationRunId, runStore, preparationWorkspace.resolve("prepared-source-archive"));
+    Map<String, String> storeBeforeAttempt = storeSnapshot(runStore);
+
+    CliResult result =
+        execute(technicalConfig, "assemble-materials", "--persistence-run", absentPersistenceRunId);
+    String publicResult = result.stdout() + result.stderr();
+    Map<String, String> storeAfterAttempt = storeSnapshot(runStore);
+
+    assertSoftly(
+        softly -> {
+          softly.assertThat(result.exitCode()).isEqualTo(2);
+          softly
+              .assertThat(publicResult)
+              .contains("TECHNICAL_UPSTREAM_NOT_READY")
+              .doesNotContain(
+                  "TECHNICAL_CONFIGURATION_INVALID", "TECHNICAL_EXECUTION_NOT_CONNECTED");
+          softly.assertThat(result.stdout()).isEmpty();
+          softly.assertThat(storeAfterAttempt).isEqualTo(storeBeforeAttempt);
         });
   }
 
@@ -4774,7 +6509,10 @@ class TechnicalAnalysisSourceAdmissionTest {
                 yamlQuoted(sourceRoot),
                 yamlQuoted(preparationWorkspace),
                 yamlQuoted(runStore),
-                yamlQuoted(SOURCE_PREPARATION_POLICY_SET));
+                yamlQuoted(selectedSourcePreparationPolicySet()));
+    if (semanticPreparedSource) {
+      yaml = yaml.replace("source-preparation-config-v1", "source-preparation-config-with-readiness-and-exclusions");
+    }
     Files.writeString(config, yaml, StandardCharsets.UTF_8);
     return config.toAbsolutePath();
   }
@@ -4906,7 +6644,7 @@ class TechnicalAnalysisSourceAdmissionTest {
   private Path writePersistenceOnlyTechnicalConfig(
       String preparationRunId, Path runStore, Path preparedSourceArchive) throws IOException {
     return writePersistenceOnlyTechnicalConfig(
-        preparationRunId, runStore, preparedSourceArchive, V3_TECHNICAL_POLICY_SET);
+        preparationRunId, runStore, preparedSourceArchive, BASE_TECHNICAL_POLICY_SET);
   }
 
   private Path writePersistenceOnlyTechnicalConfig(
@@ -4915,7 +6653,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     Path config = temporaryDirectory.resolve("technical-persistence-only.yaml");
     String yaml =
         """
-        schemaVersion: technical-analysis-config-v3
+        schemaVersion: technical-analysis-config-v1
         source:
           preparationRunId: %s
         storage:
@@ -4930,22 +6668,10 @@ class TechnicalAnalysisSourceAdmissionTest {
                 preparationRunId,
                 yamlQuoted(runStore),
                 yamlQuoted(preparedSourceArchive),
-                yamlQuoted(SOURCE_PREPARATION_POLICY_SET),
+                yamlQuoted(selectedSourcePreparationPolicySet()),
                 yamlQuoted(technicalPolicySet));
     Files.writeString(config, yaml, StandardCharsets.UTF_8);
     return config.toAbsolutePath();
-  }
-
-  private static void upgradeTechnicalConfigSchema(Path config, String schemaVersion)
-      throws IOException {
-    String text = Files.readString(config, StandardCharsets.UTF_8);
-    String upgraded =
-        text.replaceFirst(
-            "schemaVersion: technical-analysis-config-v[12]", "schemaVersion: " + schemaVersion);
-    if (upgraded.equals(text)) {
-      throw new IOException("technical config fixture did not contain a versioned schema");
-    }
-    Files.writeString(config, upgraded, StandardCharsets.UTF_8);
   }
 
   private Path writeCollectOnlyTechnicalConfig(
@@ -4992,6 +6718,22 @@ class TechnicalAnalysisSourceAdmissionTest {
             matching.upstreamPublication()));
   }
 
+  private Path writeBlockedCollectTechnicalConfig(
+      String preparationRunId,
+      Path runStore,
+      Path preparedSourceArchive,
+      Path jdtInstallation,
+      Path technicalPolicySet)
+      throws IOException {
+    return writeExternalCollectTechnicalConfig(
+        preparationRunId,
+        runStore,
+        preparedSourceArchive,
+        writeDeferredCompilationInput("deferred-blocked-compilation-input.json"),
+        jdtInstallation,
+        technicalPolicySet);
+  }
+
   private Path writeDeferredCompilationInput(String fileName) throws IOException {
     Path input = temporaryDirectory.resolve(fileName);
     Files.writeString(input, "{}", StandardCharsets.UTF_8);
@@ -5002,9 +6744,11 @@ class TechnicalAnalysisSourceAdmissionTest {
       Path technicalConfig) throws Exception {
     Class<?> runtime = TechnicalAnalysisConfiguredRuntime.class;
     Class<?> configurationType = Class.forName(runtime.getName() + "$Configuration");
-    Method load = configurationType.getDeclaredMethod("load", Path.class, String.class);
+    Class<?> invocationType = Class.forName(runtime.getName() + "$Invocation");
+    Object invocation = defaultCollectCodeInvocation(runtime);
+    Method load = configurationType.getDeclaredMethod("load", Path.class, invocationType);
     load.setAccessible(true);
-    Object configuration = invokePrivate(load, null, technicalConfig, "collect-code");
+    Object configuration = invokePrivate(load, null, technicalConfig, invocation);
 
     Class<?> readySourceType = Class.forName(runtime.getName() + "$ReadySourcePreparation");
     Method reopen = configurationType.getDeclaredMethod("reopenSavedSourcePreparationReady");
@@ -5026,9 +6770,11 @@ class TechnicalAnalysisSourceAdmissionTest {
       Path technicalConfig) throws Exception {
     Class<?> runtime = TechnicalAnalysisConfiguredRuntime.class;
     Class<?> configurationType = Class.forName(runtime.getName() + "$Configuration");
-    Method load = configurationType.getDeclaredMethod("load", Path.class, String.class);
+    Class<?> invocationType = Class.forName(runtime.getName() + "$Invocation");
+    Object invocation = defaultCollectCodeInvocation(runtime);
+    Method load = configurationType.getDeclaredMethod("load", Path.class, invocationType);
     load.setAccessible(true);
-    Object configuration = invokePrivate(load, null, technicalConfig, "collect-code");
+    Object configuration = invokePrivate(load, null, technicalConfig, invocation);
 
     Class<?> readySourceType = Class.forName(runtime.getName() + "$ReadySourcePreparation");
     Method reopen = configurationType.getDeclaredMethod("reopenSavedSourcePreparationReady");
@@ -5046,6 +6792,72 @@ class TechnicalAnalysisSourceAdmissionTest {
         invokePrivate(buildReadinessRequest, configuration, readySource, javaConfiguration);
   }
 
+  private static AnalysisRunRequest collectRequestFromConfiguredRuntime(Path technicalConfig)
+      throws Exception {
+    return collectRequestFromConfiguredRuntime(technicalConfig, null);
+  }
+
+  private static AnalysisRunRequest collectRequestFromConfiguredRuntime(
+      Path technicalConfig, FrontendToolIdentity frontendToolIdentity) throws Exception {
+    Class<?> runtime = TechnicalAnalysisConfiguredRuntime.class;
+    Class<?> configurationType = Class.forName(runtime.getName() + "$Configuration");
+    Class<?> invocationType = Class.forName(runtime.getName() + "$Invocation");
+    Object invocation = defaultCollectCodeInvocation(runtime);
+    Method load = configurationType.getDeclaredMethod("load", Path.class, invocationType);
+    load.setAccessible(true);
+    Object configuration = invokePrivate(load, null, technicalConfig, invocation);
+
+    Class<?> readySourceType = Class.forName(runtime.getName() + "$ReadySourcePreparation");
+    Method reopen = configurationType.getDeclaredMethod("reopenSavedSourcePreparationReady");
+    reopen.setAccessible(true);
+    Object readySource = invokePrivate(reopen, configuration);
+    Method javaConfigurationMethod = configurationType.getDeclaredMethod("technicalJavaConfig");
+    javaConfigurationMethod.setAccessible(true);
+    Object javaConfiguration = invokePrivate(javaConfigurationMethod, configuration);
+    Method sourceTextsMethod = readySourceType.getDeclaredMethod("sourceTexts");
+    sourceTextsMethod.setAccessible(true);
+    VerifiedSourceTextSet sourceTexts =
+        (VerifiedSourceTextSet) invokePrivate(sourceTextsMethod, readySource);
+    Method frontendConfigurationMethod =
+        configurationType.getDeclaredMethod("technicalFrontendConfig", VerifiedSourceTextSet.class);
+    frontendConfigurationMethod.setAccessible(true);
+    Object frontendConfiguration =
+        invokePrivate(frontendConfigurationMethod, configuration, sourceTexts);
+
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    ObjectNode document = SourceAnalysisExecution.readConfiguration(technicalConfig, canonicalJson);
+    Path configuredPolicyPath =
+        Path.of(document.path("storage").path("artifactPolicyRegistry").asText());
+    CanonicalArtifactPolicyRegistry policies =
+        SourceAnalysisExecution.loadPolicies(configuredPolicyPath, canonicalJson);
+    Method collectRequestMethod =
+        java.util.Arrays.stream(configurationType.getDeclaredMethods())
+            .filter(method -> method.getName().equals("collectCodeRequest"))
+            .filter(method -> method.getParameterCount() == (frontendToolIdentity == null ? 5 : 6))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("configured collect request seam is missing"));
+    collectRequestMethod.setAccessible(true);
+    Object[] requestArguments =
+        frontendToolIdentity == null
+            ? new Object[] {
+              readySource,
+              policies.reference(),
+              canonicalJson,
+              javaConfiguration,
+              frontendConfiguration
+            }
+            : new Object[] {
+              readySource,
+              policies.reference(),
+              canonicalJson,
+              javaConfiguration,
+              frontendConfiguration,
+              frontendToolIdentity
+            };
+    return (AnalysisRunRequest)
+        invokePrivate(collectRequestMethod, configuration, requestArguments);
+  }
+
   private static LocalRepositoryAnalysisAgent configuredTechnicalAgent(
       Path technicalConfig, RunStoreHandle store) throws Exception {
     return configuredTechnicalAgent(
@@ -5059,9 +6871,11 @@ class TechnicalAnalysisSourceAdmissionTest {
       throws Exception {
     Class<?> runtime = TechnicalAnalysisConfiguredRuntime.class;
     Class<?> configurationType = Class.forName(runtime.getName() + "$Configuration");
-    Method load = configurationType.getDeclaredMethod("load", Path.class, String.class);
+    Class<?> invocationType = Class.forName(runtime.getName() + "$Invocation");
+    Object invocation = defaultCollectCodeInvocation(runtime);
+    Method load = configurationType.getDeclaredMethod("load", Path.class, invocationType);
     load.setAccessible(true);
-    Object configuration = invokePrivate(load, null, technicalConfig, "collect-code");
+    Object configuration = invokePrivate(load, null, technicalConfig, invocation);
     Class<?> readySourceType = Class.forName(runtime.getName() + "$ReadySourcePreparation");
     Method reopen = configurationType.getDeclaredMethod("reopenSavedSourcePreparationReady");
     reopen.setAccessible(true);
@@ -5095,23 +6909,18 @@ class TechnicalAnalysisSourceAdmissionTest {
         RepositoryAnalysisRunCoordinator.configured(
             request -> {
               try {
-                Object[] arguments =
-                    executeCollectCodeRun.getParameterCount() == 6
-                        ? new Object[] {
-                          request, store, policies, canonicalJson, javaConfiguration, sessionOpener
-                        }
-                        : new Object[] {
-                          request,
-                          store,
-                          policies,
-                          canonicalJson,
-                          javaConfiguration,
-                          frontendConfiguration,
-                          sessionOpener,
-                          (Object) null
-                        };
                 return (AnalysisRunOutput)
-                    invokePrivate(executeCollectCodeRun, configuration, arguments);
+                    invokePrivate(
+                        executeCollectCodeRun,
+                        configuration,
+                        request,
+                        store,
+                        policies,
+                        canonicalJson,
+                        javaConfiguration,
+                        frontendConfiguration,
+                        sessionOpener,
+                        (Object) null);
               } catch (Exception failure) {
                 throw new IllegalStateException(
                     "configured collect-code execution failed", failure);
@@ -5120,7 +6929,7 @@ class TechnicalAnalysisSourceAdmissionTest {
     return new LocalRepositoryAnalysisAgent(store, coordinator);
   }
 
-  private QueuedCompilationFixture queueCompilationFixture(String name) throws Exception {
+  private V2QueuedCompilationFixture queueV2CompilationFixture(String name) throws Exception {
     Path physicalRoot = temporaryDirectory.toRealPath();
     Path sourceRoot = Files.createDirectory(physicalRoot.resolve(name + "-source"));
     writeReadySource(sourceRoot, name.replace('-', '_'));
@@ -5157,7 +6966,7 @@ class TechnicalAnalysisSourceAdmissionTest {
 
     V2OfficialCompilationOutputs official =
         writeV2OfficialCompilationOutputs(physicalRoot, sourceRoot);
-    Path technicalPolicySet = V3_TECHNICAL_POLICY_SET;
+    Path technicalPolicySet = writeTechnicalPolicySet();
     FakeToolchainIdentityFixture fakeToolchain =
         writeFakeToolchainIdentityFixture(physicalRoot.resolve(name + "-toolchain"));
     Path technicalConfig =
@@ -5173,8 +6982,7 @@ class TechnicalAnalysisSourceAdmissionTest {
             fakeToolchain.jdtInstallation(),
             technicalPolicySet,
             fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
-    AnalysisRunRequest request = collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
+    AnalysisRunRequest request = collectRequestFromConfiguredRuntime(technicalConfig);
     assertThat(
             new JavaReadinessPreparation()
                 .prepare(v2ReadinessRequestFromConfiguredRuntime(technicalConfig))
@@ -5186,7 +6994,7 @@ class TechnicalAnalysisSourceAdmissionTest {
       queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, request);
     }
     assertThat(queuedRun.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.QUEUED);
-    return new QueuedCompilationFixture(
+    return new V2QueuedCompilationFixture(
         sourceRoot,
         runStore,
         technicalConfig,
@@ -5199,95 +7007,15 @@ class TechnicalAnalysisSourceAdmissionTest {
         queuedRun);
   }
 
-  private V3QueuedCompilationFixture queueV3CompilationFixture(String name) throws Exception {
-    Path physicalRoot = temporaryDirectory.toRealPath();
-    Path sourceRoot = Files.createDirectory(physicalRoot.resolve(name + "-source"));
-    writeReadySource(sourceRoot, name.replace('-', '_'));
-    Files.writeString(
-        sourceRoot.resolve("pom.xml"),
-        """
-        <project xmlns="http://maven.apache.org/POM/4.0.0">
-          <modelVersion>4.0.0</modelVersion>
-          <groupId>fixture.technical</groupId>
-          <artifactId>%s</artifactId>
-          <version>1.0</version>
-          <dependencies>
-            <dependency>
-              <groupId>org.springframework</groupId>
-              <artifactId>spring-webmvc</artifactId>
-              <version>6.1.8</version>
-            </dependency>
-          </dependencies>
-        </project>
-        """
-            .formatted(name),
-        StandardCharsets.UTF_8);
-    Path preparationWorkspace = Files.createDirectory(physicalRoot.resolve(name + "-preparations"));
-    Path runStore = Files.createDirectory(physicalRoot.resolve(name + "-store"));
-    Path preparationConfig =
-        writeSourcePreparationConfig(
-            name + "-source-preparation.yaml", sourceRoot, preparationWorkspace, runStore);
-
-    CliResult prepared = execute(preparationConfig, "prepare-source", "--format", "json");
-    assertThat(prepared.exitCode()).withFailMessage("stage=%s", prepared.stderr()).isZero();
-    String preparationRunId = JSON.readTree(prepared.stdout()).path("runId").asText();
-    String sourceVersion =
-        assertIndependentlyReopenableReadyR0(preparationConfig, preparationRunId);
-
-    V2OfficialCompilationOutputs official =
-        writeV2OfficialCompilationOutputs(physicalRoot, sourceRoot);
-    FakeToolchainIdentityFixture fakeToolchain =
-        writeFakeToolchainIdentityFixture(physicalRoot.resolve(name + "-toolchain"));
-    Path technicalConfig =
-        writeV2ExternalCollectTechnicalConfig(
-            preparationRunId,
-            runStore,
-            preparationWorkspace.resolve("prepared-source-archive"),
-            sourceRoot,
-            ".",
-            official.classpathFile(),
-            official.effectivePomFile(),
-            official.targetJavaHome(),
-            fakeToolchain.jdtInstallation(),
-            V3_TECHNICAL_POLICY_SET,
-            fakeToolchain.toolJavaHome());
-    upgradeTechnicalConfigSchema(technicalConfig, "technical-analysis-config-v3");
-    AnalysisRunRequest request = collectCodeRequestV3FromConfiguredRuntime(technicalConfig);
-    assertThat(
-            new JavaReadinessPreparation()
-                .prepare(v2ReadinessRequestFromConfiguredRuntime(technicalConfig))
-                .status())
-        .isEqualTo(JavaReadinessPreparation.Status.READY);
-
-    AnalysisRunReference queuedRun;
-    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
-      queuedRun = queueConfiguredCollectCodeRun(technicalConfig, store, request);
-    }
-    assertThat(queuedRun.lifecycleState()).isEqualTo(AnalysisRunLifecycleState.QUEUED);
-    return new V3QueuedCompilationFixture(
-        sourceRoot,
-        runStore,
-        technicalConfig,
-        preparationWorkspace.resolve("prepared-source-archive"),
-        V3_TECHNICAL_POLICY_SET,
-        preparationRunId,
-        sourceVersion,
-        selectedSourceBasis(runStore, preparationRunId),
-        official,
-        queuedRun);
-  }
-
   private static AnalysisRunReference queueConfiguredCollectCodeRun(
       Path technicalConfig, RunStoreHandle store, AnalysisRunRequest request) throws Exception {
     Class<?> runtime = TechnicalAnalysisConfiguredRuntime.class;
     Class<?> configurationType = Class.forName(runtime.getName() + "$Configuration");
-    Method load = configurationType.getDeclaredMethod("load", Path.class, String.class);
-    load.setAccessible(true);
-    Object configuration = invokePrivate(load, null, technicalConfig, "collect-code");
     Class<?> invocationType = Class.forName(runtime.getName() + "$Invocation");
-    Method parse = invocationType.getDeclaredMethod("parse", String.class, List.class);
-    parse.setAccessible(true);
-    Object invocation = invokePrivate(parse, null, "collect-code", List.of());
+    Object invocation = defaultCollectCodeInvocation(runtime);
+    Method load = configurationType.getDeclaredMethod("load", Path.class, invocationType);
+    load.setAccessible(true);
+    Object configuration = invokePrivate(load, null, technicalConfig, invocation);
     Method select =
         configurationType.getDeclaredMethod(
             "selectCollectCodeRun",
@@ -5304,117 +7032,6 @@ class TechnicalAnalysisSourceAdmissionTest {
             request,
             store,
             new LocalRepositoryAnalysisAgent(store));
-  }
-
-  private static AnalysisRunReference queueConfiguredCollectFrontendRun(
-      Path technicalConfig, RunStoreHandle store, AnalysisRunRequest request) throws Exception {
-    Class<?> runtime = TechnicalAnalysisConfiguredRuntime.class;
-    Class<?> configurationType = Class.forName(runtime.getName() + "$Configuration");
-    Method load = configurationType.getDeclaredMethod("load", Path.class, String.class);
-    load.setAccessible(true);
-    Object configuration = invokePrivate(load, null, technicalConfig, "collect-frontend");
-    Class<?> invocationType = Class.forName(runtime.getName() + "$Invocation");
-    Method parse = invocationType.getDeclaredMethod("parse", String.class, List.class);
-    parse.setAccessible(true);
-    Object invocation = invokePrivate(parse, null, "collect-frontend", List.of());
-    Method select =
-        configurationType.getDeclaredMethod(
-            "selectCollectFrontendRun",
-            invocationType,
-            AnalysisRunRequest.class,
-            RunStoreHandle.class,
-            LocalRepositoryAnalysisAgent.class);
-    select.setAccessible(true);
-    return (AnalysisRunReference)
-        invokePrivate(
-            select,
-            configuration,
-            invocation,
-            request,
-            store,
-            new LocalRepositoryAnalysisAgent(store));
-  }
-
-  private static AnalysisRunRequest collectFrontendRequestFromConfiguredRuntime(
-      Path technicalConfig) throws Exception {
-    Class<?> runtime = TechnicalAnalysisConfiguredRuntime.class;
-    Class<?> configurationType = Class.forName(runtime.getName() + "$Configuration");
-    Method load = configurationType.getDeclaredMethod("load", Path.class, String.class);
-    load.setAccessible(true);
-    Object configuration = invokePrivate(load, null, technicalConfig, "collect-frontend");
-    Class<?> readySourceType = Class.forName(runtime.getName() + "$ReadySourcePreparation");
-    Method reopen = configurationType.getDeclaredMethod("reopenSavedSourcePreparationReady");
-    reopen.setAccessible(true);
-    Object readySource = invokePrivate(reopen, configuration);
-    Method sourceTextsMethod = readySourceType.getDeclaredMethod("sourceTexts");
-    sourceTextsMethod.setAccessible(true);
-    VerifiedSourceTextSet sourceTexts =
-        (VerifiedSourceTextSet) invokePrivate(sourceTextsMethod, readySource);
-    Method frontendConfigurationMethod =
-        configurationType.getDeclaredMethod("technicalFrontendConfig", VerifiedSourceTextSet.class);
-    frontendConfigurationMethod.setAccessible(true);
-    Object frontendConfiguration =
-        invokePrivate(frontendConfigurationMethod, configuration, sourceTexts);
-    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
-    ObjectNode document = SourceAnalysisExecution.readConfiguration(technicalConfig, canonicalJson);
-    Path configuredPolicyPath =
-        Path.of(document.path("storage").path("artifactPolicyRegistry").asText());
-    CanonicalArtifactPolicyRegistry policies =
-        SourceAnalysisExecution.loadPolicies(configuredPolicyPath, canonicalJson);
-    Method collectRequestMethod =
-        configurationType.getDeclaredMethod(
-            "collectFrontendRequest",
-            readySourceType,
-            ArtifactPolicyRegistryReference.class,
-            CanonicalJsonCodec.class,
-            frontendConfiguration.getClass());
-    collectRequestMethod.setAccessible(true);
-    return (AnalysisRunRequest)
-        invokePrivate(
-            collectRequestMethod,
-            configuration,
-            readySource,
-            policies.reference(),
-            canonicalJson,
-            frontendConfiguration);
-  }
-
-  private static AnalysisRunRequest collectCodeRequestV3FromConfiguredRuntime(Path technicalConfig)
-      throws Exception {
-    Class<?> runtime = TechnicalAnalysisConfiguredRuntime.class;
-    Class<?> configurationType = Class.forName(runtime.getName() + "$Configuration");
-    Method load = configurationType.getDeclaredMethod("load", Path.class, String.class);
-    load.setAccessible(true);
-    Object configuration = invokePrivate(load, null, technicalConfig, "collect-code");
-    Class<?> readySourceType = Class.forName(runtime.getName() + "$ReadySourcePreparation");
-    Method reopen = configurationType.getDeclaredMethod("reopenSavedSourcePreparationReady");
-    reopen.setAccessible(true);
-    Object readySource = invokePrivate(reopen, configuration);
-    Method javaConfigurationMethod = configurationType.getDeclaredMethod("technicalJavaConfig");
-    javaConfigurationMethod.setAccessible(true);
-    Object javaConfiguration = invokePrivate(javaConfigurationMethod, configuration);
-    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
-    ObjectNode document = SourceAnalysisExecution.readConfiguration(technicalConfig, canonicalJson);
-    Path configuredPolicyPath =
-        Path.of(document.path("storage").path("artifactPolicyRegistry").asText());
-    CanonicalArtifactPolicyRegistry policies =
-        SourceAnalysisExecution.loadPolicies(configuredPolicyPath, canonicalJson);
-    Method collectRequestMethod =
-        configurationType.getDeclaredMethod(
-            "collectCodeRequest",
-            readySourceType,
-            ArtifactPolicyRegistryReference.class,
-            CanonicalJsonCodec.class,
-            javaConfiguration.getClass());
-    collectRequestMethod.setAccessible(true);
-    return (AnalysisRunRequest)
-        invokePrivate(
-            collectRequestMethod,
-            configuration,
-            readySource,
-            policies.reference(),
-            canonicalJson,
-            javaConfiguration);
   }
 
   private static Path privateCompilationInputSidecar(Path runStore, AnalysisRunReference run) {
@@ -5693,15 +7310,30 @@ class TechnicalAnalysisSourceAdmissionTest {
       String sourcePath,
       String source,
       List<EntrySeed> collectedSeeds) {
+    return controllerServiceSession(environment, sourcePath, source, collectedSeeds, false);
+  }
+
+  private static JavaCodeSession controllerServiceSession(
+      JavaCompilationEnvironment environment,
+      String sourcePath,
+      String source,
+      List<EntrySeed> collectedSeeds,
+      boolean includeSecondEntry) {
     String controllerMethodKey = "method:controller-list";
+    String secondControllerMethodKey = "method:controller-find";
     String serviceMethodKey = "method:service-list";
     String controllerRouteKey = "annotation:controller-route";
     String methodRouteKey = "annotation:controller-list-route";
+    String secondMethodRouteKey = "annotation:controller-find-route";
     int controllerStart = source.indexOf("final class Controller");
     int controllerEnd = source.indexOf("\n}\n\nfinal class OrderService", controllerStart) + 2;
     int serviceStart = source.indexOf("final class OrderService");
     int controllerMethodStart = source.indexOf("public String list()");
     int controllerMethodEnd = source.indexOf('}', controllerMethodStart) + 1;
+    int secondControllerMethodStart =
+        includeSecondEntry ? source.indexOf("public String find()") : -1;
+    int secondControllerMethodEnd =
+        includeSecondEntry ? source.indexOf('}', secondControllerMethodStart) + 1 : -1;
     int serviceMethodStart = source.indexOf("String list()");
     int serviceMethodEnd = source.indexOf('}', serviceMethodStart) + 1;
     int callStart = source.indexOf("orderService.list()");
@@ -5745,7 +7377,9 @@ class TechnicalAnalysisSourceAdmissionTest {
                     "CLASS",
                     List.of(controllerRouteKey),
                     List.of(),
-                    List.of(controllerMethodKey),
+                    includeSecondEntry
+                        ? List.of(controllerMethodKey, secondControllerMethodKey)
+                        : List.of(controllerMethodKey),
                     List.of()),
                 new JavaDeclarationCatalog.TypeDeclaration(
                     sourcePath,
@@ -5783,6 +7417,21 @@ class TechnicalAnalysisSourceAdmissionTest {
                     sourcePath,
                     serviceMethodRange,
                     true)));
+    if (includeSecondEntry) {
+      methodDeclarations.add(
+          new JavaDeclarationCatalog.MethodDeclarationView(
+              secondControllerMethodKey,
+              "fixture.Controller",
+              "find",
+              "METHOD",
+              List.of("public"),
+              List.of(),
+              "String",
+              List.of(secondMethodRouteKey),
+              sourcePath,
+              sourceRange(source, secondControllerMethodStart, secondControllerMethodEnd),
+              true));
+    }
     if (hasMapper) {
       typeDeclarations.add(
           new JavaDeclarationCatalog.TypeDeclaration(
@@ -5808,12 +7457,8 @@ class TechnicalAnalysisSourceAdmissionTest {
               mapperMethodRange,
               true));
     }
-    JavaDeclarationCatalog catalog =
-        new JavaDeclarationCatalog(
-            environment.sourceSnapshotId(),
-            sourceFiles,
-            typeDeclarations,
-            methodDeclarations,
+    List<JavaDeclarationCatalog.AnnotationView> routeAnnotations =
+        new ArrayList<>(
             List.of(
                 springRouteAnnotation(
                     controllerRouteKey,
@@ -5828,7 +7473,24 @@ class TechnicalAnalysisSourceAdmissionTest {
                     "/list",
                     sourcePath,
                     source,
-                    "@GetMapping(\"/list\")")),
+                    "@GetMapping(\"/list\")")));
+    if (includeSecondEntry) {
+      routeAnnotations.add(
+          springRouteAnnotation(
+              secondMethodRouteKey,
+              "GetMapping",
+              "/find",
+              sourcePath,
+              source,
+              "@GetMapping(\"/find\")"));
+    }
+    JavaDeclarationCatalog catalog =
+        new JavaDeclarationCatalog(
+            environment.sourceSnapshotId(),
+            sourceFiles,
+            typeDeclarations,
+            methodDeclarations,
+            routeAnnotations,
             List.of(),
             Map.of());
 
@@ -5841,6 +7503,35 @@ class TechnicalAnalysisSourceAdmissionTest {
       @Override
       public EntryCodeContext collect(EntrySeed entry) {
         collectedSeeds.add(entry);
+        if (includeSecondEntry && secondControllerMethodKey.equals(entry.methodKey())) {
+          EntryCodeContext.MethodCode findMethod =
+              new EntryCodeContext.MethodCode(
+                  secondControllerMethodKey,
+                  "METHOD",
+                  "fixture.Controller",
+                  "find",
+                  List.of(),
+                  "String",
+                  sourceFor(
+                      sourcePath,
+                      source,
+                      sourceRange(source, secondControllerMethodStart, secondControllerMethodEnd)),
+                  true);
+          return new EntryCodeContext(
+              EntryCodeContext.SCHEMA_VERSION,
+              entry.entryId(),
+              entry.methodKey(),
+              List.of(findMethod),
+              List.of(),
+              List.of(),
+              List.of(),
+              new EntryCodeContext.TechnicalEnhancements(
+                  EntryCodeContext.Availability.NOT_PRODUCED,
+                  "STRICT_GRAPH_ENRICHMENT_NOT_REQUESTED_BY_TEST_JDT",
+                  List.of(),
+                  List.of(),
+                  null));
+        }
         EntryCodeContext.MethodCode controllerMethod =
             new EntryCodeContext.MethodCode(
                 controllerMethodKey,
@@ -5888,127 +7579,6 @@ class TechnicalAnalysisSourceAdmissionTest {
         List<EntryCodeContext.MethodCode> collectedMethods =
             new ArrayList<>(List.of(controllerMethod, serviceMethod));
         List<EntryCodeContext.CallSite> collectedCalls = new ArrayList<>(List.of(call));
-        String externalExpression = "String.valueOf(orderService.list())";
-        int externalStart = source.indexOf("String.valueOf");
-        SourceRange externalRange =
-            externalStart < 0
-                ? null
-                : sourceRange(source, externalStart, externalStart + externalExpression.length());
-        if (externalStart >= 0) {
-          collectedCalls.add(
-              new EntryCodeContext.CallSite(
-                  "call:controller-to-jdk-binary",
-                  controllerMethodKey,
-                  "METHOD",
-                  externalRange,
-                  externalRange,
-                  externalExpression,
-                  "String",
-                  List.of(new EntryCodeContext.ActualArgument(0, "orderService.list()")),
-                  List.of(),
-                  false,
-                  List.of(),
-                  "EXTERNAL",
-                  "JDT Core resolved binary declaration java.lang.String.valueOf",
-                  List.of(
-                      new EntryCodeContext.CallObservation(
-                          "EXTERNAL_BINARY_BINDING",
-                          "JDT_CORE_BINDING",
-                          "BINARY",
-                          externalRange,
-                          "CONFIRMED",
-                          "java.base/java.lang.String.valueOf(java.lang.String)",
-                          "java.lang.String",
-                          "BINARY",
-                          "java.lang.String.valueOf",
-                          "JDT Core resolved binary declaration java.lang.String.valueOf"))));
-        }
-        int hierarchyStart = source.indexOf("wrapper.wrap");
-        if (hierarchyStart >= 0) {
-          String hierarchyExpression = "wrapper.wrap(String.valueOf(orderService.list()))";
-          SourceRange hierarchyRange =
-              sourceRange(source, hierarchyStart, hierarchyStart + hierarchyExpression.length());
-          EntryCodeContext.CallTarget unconfirmedHierarchy =
-              new EntryCodeContext.CallTarget(
-                  null,
-                  List.of("DECLARATION"),
-                  "wrapper.wrap",
-                  List.of("CALL_HIERARCHY"),
-                  "NOT_EXPANDED",
-                  "NAVIGATION_CONFLICT_NOT_EXPANDED",
-                  List.of());
-          collectedCalls.add(
-              new EntryCodeContext.CallSite(
-                  "call:controller-unconfirmed-hierarchy",
-                  controllerMethodKey,
-                  "METHOD",
-                  hierarchyRange,
-                  hierarchyRange,
-                  hierarchyExpression,
-                  "wrapper",
-                  List.of(
-                      new EntryCodeContext.ActualArgument(
-                          0, "String.valueOf(orderService.list())")),
-                  List.of(),
-                  false,
-                  List.of(unconfirmedHierarchy),
-                  "NAVIGATION_CONFLICT",
-                  "CALL_SITE_ASSOCIATION_UNCONFIRMED:wrapper.wrap",
-                  List.of(
-                      new EntryCodeContext.CallObservation(
-                          "UNCONFIRMED_NAVIGATION_LOCATION",
-                          "CALL_HIERARCHY",
-                          "SOURCE",
-                          hierarchyRange,
-                          "UNCONFIRMED",
-                          null,
-                          null,
-                          "SOURCE",
-                          "wrapper.wrap",
-                          "NAVIGATION_CONFLICT_NOT_EXPANDED"))));
-        }
-        if (externalStart >= 0) {
-          // This candidate has a Core/JDT binding that disagrees with the repository declaration.
-          // V3 must retain the diagnostic observation but must not publish it as an expandable
-          // edge.
-          EntryCodeContext.CallObservation mismatchObservation =
-              new EntryCodeContext.CallObservation(
-                  "UNCONFIRMED_BINDING_LOCATION",
-                  "JDT_DEFINITION",
-                  "SOURCE",
-                  externalRange,
-                  "UNCONFIRMED",
-                  null,
-                  null,
-                  "SOURCE",
-                  "fixture.WrongService.list",
-                  "BINDING_DECLARATION_MISMATCH");
-          EntryCodeContext.CallTarget mismatchTarget =
-              new EntryCodeContext.CallTarget(
-                  null,
-                  List.of("IMPLEMENTATION"),
-                  "fixture.WrongService.list",
-                  List.of("ENGINE_BINDING"),
-                  "NOT_EXPANDED",
-                  "BINDING_DECLARATION_MISMATCH",
-                  List.of());
-          collectedCalls.add(
-              new EntryCodeContext.CallSite(
-                  "call:controller-binding-mismatch",
-                  controllerMethodKey,
-                  "METHOD",
-                  externalRange,
-                  externalRange,
-                  "orderService.list()",
-                  "orderService",
-                  List.of(),
-                  List.of(),
-                  false,
-                  List.of(mismatchTarget),
-                  "NAVIGATION_CONFLICT",
-                  "BINDING_DECLARATION_MISMATCH:fixture.WrongService.list",
-                  List.of(mismatchObservation)));
-        }
         if (hasMapper) {
           EntryCodeContext.MethodCode mapperMethod =
               new EntryCodeContext.MethodCode(
@@ -6026,10 +7596,8 @@ class TechnicalAnalysisSourceAdmissionTest {
                   List.of("DECLARATION"),
                   "fixture.OrderMapper.selectOrders",
                   List.of("DEFINITION"),
-                  // A confirmed repository edge can be budget-limited. V3 must retain this
-                  // target in CALL.targets; only unconfirmed navigation observations move out.
-                  "NOT_EXPANDED",
-                  "COLLECTION_LIMIT",
+                  "DECLARATION_ONLY",
+                  "TARGET_DECLARATION_HAS_NO_BODY",
                   List.of());
           EntryCodeContext.CallSite mapperCall =
               new EntryCodeContext.CallSite(
@@ -6213,7 +7781,7 @@ class TechnicalAnalysisSourceAdmissionTest {
                 preparationRunId,
                 yamlQuoted(runStore),
                 yamlQuoted(preparedSourceArchive),
-                yamlQuoted(SOURCE_PREPARATION_POLICY_SET),
+                yamlQuoted(selectedSourcePreparationPolicySet()),
                 yamlQuoted(technicalPolicySet),
                 yamlQuoted(compilationInput),
                 yamlQuoted(jdtInstallation),
@@ -6292,7 +7860,7 @@ class TechnicalAnalysisSourceAdmissionTest {
                 preparationRunId,
                 yamlQuoted(runStore),
                 yamlQuoted(preparedSourceArchive),
-                yamlQuoted(SOURCE_PREPARATION_POLICY_SET),
+                yamlQuoted(selectedSourcePreparationPolicySet()),
                 yamlQuoted(technicalPolicySet),
                 yamlQuoted(projectDirectory),
                 yamlQuoted(modulePath),
@@ -6433,8 +8001,57 @@ class TechnicalAnalysisSourceAdmissionTest {
     }
   }
 
+  private static CanonicalAnalysisStepArtifactStore persistencePayloadVariant(
+      CanonicalAnalysisStepArtifactStore verifiedStore,
+      AnalysisStepPublicationReference target,
+      String variant) {
+    return new CanonicalAnalysisStepArtifactStore() {
+      @Override
+      public InstalledAnalysisStepPublication install(AnalysisStepInstallRequest request) {
+        throw new AssertionError("this reader control cannot write to the store");
+      }
+
+      @Override
+      public ReopenedAnalysisStepPublication reopen(AnalysisStepPublicationReference reference) {
+        ReopenedAnalysisStepPublication reopened = verifiedStore.reopen(reference);
+        if (!target.equals(reference)) return reopened;
+        VerifiedCanonicalPayload payload = reopened.semanticPayloads().get(0);
+        ArtifactDescriptor original = payload.descriptor();
+        String content = new String(payload.canonicalUtf8().copyToByteArray(), StandardCharsets.UTF_8);
+        String schema = original.schemaVersion();
+        if ("unknown-descriptor".equals(variant)) {
+          schema = "persistence-material-index-test-unknown";
+        } else {
+          CanonicalJsonCodec codec = new CanonicalJsonCodec();
+          int headerEnd = content.indexOf('\n');
+          ObjectNode header = (ObjectNode) codec.parseCanonical(
+              ImmutableBytes.copyOf(content.substring(0, headerEnd).getBytes(StandardCharsets.UTF_8)));
+          ObjectNode fields = (ObjectNode) header.path("payload");
+          if ("mixed-producer".equals(variant)) fields.put("producer", "persistence-analysis-v3");
+          if ("wrong-header-source".equals(variant)) fields.put("sourceSnapshotId", "snapshot:" + "0".repeat(64));
+          content = new String(codec.encodeCanonical(header).copyToByteArray(), StandardCharsets.UTF_8)
+              + content.substring(headerEnd);
+        }
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        ArtifactDescriptor descriptor = new ArtifactDescriptor(
+            original.fileName(), original.artifactType(), schema, original.artifactId(),
+            original.mediaType(), bytes.length, Sha256Digest.parse(sha256Hex(bytes)));
+        return new ReopenedAnalysisStepPublication(reopened.reference(), reopened.receipt(),
+            List.of(new VerifiedCanonicalPayload(descriptor, ImmutableBytes.copyOf(bytes))),
+            reopened.archiveManifestPayload());
+      }
+    };
+  }
+
   private static String sha256Hex(byte[] value) {
     return java.util.HexFormat.of().formatHex(sha256(value));
+  }
+
+  private static Object defaultCollectCodeInvocation(Class<?> runtime) throws Exception {
+    Class<?> invocationType = Class.forName(runtime.getName() + "$Invocation");
+    Method parse = invocationType.getDeclaredMethod("parse", String.class, List.class);
+    parse.setAccessible(true);
+    return invokePrivate(parse, null, "collect-code", List.of());
   }
 
   private static Object invokePrivate(Method method, Object target, Object... arguments)
@@ -6451,6 +8068,93 @@ class TechnicalAnalysisSourceAdmissionTest {
       }
       throw new AssertionError("test reflection target failed", cause);
     }
+  }
+
+  private static Object requiredNoArgMember(Object target, String memberName) {
+    if (target == null) {
+      throw new AssertionError("cannot read required production member from null: " + memberName);
+    }
+    Method method;
+    try {
+      method = target.getClass().getMethod(memberName);
+    } catch (NoSuchMethodException missingPublicMethod) {
+      try {
+        method = target.getClass().getDeclaredMethod(memberName);
+        method.setAccessible(true);
+      } catch (NoSuchMethodException missingMethod) {
+        throw new AssertionError(
+            "missing required production member "
+                + target.getClass().getName()
+                + "."
+                + memberName
+                + "()",
+            missingMethod);
+      }
+    }
+    method.setAccessible(true);
+    try {
+      return method.invoke(target);
+    } catch (InvocationTargetException targetFailure) {
+      throw new AssertionError(
+          "required production member threw: "
+              + target.getClass().getName()
+              + "."
+              + memberName
+              + "()",
+          targetFailure.getCause());
+    } catch (ReflectiveOperationException inaccessible) {
+      throw new AssertionError(
+          "cannot invoke required production member "
+              + target.getClass().getName()
+              + "."
+              + memberName
+              + "()",
+          inaccessible);
+    }
+  }
+
+  private static JsonNode onlyFrontendUnitOfKind(JsonNode units, String kind) {
+    List<JsonNode> matches = new ArrayList<>();
+    units.forEach(
+        unit -> {
+          if (kind.equals(unit.path("sourceUnitKind").asText())) {
+            matches.add(unit);
+          }
+        });
+    assertThat(matches).as("frontend source units of kind %s", kind).hasSize(1);
+    return matches.get(0);
+  }
+
+  private static void assertFullFrontendFileUnit(
+      JsonNode unit, String expectedPath, String expectedSha256, String expectedText) {
+    assertFrontendFileUnitMetadata(unit, expectedPath, expectedSha256, expectedText);
+    assertThat(unit.path("text").isTextual()).isTrue();
+    assertThat(unit.path("text").asText())
+        .isEqualTo(expectedText)
+        .contains("<template>", "FULL_FRONTEND_FUNCTION_END");
+  }
+
+  private static void assertFrontendFileUnitMetadataOrFull(
+      JsonNode unit, String expectedPath, String expectedSha256, String expectedText) {
+    assertFrontendFileUnitMetadata(unit, expectedPath, expectedSha256, expectedText);
+    if (unit.has("text")) {
+      assertThat(unit.path("text").isTextual()).isTrue();
+      assertThat(unit.path("text").asText())
+          .isEqualTo(expectedText)
+          .contains("<template>", "FULL_FRONTEND_FUNCTION_END");
+    }
+  }
+
+  private static void assertFrontendFileUnitMetadata(
+      JsonNode unit, String expectedPath, String expectedSha256, String expectedText) {
+    String path =
+        unit.has("sourcePath") ? unit.path("sourcePath").asText() : unit.path("path").asText();
+    assertThat(path).isEqualTo(expectedPath);
+    assertThat(unit.path("sourceSha256").asText()).isEqualTo(expectedSha256);
+    assertThat(unit.path("sourceUnitKind").asText()).isEqualTo("FILE_FALLBACK");
+    assertThat(unit.path("sourceUnitRange").path("startOffsetUtf16").asInt()).isZero();
+    assertThat(unit.path("sourceUnitRange").path("lengthUtf16").asInt())
+        .isEqualTo(expectedText.length());
   }
 
   private BlockedR1Fixture createBlockedR1Fixture() throws Exception {
@@ -6480,109 +8184,109 @@ class TechnicalAnalysisSourceAdmissionTest {
     Path launchMarkers = physicalRoot.resolve("query-blocked-unexpected-tool-starts.log");
     Path jdtInstallation = physicalRoot.resolve("query-blocked-jdt-installation");
     writeMarkerScript(jdtInstallation.resolve("bin/jdtls"), "jdt", launchMarkers);
-    Path deferredCompilationInput =
-        writeDeferredCompilationInput("query-blocked-deferred-compilation-input.json");
-    String r1RunId;
-    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
-      AnalysisRunOutput sourceOutput =
-          RunStoreBootstrap.reopenAnalysisRunOutput(store, AnalysisRunId.parse(preparationRunId))
-              .orElseThrow();
-      AnalysisStepPublicationReference sourceStep01 = sourceOutput.sourcePreparationCheckpoint();
-      assertThat(sourceStep01).isNotNull();
-
-      CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
-      CanonicalArtifactPolicyRegistry policies =
-          SourceAnalysisTestPolicyRegistry.load(technicalPolicySet, canonicalJson);
-      ArtifactStoreLimits limits =
-          new ArtifactStoreLimits(64, 64L * 1024L * 1024L, 256L * 1024L * 1024L, 4_096);
-      CanonicalModuleArtifactStore modules =
-          new FileSystemCanonicalModuleArtifactStore(store, canonicalJson, policies, limits);
-      AnalysisRunRequest request =
-          AnalysisRunRequest.technical(
-              sourceOutput.selectedSourceBasis(),
-              new AnalysisRunRequest.TechnicalAnalysisInputs(
-                  AnalysisRunRequest.TechnicalOperation.COLLECT_CODE,
-                  technicalReference("technical-profile", 'a'),
-                  technicalReference("resource-budget", 'b'),
-                  technicalReference("schema-bundle", 'c'),
-                  technicalReference("toolchain", 'd'),
-                  new ArtifactReference(
-                      policies.reference().artifactId(), policies.reference().sha256()),
-                  sourceStep01));
-      AnalysisRunReference queued = RunStoreBootstrap.queueAnalysisRun(store, request);
-      AnalysisRunId runId = queued.runId();
-      r1RunId = runId.value();
-      RunStoreBootstrap.transitionAnalysisRun(
-          store, runId, AnalysisRunLifecycleState.QUEUED, AnalysisRunLifecycleState.RUNNING);
-
-      List<CanonicalModulePayload> readinessPayloads =
-          List.of(
-              standalonePayload(
-                  canonicalJson,
-                  "java-analysis-readiness.json",
-                  "APPLICATION_DISCOVERY_JAVA_ANALYSIS_READINESS",
-                  "java-analysis-readiness-v1",
-                  "java-analysis-readiness",
-                  "{\"readiness\":\"BLOCKED\",\"problems\":[{\"code\":\"JAVA_COMPILATION_INPUT_PROJECT_SETTINGS_UNVERIFIED\",\"detail\":\"Maven evaluated project settings but the effective POM could not be verified\"}]}"),
-              standalonePayload(
-                  canonicalJson,
-                  "java-compilation-environment.json",
-                  "APPLICATION_DISCOVERY_JAVA_COMPILATION_ENVIRONMENT",
-                  "java-compilation-environment-v1",
-                  "java-compilation-environment",
-                  "{\"targetJdkVersion\":\"17\"}"));
-      ArtifactControls controls = artifactControls(request);
-      ModulePublicationReference readiness =
-          installPublisherModule(
-                  modules,
-                  runId,
-                  AnalysisStepKey.APPLICATION_DISCOVERY,
-                  5,
-                  "java-analysis-readiness",
-                  controls,
-                  readinessPayloads)
-              .reference();
-      TechnicalRunOutput blocked =
-          new TechnicalRunOutput(
-              AnalysisRunRequest.TechnicalOperation.COLLECT_CODE,
-              runId,
-              sourceOutput.selectedSourceBasis(),
-              sourceStep01,
-              TechnicalInspectionStatus.CHECKS_COMPLETE,
-              TechnicalContinuationStatus.BLOCKED,
-              readiness,
-              null,
-              null,
-              null,
-              null,
-              null,
-              List.of(
-                  new TechnicalProblemReference(
-                      "JAVA_COMPILATION_INPUT_PROJECT_SETTINGS_UNVERIFIED",
-                      technicalReference("java-analysis-readiness-problem", 'f'))));
-      RunStoreBootstrap.recordAnalysisRunOutput(store, runId, AnalysisRunOutput.technical(blocked));
-      RunStoreBootstrap.transitionAnalysisRun(
-          store, runId, AnalysisRunLifecycleState.RUNNING, AnalysisRunLifecycleState.FAILED);
-      assertThat(RunStoreBootstrap.reopenAnalysisRun(store, runId).lifecycleState())
-          .isEqualTo(AnalysisRunLifecycleState.FAILED);
-      assertThat(
-              RunStoreBootstrap.reopenAnalysisRunOutput(store, runId)
-                  .orElseThrow()
-                  .technicalOutput())
-          .isEqualTo(blocked);
-    }
+    V2OfficialCompilationOutputs official =
+        writeV2OfficialCompilationOutputs(physicalRoot, sourceRoot);
+    Files.writeString(
+        official.effectivePomFile(), "<project><broken></project>\n", StandardCharsets.UTF_8);
     Path technicalConfig =
-        writeExternalCollectTechnicalConfig(
+        writeV2ExternalCollectTechnicalConfig(
             preparationRunId,
             runStore,
             preparationWorkspace.resolve("prepared-source-archive"),
-            deferredCompilationInput,
+            sourceRoot,
+            ".",
+            official.classpathFile(),
+            official.effectivePomFile(),
+            official.targetJavaHome(),
             jdtInstallation,
             technicalPolicySet);
+
+    CliResult collected = execute(technicalConfig, "collect-code");
+    assertThat(collected.exitCode()).withFailMessage("stage=%s", collected.stderr()).isEqualTo(3);
+    JsonNode blockedEnvelope = JSON.readTree(collected.stdout());
+    String r1RunId = blockedEnvelope.path("runId").asText();
+    assertThat(r1RunId).matches("analysis-run:[0-9a-f]{64}");
+    assertThat(blockedEnvelope.path("operation").asText()).isEqualTo("COLLECT_CODE");
+    assertThat(blockedEnvelope.path("continuationStatus").asText()).isEqualTo("BLOCKED");
+    assertThat(blockedEnvelope.path("availableOutputs").toString())
+        .contains("JAVA_ANALYSIS_READINESS");
     assertThat(Files.exists(pluginMarker)).isFalse();
     assertThat(Files.exists(launchMarkers)).isFalse();
+    try (RunStoreHandle store = RunStoreBootstrap.open(runStore)) {
+      AnalysisRunId runId = AnalysisRunId.parse(r1RunId);
+      assertThat(RunStoreBootstrap.reopenAnalysisRun(store, runId).lifecycleState())
+          .isEqualTo(AnalysisRunLifecycleState.FAILED);
+      AnalysisRunOutput output =
+          RunStoreBootstrap.reopenAnalysisRunOutput(store, runId).orElseThrow();
+      assertThat(output.technicalOutput()).isNotNull();
+      assertThat(output.technicalOutput().readinessReport()).isNotNull();
+    }
     return new BlockedR1Fixture(
         physicalRoot, runStore, technicalConfig, r1RunId, pluginMarker, launchMarkers);
+  }
+
+  private Path writeReadingMaterialsOnlyTechnicalConfig(
+      String preparationRunId, Path runStore, Path preparedSourceArchive) throws IOException {
+    return writeReadingMaterialsOnlyTechnicalConfig(
+        preparationRunId, runStore, preparedSourceArchive, BASE_TECHNICAL_POLICY_SET);
+  }
+
+  private Path writeEntryEvidenceV2TechnicalConfig(
+      String preparationRunId, Path runStore, Path preparedSourceArchive, Path technicalPolicySet)
+      throws IOException {
+    Path config = temporaryDirectory.resolve("technical-entry-evidence-v2.yaml");
+    String yaml =
+        """
+        schemaVersion: technical-analysis-config-v3
+        source:
+          preparationRunId: %s
+        storage:
+          root: %s
+          preparedSourceArchive: %s
+          sourcePreparationPolicyRegistry: %s
+          artifactPolicyRegistry: %s
+        entryEvidence:
+          httpMappings: []
+          maxEntryUtf8Bytes: 65536
+          maxPublicationUtf8Bytes: 1048576
+          maxEntries: 64
+        """
+            .formatted(
+                preparationRunId,
+                yamlQuoted(runStore),
+                yamlQuoted(preparedSourceArchive),
+                yamlQuoted(selectedSourcePreparationPolicySet()),
+                yamlQuoted(technicalPolicySet));
+    Files.writeString(config, yaml, StandardCharsets.UTF_8);
+    return config.toAbsolutePath();
+  }
+
+  private Path writeReadingMaterialsOnlyTechnicalConfig(
+      String preparationRunId, Path runStore, Path preparedSourceArchive, Path technicalPolicySet)
+      throws IOException {
+    Path config = temporaryDirectory.resolve("technical-reading-materials-only.yaml");
+    String yaml =
+        """
+        schemaVersion: technical-analysis-config-v1
+        source:
+          preparationRunId: %s
+        storage:
+          root: %s
+          preparedSourceArchive: %s
+          sourcePreparationPolicyRegistry: %s
+          artifactPolicyRegistry: %s
+        readingMaterials:
+          maxPacketUtf8Bytes: 4096
+          maxEntriesPerPacket: 100
+        """
+            .formatted(
+                preparationRunId,
+                yamlQuoted(runStore),
+                yamlQuoted(preparedSourceArchive),
+                yamlQuoted(selectedSourcePreparationPolicySet()),
+                yamlQuoted(technicalPolicySet));
+    Files.writeString(config, yaml, StandardCharsets.UTF_8);
+    return config.toAbsolutePath();
   }
 
   private Path writeTechnicalPolicySet() throws IOException {
@@ -6634,6 +8338,30 @@ class TechnicalAnalysisSourceAdmissionTest {
             "CODE_READING_MATERIAL_SET",
             "code-reading-material-set-v2",
             "code-reading-materials",
+            "application/x-ndjson",
+            "CANONICAL_JSONL",
+            false));
+    policies.add(
+        policy(
+            "ENTRY_EVIDENCE",
+            "entry-evidence-v2",
+            "entry-evidence-v2",
+            "application/json",
+            "STANDALONE_JSON",
+            false));
+    policies.add(
+        policy(
+            "ENTRY_EVIDENCE_INDEX",
+            "entry-evidence-index-v2",
+            "entry-evidence-index-v2",
+            "application/json",
+            "STANDALONE_JSON",
+            false));
+    policies.add(
+        policy(
+            "FRONTEND_EVIDENCE_COVERAGE",
+            "frontend-evidence-coverage-v2",
+            "frontend-evidence-coverage-v2",
             "application/x-ndjson",
             "CANONICAL_JSONL",
             false));
@@ -6941,6 +8669,223 @@ class TechnicalAnalysisSourceAdmissionTest {
     }
   }
 
+  private void assertConfiguredV2Handoff(
+      Path root, Path runStore, Path preparedArchive, Path technicalPolicy,
+      AnalysisStepPublicationReference evidence, AnalysisRunId evidenceRun,
+      ArtifactControls evidenceControls, SelectedSourceBasis basis, ProgramGraphsReference navigation,
+      AnalysisStepPublicationReference persistence,
+      org.sourceanalysis.app.analysis.interpretation.ontology.OntologyEvidenceCorpus corpus,
+      String entryId, String pagePath) throws Exception {
+    Path work = Files.createDirectories(root.resolve("ontology-v2-handoff"));
+    Path journal = Files.createDirectory(work.resolve("journal"));
+    Path codexHome = Files.createDirectory(work.resolve("codex-home"));
+    Path capture = Files.createDirectory(work.resolve("capture"));
+    Path fakeNode = work.resolve("frontend-projector");
+    Files.writeString(fakeNode, """
+        #!/usr/bin/python3
+        import json, sys
+        request = json.load(sys.stdin)
+        bodies = []
+        for body in request['bodies']:
+            length = len(body['exactText'].encode('utf-16-le')) // 2
+            bodies.append({'bodyRef': body['bodyRef'], 'bodyDigest': body['bodyDigest'],
+                'retainedSpans': [{'startOffsetUtf16': 0, 'lengthUtf16': length, 'kind': 'SOURCE'}],
+                'movedSpans': [], 'assignments': [], 'unsupported': []})
+        json.dump({'schemaVersion': 'frontend-source-projection-v1', 'bodies': bodies}, sys.stdout)
+        """, StandardCharsets.UTF_8);
+    assertThat(fakeNode.toFile().setExecutable(true, true)).isTrue();
+    Path fakeCodex = work.resolve("fake-codex");
+    String javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+    String classPath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+    String script = "#!/bin/sh\n"
+        + "capture=" + shellQuoted(capture.toString()) + "\n"
+        + "if [ \"$1\" = login ] && [ \"$2\" = status ]; then echo 'Logged in using ChatGPT'; exit 0; fi\n"
+        + "n=0; [ ! -f \"$capture/sequence\" ] || read n < \"$capture/sequence\"; n=$((n+1)); printf '%s' \"$n\" > \"$capture/sequence\"\n"
+        + "while [ \"$#\" -gt 0 ] && [ \"$1\" != exec ]; do shift; done; [ \"$1\" = exec ] || exit 41; shift\n"
+        + "schema=''; output=''; while [ \"$#\" -gt 0 ]; do case \"$1\" in --output-schema) schema=\"$2\"; shift 2;; --output-last-message) output=\"$2\"; shift 2;; *) shift;; esac; done\n"
+        + "[ -n \"$schema\" ] && [ -n \"$output\" ] || exit 42; cat > \"$capture/exec-$n.prompt\"\n"
+        + "cp \"$schema\" \"$capture/exec-$n.schema\"\n"
+        + shellQuoted(javaExecutable) + " -cp " + shellQuoted(classPath)
+        + " org.sourceanalysis.app.analysis.interpretation.ontology.ConfiguredCliFakeCodex \"$schema\" \"$output\" \"$capture/exec-$n.prompt\" || exit $?\n"
+        + "cp \"$output\" \"$capture/exec-$n.response\"\n";
+    Files.writeString(fakeCodex, script, StandardCharsets.UTF_8);
+    assertThat(fakeCodex.toFile().setExecutable(true, true)).isTrue();
+
+    var profile = new org.sourceanalysis.app.analysis.interpretation.ontology.OntologyProfile(
+        java.util.Set.of(), false, java.util.Set.of(), 1, 20, 1, 20, 1_000_000, 1_000_000, java.util.Set.of());
+    var manifest = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyTaskPlanner.plan(corpus, profile);
+    String manifestSha = sha256Hex(manifest.canonicalJson().copyToByteArray());
+    var material = new OntologyMaterialInput(evidence, evidenceRun, basis, evidenceControls,
+        EntryEvidenceContract.V2_ENTRY_SCHEMA);
+    var placeholder = new ArtifactReference(
+        ArtifactId.parse("model-execution-configuration:" + "c".repeat(64)),
+        Sha256Digest.parse("d".repeat(64)));
+    var inputs = new org.sourceanalysis.app.runtime.OntologyRunInputs(
+        org.sourceanalysis.app.runtime.OntologyRunInputs.Operation.SINGLE, material, navigation,
+        persistence, profile, manifestSha,
+        manifest.singletons().stream().map(
+            org.sourceanalysis.app.analysis.interpretation.ontology.OntologyTaskManifest.SingletonTask::taskRef)
+            .collect(java.util.stream.Collectors.toSet()), null, placeholder);
+    ObjectNode request = new org.sourceanalysis.app.runtime.OntologyRuntimeCodec()
+        .requestJson(AnalysisRunRequest.ontology(inputs, basis));
+    ObjectNode wire = (ObjectNode) request.path("ontologyInputs");
+    ObjectNode config = JSON.createObjectNode().put("schemaVersion", "repository-run-config-v5");
+    config.putObject("paths").put("runStore", runStore.toString())
+        .put("preparedSourceArchive", preparedArchive.toString()).put("journalDirectory", journal.toString());
+    Path outputPolicy = Path.of("src/main/resources/org/sourceanalysis/app/artifact/policies/output-policy-v31.json").toRealPath();
+    Path canonicalTechnical = writeCanonicalPolicyRegistry(work.resolve("technical-policy.json"), technicalPolicy);
+    Path canonicalSource = writeCanonicalPolicyRegistry(work.resolve("source-policy.json"), selectedSourcePreparationPolicySet());
+    config.putObject("policies").put("evidence", canonicalTechnical.toString())
+        .put("technical", canonicalTechnical.toString()).put("sourcePreparation", canonicalSource.toString())
+        .put("output", outputPolicy.toString());
+    config.putObject("source").set("preparedPublication",
+        request.path("selectedSourceBasis").path("preparedSource").path("publication").deepCopy());
+    ObjectNode ontology = config.putObject("ontology");
+    for (String field : List.of("evidenceInput", "navigationPublication", "persistencePublication", "profile"))
+      ontology.set(field, wire.path(field).deepCopy());
+    ontology.put("manifestFingerprint", manifestSha);
+    ontology.putArray("selectedSingleTaskRefs");
+    ontology.putArray("selectedPairTaskRefs");
+    ObjectNode provider = config.putObject("modelJobs").put("maxConcurrentJobs", 1).putObject("provider");
+    provider.put("kind", "codexSubscription").put("executable", fakeCodex.toString())
+        .put("quotaScope", "fixture-v2-handoff").put("timeoutSeconds", 30)
+        .put("model", "fixture-model").put("reasoningEffort", "medium").put("maxConcurrentJobs", 1);
+    provider.putObject("auth").put("mode", "chatgpt").put("codexHomeEnv", "P1_V2_FAKE_CODEX_HOME");
+    Path configFile = work.resolve("ontology.json");
+    Files.write(configFile, new CanonicalJsonCodec().encodeCanonical(config).copyToByteArray());
+    Map<String, String> environment = Map.of("P1_V2_FAKE_CODEX_HOME", codexHome.toString(),
+        "SOURCE_ANALYSIS_FRONTEND_NODE", fakeNode.toString());
+    ObjectNode wrongManifestConfig = config.deepCopy();
+    wrongManifestConfig.with("ontology").put("manifestFingerprint", "0".repeat(64));
+    Path wrongManifestFile = work.resolve("wrong-manifest.json");
+    Files.write(wrongManifestFile, new CanonicalJsonCodec().encodeCanonical(wrongManifestConfig).copyToByteArray());
+    List<String> runsBeforeInvalidStart = analysisRunIds(storeSnapshot(runStore));
+    CliResult invalidStart = executeOntologyFresh(work, wrongManifestFile, environment, "start", "--target", "ontology-single",
+        "--scope", "frontend-registered", "--include-entry", entryId, "--max-starts", "10", "--format", "json");
+    assertThat(invalidStart.exitCode()).isEqualTo(2);
+    assertThat(invalidStart.stderr()).contains("SOURCE_ANALYSIS_FAILED:CONFIGURATION_INVALID:ONTOLOGY_MANIFEST_FINGERPRINT_MISMATCH")
+        .doesNotContain(work.toString(), "P1_V2_FAKE_CODEX_HOME");
+    assertThat(invalidStart.stdout()).isBlank();
+    assertThat(analysisRunIds(storeSnapshot(runStore))).isEqualTo(runsBeforeInvalidStart);
+    assertThat(Files.exists(capture.resolve("sequence"))).isFalse();
+    CliResult start = executeOntologyFresh(work, configFile, environment, "start", "--target", "ontology-single",
+        "--scope", "frontend-registered", "--include-entry", entryId, "--max-starts", "10", "--format", "json");
+    assertThat(start.exitCode()).withFailMessage("start: %s", start.stderr()).isZero();
+    String runId = JSON.readTree(start.stdout()).path("runId").asText();
+    CliResult result = executeOntologyFresh(work, configFile, environment, "execute-step", "--target", "ontology-single",
+        "--run", runId, "--format", "json");
+    assertThat(result.exitCode()).withFailMessage("execute: %s", result.stderr()).isZero();
+    JsonNode resultJson = JSON.readTree(result.stdout());
+    assertThat(resultJson.path("lifecycleState").asText()).isEqualTo("FINISHED");
+    assertThat(resultJson.path("execution").asBoolean()).isTrue();
+    assertThat(resultJson.path("contract").asBoolean()).isTrue();
+    List<Path> prompts;
+    try (Stream<Path> files = Files.list(capture)) {
+      prompts = files.filter(path -> path.getFileName().toString().endsWith(".prompt")).toList();
+    }
+    assertThat(prompts).isNotEmpty();
+    boolean observedRealRequest = false;
+    String observedTaskRef = null;
+    JsonNode observedResponse = null;
+    for (Path promptFile : prompts) {
+      String stem = promptFile.getFileName().toString().replace(".prompt", "");
+      JsonNode schema = JSON.readTree(Files.readString(capture.resolve(stem + ".schema")));
+      JsonNode response = JSON.readTree(Files.readString(capture.resolve(stem + ".response")));
+      assertThat(response.path("taskRef").asText())
+          .isEqualTo(schema.path("properties").path("taskRef").path("const").asText());
+      assertThat(response.path("kind").asText())
+          .isEqualTo(schema.path("properties").path("kind").path("const").asText());
+      String prompt = Files.readString(promptFile, StandardCharsets.UTF_8);
+      String begin = "结构化输入：\n", end = "\n\n只返回与提供 JSON Schema";
+      int startOffset = prompt.indexOf(begin), endOffset = prompt.lastIndexOf(end);
+      assertThat(startOffset).isGreaterThanOrEqualTo(0);
+      assertThat(endOffset).isGreaterThan(startOffset);
+      JsonNode modelInput = JSON.readTree(prompt.substring(startOffset + begin.length(), endOffset));
+      for (JsonNode use : modelInput.path("uses")) {
+        if (!"request:orders-list".equals(use.path("requestId").asText())) continue;
+        assertThat(use.path("pagePath").asText()).isEqualTo(pagePath);
+        assertThat(use.path("instanceKey").asText()).isEqualTo("OrdersPage");
+        assertThat(use.path("httpMethod").asText()).isEqualTo("GET");
+        assertThat(modelInput.path("bodyStore").toString()).contains("FULL_FRONTEND_FUNCTION_END");
+        observedRealRequest = true;
+        observedTaskRef = response.path("taskRef").asText();
+        observedResponse = response;
+      }
+    }
+    assertThat(observedRealRequest).isTrue();
+    CliResult inspect = executeOntologyFresh(work, configFile, environment, "inspect", "--run", runId, "--format", "json");
+    assertThat(inspect.exitCode()).withFailMessage("inspect: %s", inspect.stderr()).isZero();
+    JsonNode inspected = JSON.readTree(inspect.stdout());
+    assertThat(inspected.path("lifecycleState").asText()).isEqualTo("FINISHED");
+    assertThat(inspected.path("outputs").path("checkpoint").path("runId").asText()).isEqualTo(runId);
+    CliResult artifact = executeOntologyFresh(work, configFile, environment, "artifact", "--run", runId,
+        "--key", "ONTOLOGY_TASK_RESULT", "--task-ref", observedTaskRef, "--max-bytes", "16000000");
+    assertThat(artifact.exitCode()).withFailMessage("artifact: %s", artifact.stderr()).isZero();
+    JsonNode reopened = JSON.readTree(artifact.stdout());
+    assertThat(reopened.path("taskRef").asText()).isEqualTo(observedTaskRef);
+    assertThat(reopened.path("kind").asText()).isEqualTo("LOCAL");
+    assertThat(reopened.path("status").asText()).isEqualTo("SUCCEEDED");
+    assertThat(reopened.path("outcome").path("response")).isEqualTo(observedResponse);
+    String receiptDirectory = System.getenv("P1_V2_RECEIPT_DIR");
+    if (receiptDirectory != null && !receiptDirectory.isBlank()) {
+      Path allowed = Path.of(".workspace/audit-remediation-20261105").toRealPath();
+      Path receipt = Path.of(receiptDirectory).toAbsolutePath().normalize();
+      if (!receipt.startsWith(allowed) || receipt.equals(allowed) || Files.exists(receipt))
+        throw new IllegalArgumentException("fixture receipt must be a new audit workspace directory");
+      Files.createDirectories(receipt);
+      try (Stream<Path> files = Files.list(capture)) {
+        for (Path file : files.toList()) Files.copy(file, receipt.resolve(file.getFileName()));
+      }
+      Files.writeString(receipt.resolve("inspect.json"), inspect.stdout(),
+          java.nio.file.StandardOpenOption.CREATE_NEW);
+      Files.writeString(receipt.resolve("task-result.json"), artifact.stdout(),
+          java.nio.file.StandardOpenOption.CREATE_NEW);
+      Files.writeString(receipt.resolve("receipt.json"), JSON.writeValueAsString(
+          JSON.createObjectNode().put("runId", runId).put("evidenceRunId", evidenceRun.value())
+              .put("entryId", entryId).put("taskRef", observedTaskRef).put("frontendProjector", "fixture-full-span")
+              .put("provider", "ConfiguredCliFakeCodex").put("liveModelCalls", 0)),
+          java.nio.file.StandardOpenOption.CREATE_NEW);
+    }
+  }
+
+  private static Path writeCanonicalPolicyRegistry(Path destination, Path policySet) throws IOException {
+    CanonicalJsonCodec codec = new CanonicalJsonCodec();
+    JsonNode set = JSON.readTree(Files.readAllBytes(policySet));
+    ObjectNode registry = JSON.createObjectNode().put("schemaVersion", "artifact-policy-registry-v2");
+    registry.set("policies", set.path("policies").deepCopy());
+    registry.put("artifactPolicyRegistryId", "artifact-policy-registry:"
+        + sha256Hex(SourceAnalysisExecution.frame("canonical-artifact-policy-registry-id-v2",
+            codec.encodeCanonical(registry))));
+    ImmutableBytes bytes = codec.encodeCanonical(registry);
+    assertThat(CanonicalArtifactPolicyRegistry.load(bytes, codec).reference())
+        .isEqualTo(SourceAnalysisTestPolicyRegistry.load(policySet, codec).reference());
+    Files.write(destination, bytes.copyToByteArray());
+    return destination.toRealPath();
+  }
+
+  private static CliResult executeOntologyFresh(Path work, Path config, Map<String, String> environment,
+      String operation, String... options) throws Exception {
+    List<String> command = new ArrayList<>();
+    command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+    command.add("-Dsourceanalysis.framework.home=" + Path.of(".").toRealPath());
+    command.add("-cp");
+    command.add(System.getProperty("java.class.path"));
+    command.add("org.sourceanalysis.app.adapter.cli.SourceAnalysisCli");
+    command.add("--config"); command.add(config.toString()); command.add(operation);
+    command.addAll(List.of(options));
+    Path stdout = Files.createTempFile(work, "ontology-out-", ".txt");
+    Path stderr = Files.createTempFile(work, "ontology-err-", ".txt");
+    ProcessBuilder builder = new ProcessBuilder(command).redirectOutput(stdout.toFile()).redirectError(stderr.toFile());
+    builder.environment().remove("SOURCE_ANALYSIS_ONTOLOGY_FRONTEND_DEPENDENCIES");
+    builder.environment().putAll(environment);
+    Process process = builder.start();
+    if (!process.waitFor(120, java.util.concurrent.TimeUnit.SECONDS)) {
+      process.destroyForcibly(); process.waitFor();
+      throw new AssertionError("configured v2 handoff timed out: " + operation);
+    }
+    return new CliResult(process.exitValue(), Files.readString(stdout), Files.readString(stderr));
+  }
+
   private static Map<String, String> storeSnapshot(Path root) throws IOException {
     Map<String, String> snapshot = new LinkedHashMap<>();
     try (Stream<Path> entries = Files.walk(root)) {
@@ -7002,10 +8947,22 @@ class TechnicalAnalysisSourceAdmissionTest {
         errorBytes.toString(StandardCharsets.UTF_8));
   }
 
-  private static List<String> availableOutputNames(JsonNode envelope) {
-    List<String> names = new ArrayList<>();
-    envelope.path("availableOutputs").forEach(value -> names.add(value.asText()));
-    return names;
+  private static CliResult executeConfiguredQueryWithoutTools(
+      Path configuration,
+      String command,
+      String runId,
+      String artifactKey,
+      AtomicInteger javaSessionOpens,
+      AtomicInteger frontendToolRequests) {
+    return executeConfiguredQueryWithoutTools(
+        configuration,
+        command,
+        runId,
+        artifactKey,
+        null,
+        65_536,
+        javaSessionOpens,
+        frontendToolRequests);
   }
 
   private static CliResult executeConfiguredQueryWithoutTools(
@@ -7013,6 +8970,8 @@ class TechnicalAnalysisSourceAdmissionTest {
       String command,
       String runId,
       String artifactKey,
+      String entryId,
+      int maxBytes,
       AtomicInteger javaSessionOpens,
       AtomicInteger frontendToolRequests) {
     ByteArrayOutputStream outputBytes = new ByteArrayOutputStream();
@@ -7022,7 +8981,11 @@ class TechnicalAnalysisSourceAdmissionTest {
       options.add("--key");
       options.add(artifactKey);
       options.add("--max-bytes");
-      options.add("65536");
+      options.add(Integer.toString(maxBytes));
+    }
+    if (entryId != null) {
+      options.add("--entry-id");
+      options.add(entryId);
     }
     int exitCode =
         TechnicalAnalysisConfiguredRuntime.execute(
@@ -7080,19 +9043,7 @@ class TechnicalAnalysisSourceAdmissionTest {
   private record ExternalCompilationInputFixture(
       Path compilationInput, Path dependencyJar, Path targetJdkRelease) {}
 
-  private record QueuedCompilationFixture(
-      Path sourceRoot,
-      Path runStore,
-      Path technicalConfig,
-      Path preparedSourceArchive,
-      Path technicalPolicySet,
-      String preparationRunId,
-      String sourceVersion,
-      SelectedSourceBasis selectedSourceBasis,
-      V2OfficialCompilationOutputs official,
-      AnalysisRunReference queuedRun) {}
-
-  private record V3QueuedCompilationFixture(
+  private record V2QueuedCompilationFixture(
       Path sourceRoot,
       Path runStore,
       Path technicalConfig,
@@ -7122,4 +9073,49 @@ class TechnicalAnalysisSourceAdmissionTest {
       Path toolJavaHome,
       Path toolJavaLauncher,
       Path toolJavaRelease) {}
+
+  private Path writeEntryEvidenceCapacityConfig(
+      Path baseConfig, String fileName, long maxEntryBytes, long maxPublicationBytes, int maxEntries)
+      throws IOException {
+    String yaml =
+        Files.readString(baseConfig, StandardCharsets.UTF_8)
+            .replace("maxEntryUtf8Bytes: 65536", "maxEntryUtf8Bytes: " + maxEntryBytes)
+            .replace("maxPublicationUtf8Bytes: 1048576", "maxPublicationUtf8Bytes: " + maxPublicationBytes)
+            .replace("maxEntries: 64", "maxEntries: " + maxEntries);
+    Path config = temporaryDirectory.resolve(fileName);
+    Files.writeString(config, yaml, StandardCharsets.UTF_8);
+    return config.toAbsolutePath();
+  }
+
+  private static JsonNode assertCapacityFailureEnvelope(
+      CliResult result, int exitCode, long limit, String entryId, String reasonCode)
+      throws Exception {
+    assertThat(result.exitCode()).isEqualTo(exitCode);
+    assertThat(result.stderr()).isEmpty();
+    JsonNode envelope = JSON.readTree(result.stdout());
+    assertThat(envelope.path("schemaVersion").asText())
+        .isEqualTo("source-analysis-technical-blocked-result-v1");
+    assertThat(envelope.path("operation").asText())
+        .isEqualTo(exitCode == 0 ? "inspect" : "assemble-materials");
+    assertThat(envelope.path("stage").asText()).isEqualTo("ASSEMBLE_MATERIALS");
+    assertThat(envelope.path("resultStatus").asText()).isEqualTo("BLOCKED");
+    assertThat(envelope.path("runId").asText()).matches("analysis-run:[0-9a-f]{64}");
+    JsonNode failure = envelope.path("technical").path("capacityFailure");
+    assertThat(failure.path("reasonCode").asText()).isEqualTo(reasonCode);
+    assertThat(failure.path("limit").asLong()).isEqualTo(limit);
+    assertThat(failure.path("actual").asLong()).isGreaterThan(limit);
+    assertThat(failure.path("unit").asText())
+        .isEqualTo(
+            "ENTRY_EVIDENCE_ENTRY_COUNT_LIMIT_EXCEEDED".equals(reasonCode)
+                ? "ENTRIES"
+                : "UTF8_BYTES");
+    if (entryId == null) {
+      assertThat(failure.hasNonNull("entryId")).isFalse();
+    } else {
+      assertThat(failure.path("entryId").asText()).isEqualTo(entryId);
+    }
+    assertThat(envelope.at("/outputs/queryableKeys").toString())
+        .doesNotContain("ENTRY_EVIDENCE", "ENTRY_EVIDENCE_INDEX", "FRONTEND_EVIDENCE_COVERAGE");
+    return envelope;
+  }
 }

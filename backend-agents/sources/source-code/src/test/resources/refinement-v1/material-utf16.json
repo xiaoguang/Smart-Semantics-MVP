@@ -1,0 +1,64 @@
+{
+  "input": {
+    "bodyStore": [
+      {
+        "bodyRef": "B-utf16~1",
+        "originalBodyRef": "B-utf16",
+        "language": "JAVA",
+        "text": "前😀\r\n后A"
+      }
+    ],
+    "sourceUnits": [
+      {
+        "role": "BACKEND_IMPLEMENTATION",
+        "selectionRefs": [],
+        "unitRef": "S-utf16",
+        "useRefs": ["U-utf16"],
+        "blocks": [{"blockRef": "part-1", "bodyRef": "B-utf16~1"}]
+      }
+    ]
+  },
+  "sourceMap": {
+    "sourceKey": "source-basis:utf16-fixture",
+    "originalBodies": [
+      {"bodyRef": "B-utf16", "language": "JAVA", "text": "前😀\r\n后A"}
+    ],
+    "readingBlocks": [
+      {
+        "sourceRef": "S-utf16",
+        "blockRef": "part-1",
+        "bodyRef": "B-utf16~1",
+        "originalBodyRef": "B-utf16",
+        "sourceRange": {
+          "bodyRef": "B-utf16",
+          "projectedStartOffsetUtf16": 0,
+          "lengthUtf16": 7,
+          "sourceStartOffsetUtf16": 0,
+          "path": "src/Utf16.java",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "alternatives": []
+        }
+      }
+    ],
+    "projectionSegments": [
+      {
+        "bodyRef": "B-utf16",
+        "projectedStartOffsetUtf16": 0,
+        "lengthUtf16": 7,
+        "sourceStartOffsetUtf16": 0,
+        "path": "src/Utf16.java",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "alternatives": []
+      }
+    ],
+    "sourceLocators": [
+      {
+        "unitRef": "S-utf16",
+        "originalIdentity": "entry:utf16-fixture",
+        "path": "src/Utf16.java",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "range": {"startOffsetUtf16": 0, "lengthUtf16": 7, "startLine": 1, "endLine": 2}
+      }
+    ]
+  }
+}

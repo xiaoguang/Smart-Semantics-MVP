@@ -13,6 +13,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import org.sourceanalysis.app.analysis.interpretation.BusinessReadingPublicationContract;
+
 import java.util.Set;
 import org.sourceanalysis.app.analysis.interpretation.material.SourceReference;
 import org.sourceanalysis.app.artifact.AnalysisStepKey;
@@ -29,7 +31,7 @@ import org.sourceanalysis.app.artifact.VerifiedCanonicalPayload;
 /** Fresh-reopens one complete Step07 business-process publication without model or source work. */
 public final class BusinessProcessCheckpointReader {
 
-  private static final Set<String> SUPPORTED_MODULE_VERSIONS = Set.of("v2", "v3", "v4");
+  private static final Set<String> SUPPORTED_MODULE_VERSIONS = Set.of("v2", "v3", "v4", BusinessReadingPublicationContract.PROCESS_PRODUCER);
   private static final String MARKDOWN_FILE = "business-processes.md";
   private static final String COVERAGE_FILE = "process-coverage.json";
   private static final String CATALOG_FILE = "repository-business-process-catalog.json";
@@ -48,10 +50,10 @@ public final class BusinessProcessCheckpointReader {
     try {
       ReopenedModulePublication reopened = artifacts.reopen(checkpoint);
       verifyCheckpoint(checkpoint, reopened);
-      Map<String, VerifiedCanonicalPayload> payloads = payloadsByName(reopened.payloads());
-      RepositoryBusinessProcessCatalog catalog = catalog(payloads.get(CATALOG_FILE));
-      ProcessCoverage coverage = coverage(payloads.get(COVERAGE_FILE));
-      List<SourceReference> sourceReferences = sourceReferences(payloads.get(SOURCE_REFS_FILE));
+      Map<String, VerifiedCanonicalPayload> payloads = payloadsByName(reopened.payloads(), reopened.receipt().moduleVersion());
+      RepositoryBusinessProcessCatalog catalog = catalog(payloads.get(CATALOG_FILE), reopened.receipt().moduleVersion());
+      ProcessCoverage coverage = coverage(payloads.get(COVERAGE_FILE), reopened.receipt().moduleVersion());
+      List<SourceReference> sourceReferences = sourceReferences(payloads.get(SOURCE_REFS_FILE), reopened.receipt().moduleVersion());
       requireSourceReferenceClosure(catalog, sourceReferences);
       String markdown = strictUtf8(payloads.get(MARKDOWN_FILE).canonicalUtf8());
       String sourcesMarkdown = strictUtf8(payloads.get(SOURCES_MARKDOWN_FILE).canonicalUtf8());
@@ -91,6 +93,11 @@ public final class BusinessProcessCheckpointReader {
     return SourcesMarkdownRenderer.render(publication.sourceReferences());
   }
 
+  private static String publicationSchema(String producer, String artifactType, String legacySchema) {
+    return BusinessReadingPublicationContract.PROCESS_PRODUCER.equals(producer)
+        ? BusinessReadingPublicationContract.processSchema(artifactType) : legacySchema;
+  }
+
   private static void verifyCheckpoint(
       ModulePublicationReference checkpoint, ReopenedModulePublication reopened) {
     if (!checkpoint.equals(reopened.reference())
@@ -107,7 +114,7 @@ public final class BusinessProcessCheckpointReader {
   }
 
   private static Map<String, VerifiedCanonicalPayload> payloadsByName(
-      List<VerifiedCanonicalPayload> payloads) {
+      List<VerifiedCanonicalPayload> payloads, String producer) {
     Map<String, VerifiedCanonicalPayload> byName = new HashMap<>();
     payloads.forEach(
         payload -> {
@@ -129,54 +136,54 @@ public final class BusinessProcessCheckpointReader {
     descriptor(
         byName.get(MARKDOWN_FILE),
         CanonicalBusinessProcessPublisher.MARKDOWN_TYPE,
-        CanonicalBusinessProcessPublisher.MARKDOWN_SCHEMA,
+        publicationSchema(producer, CanonicalBusinessProcessPublisher.MARKDOWN_TYPE, CanonicalBusinessProcessPublisher.MARKDOWN_SCHEMA),
         CanonicalMediaType.TEXT_MARKDOWN);
     descriptor(
         byName.get(COVERAGE_FILE),
         CanonicalBusinessProcessPublisher.COVERAGE_TYPE,
-        CanonicalBusinessProcessPublisher.COVERAGE_SCHEMA,
+        publicationSchema(producer, CanonicalBusinessProcessPublisher.COVERAGE_TYPE, CanonicalBusinessProcessPublisher.COVERAGE_SCHEMA),
         CanonicalMediaType.APPLICATION_JSON);
     descriptor(
         byName.get(CATALOG_FILE),
         CanonicalBusinessProcessPublisher.CATALOG_TYPE,
-        CanonicalBusinessProcessPublisher.CATALOG_SCHEMA,
+        publicationSchema(producer, CanonicalBusinessProcessPublisher.CATALOG_TYPE, CanonicalBusinessProcessPublisher.CATALOG_SCHEMA),
         CanonicalMediaType.APPLICATION_JSON);
     descriptor(
         byName.get(SOURCE_REFS_FILE),
         CanonicalBusinessProcessPublisher.SOURCE_REFS_TYPE,
-        CanonicalBusinessProcessPublisher.SOURCE_REFS_SCHEMA,
+        publicationSchema(producer, CanonicalBusinessProcessPublisher.SOURCE_REFS_TYPE, CanonicalBusinessProcessPublisher.SOURCE_REFS_SCHEMA),
         CanonicalMediaType.APPLICATION_X_NDJSON);
     descriptor(
         byName.get(SOURCES_MARKDOWN_FILE),
         CanonicalBusinessProcessPublisher.SOURCES_MARKDOWN_TYPE,
-        CanonicalBusinessProcessPublisher.SOURCES_MARKDOWN_SCHEMA,
+        publicationSchema(producer, CanonicalBusinessProcessPublisher.SOURCES_MARKDOWN_TYPE, CanonicalBusinessProcessPublisher.SOURCES_MARKDOWN_SCHEMA),
         CanonicalMediaType.TEXT_MARKDOWN);
     return Map.copyOf(byName);
   }
 
-  private RepositoryBusinessProcessCatalog catalog(VerifiedCanonicalPayload payload) {
+  private RepositoryBusinessProcessCatalog catalog(VerifiedCanonicalPayload payload, String producer) {
     ObjectNode value = parseObject(payload.canonicalUtf8());
     metadata(
         value,
         CanonicalBusinessProcessPublisher.CATALOG_TYPE,
-        CanonicalBusinessProcessPublisher.CATALOG_SCHEMA);
+        publicationSchema(producer, CanonicalBusinessProcessPublisher.CATALOG_TYPE, CanonicalBusinessProcessPublisher.CATALOG_SCHEMA));
     ObjectNode body = value.deepCopy();
     body.remove(List.of("artifactId", "artifactType", "schemaVersion"));
     return convert(body, RepositoryBusinessProcessCatalog.class);
   }
 
-  private ProcessCoverage coverage(VerifiedCanonicalPayload payload) {
+  private ProcessCoverage coverage(VerifiedCanonicalPayload payload, String producer) {
     ObjectNode value = parseObject(payload.canonicalUtf8());
     metadata(
         value,
         CanonicalBusinessProcessPublisher.COVERAGE_TYPE,
-        CanonicalBusinessProcessPublisher.COVERAGE_SCHEMA);
+        publicationSchema(producer, CanonicalBusinessProcessPublisher.COVERAGE_TYPE, CanonicalBusinessProcessPublisher.COVERAGE_SCHEMA));
     ObjectNode body = value.deepCopy();
     body.remove(List.of("artifactId", "artifactType", "schemaVersion"));
     return convert(body, ProcessCoverage.class);
   }
 
-  private List<SourceReference> sourceReferences(VerifiedCanonicalPayload payload) {
+  private List<SourceReference> sourceReferences(VerifiedCanonicalPayload payload, String producer) {
     String jsonl = strictUtf8(payload.canonicalUtf8());
     if (jsonl.isEmpty()) {
       return List.of();
@@ -191,7 +198,7 @@ public final class BusinessProcessCheckpointReader {
               ObjectNode value =
                   parseObject(ImmutableBytes.copyOf(line.getBytes(StandardCharsets.UTF_8)));
               if (!"SOURCE_REFERENCE".equals(value.path("recordType").asText())
-                  || !CanonicalBusinessProcessPublisher.SOURCE_REFS_SCHEMA.equals(
+                  || !publicationSchema(producer, CanonicalBusinessProcessPublisher.SOURCE_REFS_TYPE, CanonicalBusinessProcessPublisher.SOURCE_REFS_SCHEMA).equals(
                       value.path("schemaVersion").asText())) {
                 throw failure("BUSINESS_PROCESS_CHECKPOINT_INVALID", null);
               }

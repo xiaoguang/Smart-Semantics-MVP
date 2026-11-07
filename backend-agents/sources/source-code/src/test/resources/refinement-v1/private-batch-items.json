@@ -1,0 +1,226 @@
+{
+  "fixtureKind": "SYNTHETIC_IMPORT_BATCH_ITEMS_PROJECTION",
+  "items": [
+    {
+      "itemKind": "SINGLE_RESPONSE",
+      "taskRef": "ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197",
+      "kind": "LOCAL",
+      "sourceKind": "PRIVATE_EXPERIMENT_V2",
+      "normalizedPayload": {
+        "taskRef": "ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197",
+        "kind": "LOCAL",
+        "ontology": {
+          "entities": [
+            {
+              "localKey": "e0",
+              "businessName": "出库单据",
+              "role": "CURRENT",
+              "modelingKind": "BUSINESS_ENTITY",
+              "meaning": "出库业务的单据头记录"
+            }
+          ]
+        }
+      },
+      "raw": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/round-3/call/response.json",
+        "bytes": 23385,
+        "sha256": "1a09a9c46630402ee9b4f6f2ed7851b2c908931a434391ce18b60ffc2b0f48d0",
+        "exists": true
+      },
+      "actualRequest": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/round-3/call/actual-request.json",
+        "bytes": 366284,
+        "sha256": "d053e19295116423b63adede95dc2750c5082b2108d53c2ef58b01069650b92e",
+        "exists": true
+      },
+      "schema": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/round-3/call/actual-request.json",
+        "jsonPointer": "/schema",
+        "sha256": "9ab30e737d78ce81dd2d761bd50f4bf9ce0087a80f87f691326b4966a4578336",
+        "bytes": 35654,
+        "exists": true
+      },
+      "sourceMap": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/source-map.json",
+        "bytes": 349301,
+        "sha256": "87ce5e8e6059893de06d92a2d3a554733c51a8ef5a80404466d71a1f0d730050",
+        "exists": true
+      },
+      "sourceIdentity": {
+        "taskRef": "ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197",
+        "kind": "LOCAL",
+        "inputOrigin": "PRIVATE_EXPERIMENT_V2",
+        "scopeMode": "ORIGINAL_FROZEN_USE_SCOPE",
+        "descriptor": {
+          "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/report/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9.json",
+          "bytes": 92929,
+          "sha256": "d1a2635aca1c7c7ef1857b618d4c1beb8311f410a5d898b087bd858aa4b0baf5"
+        },
+        "sourceMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/source-map.json",
+        "citationMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/normalized-correction-3/citation-map.json",
+        "referenceMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/normalized-correction-3/reference-map.json"
+      },
+      "normalizedResponse": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/normalized-correction-3/candidate.json",
+        "bytes": 40695,
+        "sha256": "2aa2b23da556da1a38d8a9cae70d4d8fc75906e1771f32306748ba8c360280a0",
+        "exists": true
+      }
+    },
+    {
+      "itemKind": "SINGLE_RESPONSE",
+      "taskRef": "ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10",
+      "kind": "COMPUTATION",
+      "sourceKind": "PRIVATE_EXPERIMENT_V2",
+      "normalizedPayload": {
+        "taskRef": "ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10",
+        "kind": "COMPUTATION",
+        "methodResults": {
+          "method-1": {
+            "algorithmCoverage": {
+              "declaredCoverage": "PARTIAL"
+            }
+          }
+        },
+        "queryResults": {
+          "query-1": {
+            "sources": [
+              {
+                "expression": "jsh_depot"
+              }
+            ]
+          }
+        }
+      },
+      "raw": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10/round-3/call/response.json",
+        "bytes": 39674,
+        "sha256": "adbb2173996eebab7daf4fae19adc02d7239a59fecb42599f7c62df193395633",
+        "exists": true
+      },
+      "actualRequest": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10/round-3/call/actual-request.json",
+        "bytes": 309826,
+        "sha256": "a97dc992289403376350a78ee9f349761d260a3c5f1d21ade7ebe80465a371c2",
+        "exists": true
+      },
+      "schema": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10/round-3/call/actual-request.json",
+        "jsonPointer": "/schema",
+        "sha256": "1cc1806f0fc72f7b889e256f1b74d312b18514ef362f642276848f4f76632104",
+        "bytes": 26840,
+        "exists": true
+      },
+      "sourceMap": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10/source-map.json",
+        "bytes": 217964,
+        "sha256": "80791b50abf07f3d5481d54c315b1d53547202e4047d632f860135663e3daeae",
+        "exists": true
+      },
+      "sourceIdentity": {
+        "taskRef": "ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10",
+        "kind": "COMPUTATION",
+        "inputOrigin": "PRIVATE_EXPERIMENT_V2",
+        "scopeMode": "ORIGINAL_FROZEN_USE_SCOPE",
+        "descriptor": {
+          "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/report/tasks/ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10.json",
+          "bytes": 198086,
+          "sha256": "41743f267a5208d1c839525189119b56e0dc56a792e57852056dc6dc6c00aaea"
+        },
+        "sourceMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10/source-map.json",
+        "citationMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10/normalized-correction-3/citation-map.json",
+        "referenceMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10/normalized-correction-3/reference-map.json"
+      },
+      "normalizedResponse": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-computation-0832efbea24006f3c80ff7435cc477067920600cc41414d3d31590b103304d10/normalized-correction-3/candidate.json",
+        "bytes": 69438,
+        "sha256": "312da80e6a089226f39132da6727eae58be29a92dc321da0de59a42e6ca09d7a",
+        "exists": true
+      }
+    },
+    {
+      "itemKind": "SINGLE_RESPONSE",
+      "taskRef": "ontology-use-local-canonical-l",
+      "kind": "LOCAL",
+      "sourceKind": "PRIVATE_EXPERIMENT_V2",
+      "normalizedPayload": {
+        "taskRef": "ontology-use-local-canonical-l",
+        "kind": "LOCAL",
+        "ontology": {
+          "entities": [
+            {
+              "localKey": "e0",
+              "businessName": "出库单据",
+              "role": "CURRENT",
+              "modelingKind": "BUSINESS_ENTITY",
+              "meaning": "出库业务的单据头记录"
+            }
+          ]
+        }
+      },
+      "raw": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/round-3/call/response.json",
+        "bytes": 23385,
+        "sha256": "1a09a9c46630402ee9b4f6f2ed7851b2c908931a434391ce18b60ffc2b0f48d0",
+        "exists": true
+      },
+      "actualRequest": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/round-3/call/actual-request.json",
+        "bytes": 366284,
+        "sha256": "d053e19295116423b63adede95dc2750c5082b2108d53c2ef58b01069650b92e",
+        "exists": true
+      },
+      "schema": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/corrections/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/round-3/call/actual-request.json",
+        "jsonPointer": "/schema",
+        "sha256": "9ab30e737d78ce81dd2d761bd50f4bf9ce0087a80f87f691326b4966a4578336",
+        "bytes": 35654,
+        "exists": true
+      },
+      "sourceMap": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/source-map.json",
+        "bytes": 349301,
+        "sha256": "87ce5e8e6059893de06d92a2d3a554733c51a8ef5a80404466d71a1f0d730050",
+        "exists": true
+      },
+      "sourceIdentity": {
+        "taskRef": "ontology-use-local-canonical-l",
+        "kind": "LOCAL",
+        "inputOrigin": "PRIVATE_EXPERIMENT_V2",
+        "scopeMode": "ORIGINAL_FROZEN_USE_SCOPE",
+        "descriptor": {
+          "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/report/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9.json",
+          "bytes": 92929,
+          "sha256": "d1a2635aca1c7c7ef1857b618d4c1beb8311f410a5d898b087bd858aa4b0baf5"
+        },
+        "sourceMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/source-map.json",
+        "citationMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/normalized-correction-3/citation-map.json",
+        "referenceMapPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/normalized-correction-3/reference-map.json",
+        "physicalTaskRef": "ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197",
+        "identityKind": "SYNTHETIC_LOGICAL_ALIAS",
+        "syntheticProjection": true
+      },
+      "normalizedResponse": {
+        "path": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/tasks/ontology-use-local-00225406e979f5fa51f916256f108ce3baac34d1b9efe449f1f265829db9c197/normalized-correction-3/candidate.json",
+        "bytes": 40695,
+        "sha256": "2aa2b23da556da1a38d8a9cae70d4d8fc75906e1771f32306748ba8c360280a0",
+        "exists": true
+      }
+    },
+    {
+      "itemKind": "COMPOSITE_REFERENCE",
+      "taskRef": "ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15",
+      "kind": "REFERENCE",
+      "sourceKind": "PRIVATE_EXPERIMENT_V2",
+      "partIds": [
+        "part-01",
+        "part-02"
+      ],
+      "sourceIdentity": {
+        "taskRef": "ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15",
+        "inputOrigin": "PRIVATE_EXPERIMENT_V2",
+        "responseOrigin": "COMPOSITE_REAL_READINGS"
+      }
+    }
+  ]
+}

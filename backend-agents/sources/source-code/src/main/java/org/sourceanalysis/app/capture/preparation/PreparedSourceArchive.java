@@ -163,7 +163,11 @@ public final class PreparedSourceArchive {
     return stored;
   }
 
-  private StoredCapture reopenMetadata(ArtifactId sourceVersionId) throws IOException {
+  /**
+   * Authenticates the frozen marker and private facts without opening any source body. Callers
+   * must verify each consumed body through {@link #open}; this is not full-content verification.
+   */
+  public StoredCapture reopenMetadata(ArtifactId sourceVersionId) throws IOException {
     if (sourceVersionId == null || !sourceVersionId.value().startsWith("snapshot:")) {
       throw new IOException("prepared source version is invalid");
     }
@@ -243,6 +247,18 @@ public final class PreparedSourceArchive {
   public PublicationLinks reopenPublicationLinks(
       ArtifactId sourceVersionId, AnalysisStepPublicationAddress reportAddress) throws IOException {
     reopen(sourceVersionId);
+    return readPublicationLinks(sourceVersionId, reportAddress);
+  }
+
+  /** Authenticates prerequisite links and frozen metadata without opening source bodies. */
+  public PublicationLinks reopenPublicationLinksMetadata(
+      ArtifactId sourceVersionId, AnalysisStepPublicationAddress reportAddress) throws IOException {
+    reopenMetadata(sourceVersionId);
+    return readPublicationLinks(sourceVersionId, reportAddress);
+  }
+
+  private PublicationLinks readPublicationLinks(
+      ArtifactId sourceVersionId, AnalysisStepPublicationAddress reportAddress) throws IOException {
     if (reportAddress == null
         || reportAddress.analysisStepKey() != AnalysisStepKey.VERIFIED_SOURCE_INVENTORY) {
       throw new IOException("prepared source publication address is invalid");

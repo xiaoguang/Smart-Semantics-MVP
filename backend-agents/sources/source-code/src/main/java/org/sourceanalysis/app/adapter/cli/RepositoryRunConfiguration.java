@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.sourceanalysis.app.analysis.interpretation.BusinessReadingPublicationContract;
+
 import org.sourceanalysis.app.analysis.flow.capsule.CapsuleProjectionProfile;
 import org.sourceanalysis.app.analysis.flow.compiler.FlowCompilationProfile;
 import org.sourceanalysis.app.analysis.interpretation.activity.ActivityExplanationProfile;
@@ -842,8 +844,16 @@ record RepositoryRunConfiguration(
    * reader. The execution wiring binds this declaration to a {@code SelectedSourceBasis} later,
    * after reopening the declared upstream source.
    */
+  private static boolean usesSelectedSourceDeclaration(String schema) {
+    return REPOSITORY_CONFIG_V4.equals(schema) || BusinessReadingPublicationContract.CONFIGURATION.equals(schema);
+  }
+
+  boolean usesSemanticBusinessPublications() {
+    return policyRegistry.reference().equals(BusinessReadingPublicationContract.policies(canonicalJson).reference());
+  }
+
   static SourceSelection parseSourceSelection(String schemaVersion, ObjectNode source) {
-    if (!REPOSITORY_CONFIG_V4.equals(schemaVersion) || source == null) {
+    if (!usesSelectedSourceDeclaration(schemaVersion) || source == null) {
       throw failure("CONFIGURATION_INVALID");
     }
     String kind = requiredText(source, "kind");
@@ -880,7 +890,7 @@ record RepositoryRunConfiguration(
    * the production v4 entrypoint is wired.
    */
   static SourceSelection loadSourceSelection(String schemaVersion, ObjectNode source) {
-    if (!REPOSITORY_CONFIG_V4.equals(schemaVersion)) {
+    if (!usesSelectedSourceDeclaration(schemaVersion)) {
       throw failure("CONFIGURATION_INVALID");
     }
     return parseSourceSelection(schemaVersion, source);
@@ -901,7 +911,7 @@ record RepositoryRunConfiguration(
             "technical"),
         Set.of("business", "inputPolicyRegistry", "historicalActivityPolicyRegistry"));
     String schemaVersion = requiredText(document, "schemaVersion");
-    if (!Set.of(HISTORICAL_CONFIG_SCHEMA, CONFIG_SCHEMA, REPOSITORY_CONFIG_V4)
+    if (!Set.of(HISTORICAL_CONFIG_SCHEMA, CONFIG_SCHEMA, REPOSITORY_CONFIG_V4, BusinessReadingPublicationContract.CONFIGURATION)
         .contains(schemaVersion)) {
       throw failure("CONFIGURATION_INVALID");
     }
@@ -911,7 +921,9 @@ record RepositoryRunConfiguration(
     String commitId = null;
     String repositoryIdentity = null;
     Path repositoryPath = null;
-    if (REPOSITORY_CONFIG_V4.equals(schemaVersion)) {
+    boolean explicitSourceVersion = usesSelectedSourceDeclaration(schemaVersion)
+        && (!BusinessReadingPublicationContract.CONFIGURATION.equals(schemaVersion) || source.has("kind"));
+    if (explicitSourceVersion) {
       sourceSelection = loadSourceSelection(schemaVersion, source);
     } else {
       requireFields(source, Set.of("commitId", "declaredRepositoryIdentity", "repositoryPath"));
@@ -933,7 +945,7 @@ record RepositoryRunConfiguration(
 
     ObjectNode sourceAnalysis = object(document, "sourceAnalysis");
     Set<String> optionalSourceAnalysisFields =
-        Set.of(CONFIG_SCHEMA, REPOSITORY_CONFIG_V4).contains(schemaVersion)
+        Set.of(CONFIG_SCHEMA, REPOSITORY_CONFIG_V4, BusinessReadingPublicationContract.CONFIGURATION).contains(schemaVersion)
             ? Set.of("activityReading", "jdt", "modelJobs", "persistence")
             : Set.of("jdt", "modelJobs", "persistence");
     requireFieldsAllowingOptional(
@@ -970,6 +982,12 @@ record RepositoryRunConfiguration(
 
     Path policyPath = resolvePolicyPath(configPath, requiredText(document, "policyRegistry"));
     CanonicalArtifactPolicyRegistry policies = loadPolicies(policyPath, canonicalJson);
+    boolean semanticConfiguration = BusinessReadingPublicationContract.CONFIGURATION.equals(schemaVersion);
+    boolean semanticPolicies = policies.reference().equals(BusinessReadingPublicationContract.policies(canonicalJson).reference());
+    if (semanticConfiguration != semanticPolicies || (semanticConfiguration && !document.has("inputPolicyRegistry"))) {
+      throw failure("CONFIGURATION_BUSINESS_PUBLICATION_POLICY_MISMATCH");
+    }
+
     CanonicalArtifactPolicyRegistry inputPolicies =
         document.has("inputPolicyRegistry")
             ? loadPolicies(

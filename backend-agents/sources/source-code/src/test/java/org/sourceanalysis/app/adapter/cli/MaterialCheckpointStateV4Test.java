@@ -191,7 +191,7 @@ class MaterialCheckpointStateV4Test {
 
   private static Class<?> stateType() {
     try {
-      return Class.forName("org.sourceanalysis.app.adapter.cli.RepositoryRunStateV4");
+      return Class.forName("org.sourceanalysis.app.adapter.cli.SavedCodeReadingMaterialRunStateCodec");
     } catch (ClassNotFoundException missing) {
       fail("REPOSITORY_RUN_STATE_V4_NOT_IMPLEMENTED", missing);
       throw new AssertionError("unreachable", missing);

@@ -1,0 +1,114 @@
+{
+  "formatVersion": "source-owned-facts-implementation-baseline-record-v1",
+  "state": "IMMUTABLE_PREVIOUS_EXPERIMENT_REFERENCE_NOT_SUCCESSFUL_MODEL",
+  "schemaProfile": "urn:sourceanalysis:ontology-response-owned-facts-experiment-v1",
+  "model": "gpt-5.6-luna",
+  "effort": "low",
+  "workspaceRoot": ".workspace/source-owned-facts-20261017",
+  "implementationFiles": {
+    ".workspace/source-owned-facts-20261017/owned_adapter.py": "d76deae0510d35ea7920524df9719053ebad281df0dc84880426cc3276bb06e5",
+    ".workspace/source-owned-facts-20261017/prepare-run.py": "d7d1d869bd5d9a410b6fa4cd40c091ffa55865154a5cf2216e198ffaf5921a3f",
+    ".workspace/source-owned-facts-20261017/check-gate.py": "a04c0c624f33b589a9798ca0d9af7ae59a27e504b43f7f248724e917b2859de3",
+    ".workspace/source-owned-facts-20261017/business-run.py": "3d303106c863017e996d0989d15dba4c5121d40b57423992eae8bae92c227d96",
+    ".workspace/source-owned-facts-20261017/assess-run.py": "956f295a96b7e121bce84705627ecad0be3a7597208e3b46174c361cf4e9403d",
+    ".workspace/source-owned-facts-20261017/test_owned_adapter.py": "5a04abf4c82b5d7cd759c222bfaa93213340de1ed0e8e9adb1c2100de67bc97f",
+    ".workspace/source-owned-facts-20261017/test_owned_regressions.py": "d0ed21c2429ad1144702c8d36ab43a04ae67d5a0f4d50e2629d127b3c39f766a",
+    ".workspace/source-owned-facts-20261017/test_owned_review.py": "0aa800674d8c92d5a98404a866fb13eef93cf10eefb5b15635e15f06632bb2e3",
+    ".workspace/source-owned-facts-20261017/final-direct-tests.txt": "aaf17f646b6798666c359025bccc6b4dc36837b88e13ba452bb74abb3d1b63a2",
+    ".workspace/source-owned-facts-20261017/baseline-lock.json": "ef8e0cea4d1d539a4114e2ef4a232784594760a4b4312f5d5f345375c4a894f0",
+    ".workspace/source-owned-facts-20261017/offline-preparation.json": "626cd762012250d88cbf9db8a1c0966b3d7a8cfa05bdc29478a1f3bce98a8e61",
+    ".workspace/source-owned-facts-20261017/offline-fidelity.json": "06c897baada3d31b7e20e59803769840d3db7c4322d50bd946bd10c5151a78f0",
+    ".workspace/source-owned-facts-20261017/engineering-gate.json": "a07cd1052e6fe8a4289062cc5b76fcd2e3e43e5327e121e3b5cfe523673602fa",
+    ".workspace/source-owned-facts-20261017/migration-parity-contract.json": "05d4b6de8b0c51e6675b994d8e29265ba4c3e7d680a172bf03f1dc6e14ecd286",
+    ".workspace/source-owned-facts-20261017/execution-summary.json": "dba4d2cce82f19c7ce02f6cb276d009fc11f019fd6e5977226d07f92d759d327",
+    ".workspace/source-owned-facts-20261017/acceptance-final.json": "7081f82a1e8f98828b0bdbd5322d98aea7bd074ac04043ee8428bc5472280c3d",
+    ".workspace/source-owned-facts-20261017/manual-e116-review.json": "6a0db4dea734038d4c94b40e1ca16998acdca5d6b822eb185854fc214d68be1c",
+    ".workspace/source-owned-facts-20261017/independent-source-support.json": "2cc0e335d1d496b0a787e46a5c198841dd0c6e92810dcd062b46a96024bef88b",
+    ".workspace/source-owned-facts-20261017/post-run-integrity.json": "dfb0441d5f32cb534b55fd898248c918b1ca99d81db65b9f2493d7e7d39cea7e",
+    ".workspace/source-owned-facts-20261017/closeout-check.json": "7e4fb7c5665a268ddd87428d522575e46a8efce3611716afaa87f87baf5633b7"
+  },
+  "upstreamDependencies": {
+    ".workspace/source-distinction-flow-20261017/flow_adapter.py": "339c0f4c7fa83058fc7ada4d51157e6eed188b92a1c76090785b356c7c7a5775",
+    ".workspace/source-distinction-flow-20261017/extract_literals.cjs": "3f11d1cc45053cc117fe37af8e3da91f4a81d4990d40224551a69bbd63bf4957",
+    ".workspace/source-distinction-flow-20261017/flow-instructions.txt": "8c47514b891dcee95aefdd31d07534bcba71621b7da1d1cc341c6e34ea3a8018"
+  },
+  "prompt": {
+    "path": "docs/modules/evidence-ontology/source-owned-facts-prompts-20261017.md",
+    "sha256": "8d07d766d64d7eeb71e2a59075b34ab3de0d26db2d2e72f005c2e8db85ecd68f"
+  },
+  "requests": {
+    "E116": {
+      "request.txt": "351e262ace5fd0bf6f1aff8669168da704c59b4f28e598e3159fb4a58a73e32e",
+      "schema-canonical.json": "0f4c7c1f07bf3f5e3c2f99ea5dde48b1529a9ff862eaae74c1ff400c4130cc49",
+      "input-canonical.json": "ae50440de309554023c5cf68a094258a38b5569df18597f2d52dfe3c3a809c2a"
+    },
+    "E114": {
+      "request.txt": "ab354a8ae2aac952d31c89cbe05271b798ecfdb19371feccb812694b65291966",
+      "schema-canonical.json": "4d06aae8513975da2b02c96be5867bde43a348a81f5d6b4de2fd1b57cdacc979",
+      "input-canonical.json": "ae1cdb2f6b5383a620da9632a1dd3a7a8752579d607722acfff58bc116931152"
+    }
+  },
+  "snapshots": {
+    "E116": {
+      "readingItems": 54,
+      "sourceUnits": 458,
+      "bodies": 413,
+      "uses": 843,
+      "sourceFacts": 843,
+      "scopes": 63,
+      "inputBytes": 831882,
+      "elapsedSeconds": 138.696969693,
+      "responseBytes": 92630,
+      "contractErrors": 31,
+      "rawAnswerSHA256": "14b4f5904f662fe9272ef3e3164d9b34ffa03af065f7a1d38a84225e75efa743",
+      "logicalPacketSHA256": "556c66fbc06588c065551524e3432f913668c5a94334addc374dd8f235149795",
+      "newSchemaSHA256": "0f4c7c1f07bf3f5e3c2f99ea5dde48b1529a9ff862eaae74c1ff400c4130cc49",
+      "savedRawAndDiagnosticsSHA256": "04577857ee15bb0253530ce2a6e6cfa46c95989659005d9ddf7fd3fe63f9dea4"
+    },
+    "E114": {
+      "readingItems": 44,
+      "sourceUnits": 271,
+      "bodies": 235,
+      "uses": 603,
+      "sourceFacts": 603,
+      "scopes": 51,
+      "inputBytes": 488443,
+      "elapsedSeconds": 82.344906225,
+      "responseBytes": 54597,
+      "contractErrors": 13,
+      "rawAnswerSHA256": "7e8f12b2e69e7506a0b8e227f91dd7fe8a57d1075f69d6581e6b39db1a87626c",
+      "logicalPacketSHA256": "26285608a3b069b7e2b67482730aad5bbdf7ea7b392418b602377eb29d8742eb",
+      "newSchemaSHA256": "4d06aae8513975da2b02c96be5867bde43a348a81f5d6b4de2fd1b57cdacc979",
+      "savedRawAndDiagnosticsSHA256": "72e3a9301aa60ec8f07c3f55fa7799bf5d6fa5b9ee902295c2d85328a9588150"
+    }
+  },
+  "counts": {
+    "directTests": 19,
+    "offlineEntryRequests": 339,
+    "startedBusinessTasks": 2,
+    "blockedPairs": 1
+  },
+  "limitations": [
+    "No R6 migration",
+    "No R8",
+    "No source pruning",
+    "The old relation-array-only review assumption is corrected in the new design; raw response and original evaluation JSON are preserved",
+    "Manifest is an integrity record, not a source snapshot replacement"
+  ],
+  "archivedAdapter": {
+    "path": "docs/modules/evidence-ontology/experiments/source-owned-facts-baseline-20261017/owned_adapter.py.txt",
+    "sha256": "d76deae0510d35ea7920524df9719053ebad281df0dc84880426cc3276bb06e5",
+    "purpose": "Exact old private adapter preserved as text, not a new executable module; remaining dependencies remain in retained frozen workspace"
+  },
+  "additionalDirectDependencies": {
+    ".workspace/source-first-remediation-20261017/response-v5/adapter_v5.py": "5daa6bb56fd7ccd1ef81647682b213e5764e3a97e681ebf0e1f49c99439ccd23",
+    ".workspace/source-first-remediation-20261017/response-v4/adapter_v4.py": "eac059c50430408631608cf1a5eea1fd740aedfe0e961a3d0fea6d87f58ad9a8",
+    ".workspace/source-first-remediation-20261017/adapter.py": "14267d76a097be6fd7070d73033221a7b521f36ab342116dd98a70fe01041a07",
+    ".workspace/source-first-remediation-20261017/row_transport.py": "3c0ffca98722b2f808e20ae8ac9bb6e3ab05ee7386529e8943fd55956ceb68ed",
+    ".workspace/source-first-remediation-20261017/MeasureFrozenRequests.java": "e945b017e8668e7f4726bc23455b761a8bf1b403e74db4d11f67c14d6f05465d",
+    ".workspace/source-first-remediation-20261017/response-v4/presenter-classes/MeasureFrozenRequests.class": "3257732620d695d26829e9fba1a332004fff5e0447f3d937082462a93b760de3",
+    ".workspace/source-first-remediation-20261017/provider-test-classpath.txt": "38760d3e4fd8d097680c3def6d4d1217e6742e8d60b74f957902bdcb1fb555a1"
+  },
+  "dependencyArchiveBoundary": "Existing imported source files and actual frozen requests are identified; Maven caches, Node runtime/libraries and provider binaries are not bundled by this record.",
+  "additionalDependencyCapture": "CAPTURED_DURING_DESIGN_REVIEW_NOT_PROOF_OF_PREVIOUS_RUNTIME_LOCK"
+}

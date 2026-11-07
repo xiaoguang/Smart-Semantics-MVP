@@ -1,0 +1,46 @@
+{
+  "measurement": "exact existing Codex prompt framing + raw outputSchema; no JSON envelope escaping",
+  "framingUtf8Bytes": 217,
+  "singles": [
+    {
+      "sample": "E316",
+      "taskRef": "ontology-single-88398e2900ab5683614e2c29bc105beeec44913a618b1c8d5e51802365686b07",
+      "promptUtf8Bytes": 186726,
+      "schemaUtf8Bytes": 32469,
+      "presentedUtf8Bytes": 219195,
+      "serializedEnvelopeUtf8Bytes": 251580
+    },
+    {
+      "sample": "E116",
+      "taskRef": "ontology-single-ca6fe31e2e15eaf70c0423ca0c45e010eba873d7b1bde85a69c3a57fa62d9f84",
+      "promptUtf8Bytes": 1268885,
+      "schemaUtf8Bytes": 50842,
+      "presentedUtf8Bytes": 1319727,
+      "serializedEnvelopeUtf8Bytes": 1502922
+    },
+    {
+      "sample": "E194",
+      "taskRef": "ontology-single-70db8ff61c845372d5453b61a355adddb34d04e8b0e1c2548cac21ff90850b3c",
+      "promptUtf8Bytes": 131772,
+      "schemaUtf8Bytes": 31294,
+      "presentedUtf8Bytes": 163066,
+      "serializedEnvelopeUtf8Bytes": 185820
+    },
+    {
+      "sample": "E114",
+      "taskRef": "ontology-single-1381b05eab7bb7dd6de9015ed0ecd97519068ccab54052783a54db31c684b7b9",
+      "promptUtf8Bytes": 876353,
+      "schemaUtf8Bytes": 44039,
+      "presentedUtf8Bytes": 920392,
+      "serializedEnvelopeUtf8Bytes": 1049301
+    },
+    {
+      "sample": "E225",
+      "taskRef": "ontology-single-6ad9b94ba2eb6c1a0ade890fb3847e95ef9af7978e9621b65d10b05c2a4f791d",
+      "promptUtf8Bytes": 274270,
+      "schemaUtf8Bytes": 34192,
+      "presentedUtf8Bytes": 308462,
+      "serializedEnvelopeUtf8Bytes": 354102
+    }
+  ]
+}

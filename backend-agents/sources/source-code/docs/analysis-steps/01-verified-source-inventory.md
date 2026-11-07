@@ -82,6 +82,6 @@ Git 单文件重准备只重新取得同一提交的 blob。采纳工作树修�
 
 已实现：普通目录/固定Git逐项读取、符号链接只列不跟随、结构化局部问题、不可变blob、四文件canonical发布与严格重开、具名刷新/排除及继承、准备运行状态、正式CLI、只暴露有效范围的prepared reader和模块内Skill。新准备路径不写行索引，历史读取不改。
 
-已闭合的来源门禁：`repository-run-config-v4` 明确选择 prepared 或 legacy 来源；正式 Activity、过程和复用入口在模型/JDT 初始化前重开具名上游实际 basis，并与保存的选择精确比较。旧Step05/M10缺准备版材料来源证明时拒绝，不以run级声明放行；历史结果仍按旧版本只读。NEW→问题→排除→新版本→拒绝旧材料→刷新→历史仍可读的fixture及`VerifiedJavaProject`/`PersistenceAnalysisRequest`/`MapperXmlResourceView`准备版排除消费者fixture均包含在最终168项定向套件中。消费者fixture不启动JDT或SQL解析；这不证明可以从准备版直接生产新Step05材料。
+已闭合的来源门禁：现行仓库运行配置明确选择 prepared 或 legacy 来源；正式 Activity、过程和复用入口在模型/JDT 初始化前重开具名上游实际 basis，并与保存的选择精确比较。旧Step05/M10缺准备版材料来源证明时拒绝，不以run级声明放行；历史结果仍按旧版本只读。NEW→问题→排除→新版本→拒绝旧材料→刷新→历史仍可读的fixture及`VerifiedJavaProject`/`PersistenceAnalysisRequest`/`MapperXmlResourceView`准备版排除消费者fixture均包含在最终168项定向套件中。消费者fixture不启动JDT或SQL解析；这不证明可以从准备版直接生产新Step05材料。
 
 验收采用临时 fixtures、保存重开与 scripted 消费入口，不重跑客户 Activity。Skill 只负责调用、核对和报告；资料是否可用由程序合同决定。

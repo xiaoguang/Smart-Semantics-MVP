@@ -9,12 +9,16 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.sourceanalysis.app.artifact.AnalysisRunId;
 import org.sourceanalysis.app.artifact.AnalysisStepKey;
 import org.sourceanalysis.app.artifact.AnalysisStepPublicationReference;
 import org.sourceanalysis.app.artifact.AnalysisStepPublisherModuleProvenance;
+import org.sourceanalysis.app.artifact.ArtifactControls;
 import org.sourceanalysis.app.artifact.CanonicalAnalysisStepArtifactStore;
 import org.sourceanalysis.app.artifact.CanonicalJsonCodec;
 import org.sourceanalysis.app.artifact.CanonicalMediaType;
@@ -23,6 +27,7 @@ import org.sourceanalysis.app.artifact.ImmutableBytes;
 import org.sourceanalysis.app.artifact.ReopenedAnalysisStepPublication;
 import org.sourceanalysis.app.artifact.ReopenedModulePublication;
 import org.sourceanalysis.app.artifact.VerifiedCanonicalPayload;
+import org.sourceanalysis.app.runtime.SelectedSourceBasis;
 
 /**
  * Path-free reader for the new Step05 directory.
@@ -35,6 +40,27 @@ import org.sourceanalysis.app.artifact.VerifiedCanonicalPayload;
 public final class EntryEvidenceReader {
 
   private static final Comparator<String> UTF8_ORDER = EntryEvidenceReader::compareUtf8;
+  private static final ReaderProfile LEGACY_ENTRY_MATERIALS =
+      new ReaderProfile(
+          EntryEvidenceContract.MODULE_VERSION,
+          EntryEvidenceContract.PRODUCER,
+          EntryEvidenceContract.ENTRY_SCHEMA,
+          EntryEvidenceContract.INDEX_SCHEMA,
+          EntryEvidenceContract.COVERAGE_SCHEMA);
+  private static final ReaderProfile LEGACY_FRONTEND_CONTEXT =
+      new ReaderProfile(
+          EntryEvidenceContract.V2_MODULE_VERSION,
+          EntryEvidenceContract.V2_PRODUCER,
+          EntryEvidenceContract.V2_ENTRY_SCHEMA,
+          EntryEvidenceContract.V2_INDEX_SCHEMA,
+          EntryEvidenceContract.V2_COVERAGE_SCHEMA);
+  private static final ReaderProfile FRONTEND_CONTEXT =
+      new ReaderProfile(
+          EntryEvidenceContract.FRONTEND_CONTEXT_MODULE,
+          EntryEvidenceContract.FRONTEND_CONTEXT_MODULE,
+          EntryEvidenceContract.FRONTEND_CONTEXT_ENTRY_SCHEMA,
+          EntryEvidenceContract.FRONTEND_CONTEXT_INDEX_SCHEMA,
+          EntryEvidenceContract.FRONTEND_CONTEXT_COVERAGE_SCHEMA);
   private final CanonicalModuleArtifactStore modules;
   private final CanonicalAnalysisStepArtifactStore steps;
   private final CanonicalJsonCodec json = new CanonicalJsonCodec();
@@ -47,7 +73,15 @@ public final class EntryEvidenceReader {
 
   /** Reads exactly one installed entry document using its complete canonical entry ID. */
   public EntryDocument read(AnalysisStepPublicationReference reference, String entryId) {
-    Directory directory = reopen(reference);
+    return read(reopen(reference), entryId);
+  }
+
+  /** Reads exactly one additive v2 entry document using its complete canonical entry ID. */
+  public EntryDocument readFrontendContextEvidence(AnalysisStepPublicationReference reference, String entryId) {
+    return read(reopenV2(reference), entryId);
+  }
+
+  private static EntryDocument read(Directory directory, String entryId) {
     if (entryId == null || !entryId.matches("entry:[0-9a-f]{64}")) {
       throw invalid();
     }
@@ -59,6 +93,71 @@ public final class EntryEvidenceReader {
 
   /** Reopens and validates every installed directory member without touching a caller path. */
   public Directory reopen(AnalysisStepPublicationReference reference) {
+    return reopenChecked(reference, LEGACY_ENTRY_MATERIALS).directory();
+  }
+
+  /** Reopens the additive v2 directory without weakening the historical v1 reader. */
+  public Directory reopenV2(AnalysisStepPublicationReference reference) {
+    return reopenChecked(reference, LEGACY_FRONTEND_CONTEXT).directory();
+  }
+
+  /**
+   * Reopens v2 with its exact R4 owner, prepared R0 basis, and controls. This is intentionally a
+   * strict expected-input overload; it does not substitute a newer policy registry or compare a
+   * receipt to itself.
+   */
+  public Directory reopenV2(
+      AnalysisStepPublicationReference reference,
+      AnalysisRunId expectedOwner,
+      SelectedSourceBasis expectedSourceBasis,
+      ArtifactControls expectedControls) {
+    return reopenWithFrontendRequestContext(reference, expectedOwner, expectedSourceBasis,
+        expectedControls, EntryEvidenceContract.V2_ENTRY_SCHEMA);
+  }
+
+  /** Reopens the exact frontend-context format named by the verified owner. */
+  public Directory reopenWithFrontendRequestContext(
+      AnalysisStepPublicationReference reference,
+      AnalysisRunId expectedOwner,
+      SelectedSourceBasis expectedSourceBasis,
+      ArtifactControls expectedControls,
+      String entrySchema) {
+    ReaderProfile profile;
+    if (EntryEvidenceContract.V2_ENTRY_SCHEMA.equals(entrySchema)) {
+      profile = LEGACY_FRONTEND_CONTEXT;
+    } else if (EntryEvidenceContract.FRONTEND_CONTEXT_ENTRY_SCHEMA.equals(entrySchema)) {
+      profile = FRONTEND_CONTEXT;
+      if (expectedControls == null || !EntryEvidenceContract.frontendContextPolicies(json).reference()
+          .equals(expectedControls.artifactPolicyRegistryRef())) throw invalid();
+    } else {
+      throw invalid();
+    }
+    try {
+      Objects.requireNonNull(reference, "entry-evidence publication");
+      Objects.requireNonNull(expectedOwner, "expected R4 owner");
+      Objects.requireNonNull(expectedSourceBasis, "expected selected source basis");
+      Objects.requireNonNull(expectedControls, "expected R4 controls");
+      CheckedRead checked = reopenChecked(reference, profile);
+      Directory directory = checked.directory();
+      ObjectNode index = object(json.parseCanonical(directory.indexCanonicalJson()));
+      ObjectNode header = object(index.get("header"));
+      if (!reference.address().runId().equals(expectedOwner)
+          || !checked.controls().equals(expectedControls)
+          || !matchesSelectedSourceBasis(header, expectedSourceBasis)) {
+        throw invalid();
+      }
+      return directory;
+    } catch (RuntimeException failure) {
+      if (failure instanceof IllegalArgumentException
+          && "ENTRY_EVIDENCE_READER_INVALID".equals(failure.getMessage())) {
+        throw failure;
+      }
+      throw invalid(failure);
+    }
+  }
+
+  private CheckedRead reopenChecked(
+      AnalysisStepPublicationReference reference, ReaderProfile profile) {
     try {
       Objects.requireNonNull(reference, "entry-evidence publication");
       ReopenedAnalysisStepPublication step = steps.reopen(reference);
@@ -75,8 +174,8 @@ public final class EntryEvidenceReader {
               instanceof org.sourceanalysis.app.artifact.AnalysisStepModuleAddress address)
           || address.analysisStepKey() != AnalysisStepKey.BUSINESS_FLOWS
           || address.moduleNumber() != 4
-          || !EntryEvidencePublisher.MODULE_KEY.equals(address.moduleKey())
-          || !EntryEvidencePublisher.MODULE_VERSION.equals(module.receipt().moduleVersion())
+          || !EntryEvidenceContract.MODULE_KEY.equals(address.moduleKey())
+          || !profile.moduleVersion().equals(module.receipt().moduleVersion())
           || !module.receipt().controls().equals(step.receipt().controls())) {
         throw invalid();
       }
@@ -84,38 +183,43 @@ public final class EntryEvidenceReader {
       if (payloads.size() < 2 || !samePayloads(payloads, module.payloads())) {
         throw invalid();
       }
-      VerifiedCanonicalPayload index = only(payloads, EntryEvidencePublisher.INDEX_TYPE);
-      VerifiedCanonicalPayload coverage = only(payloads, EntryEvidencePublisher.COVERAGE_TYPE);
+      VerifiedCanonicalPayload index = only(payloads, EntryEvidenceContract.INDEX_TYPE);
+      VerifiedCanonicalPayload coverage = only(payloads, EntryEvidenceContract.COVERAGE_TYPE);
       requireDescriptor(
           index,
-          EntryEvidencePublisher.INDEX_FILE,
-          EntryEvidencePublisher.INDEX_TYPE,
-          EntryEvidencePublisher.INDEX_SCHEMA,
+          EntryEvidenceContract.INDEX_FILE,
+          EntryEvidenceContract.INDEX_TYPE,
+          profile.indexSchema(),
           CanonicalMediaType.APPLICATION_JSON);
       requireDescriptor(
           coverage,
-          EntryEvidencePublisher.COVERAGE_FILE,
-          EntryEvidencePublisher.COVERAGE_TYPE,
-          EntryEvidencePublisher.COVERAGE_SCHEMA,
+          EntryEvidenceContract.COVERAGE_FILE,
+          EntryEvidenceContract.COVERAGE_TYPE,
+          profile.coverageSchema(),
           CanonicalMediaType.APPLICATION_X_NDJSON);
       ObjectNode indexDocument = object(json.parseCanonical(index.canonicalUtf8()));
-      requireText(indexDocument, "schemaVersion", EntryEvidencePublisher.INDEX_SCHEMA);
-      requireText(indexDocument, "producer", EntryEvidencePublisher.PRODUCER);
+      requireText(indexDocument, "schemaVersion", profile.indexSchema());
+      requireText(indexDocument, "producer", profile.producer());
       ObjectNode header = object(indexDocument.get("header"));
       boolean selectedBasisWire = header.has("sourceBasis");
       if (selectedBasisWire && !validSelectedSourceBasis(header)) {
         throw invalid();
       }
+      if (profile != LEGACY_ENTRY_MATERIALS && frontendPageContextCount(header, profile) < 0) {
+        throw invalid();
+      }
       ArrayNode entries = array(indexDocument.get("entries"));
       List<EntryDocument> documents = new ArrayList<>();
       Set<String> entryIds = new HashSet<>();
+      Map<String, ObjectNode> pageContextsById = new LinkedHashMap<>();
+      Map<String, Set<String>> includedEntriesByContext = new LinkedHashMap<>();
       String previous = null;
       for (JsonNode item : entries) {
         ObjectNode indexed = object(item);
         String entryId = text(indexed, "entryId");
         String file = text(indexed, "file");
         if (!entryId.matches("entry:[0-9a-f]{64}")
-            || !EntryEvidencePublisher.entryFileName(entryId).equals(file)
+            || !EntryEvidenceContract.entryFileName(entryId).equals(file)
             || !entryIds.add(entryId)
             || (previous != null && UTF8_ORDER.compare(previous, entryId) >= 0)
             || !isValidIndexEntry(indexed)) {
@@ -129,19 +233,22 @@ public final class EntryEvidenceReader {
         requireDescriptor(
             entry,
             file,
-            EntryEvidencePublisher.ENTRY_TYPE,
-            EntryEvidencePublisher.ENTRY_SCHEMA,
+            EntryEvidenceContract.ENTRY_TYPE,
+            profile.entrySchema(),
             CanonicalMediaType.APPLICATION_JSON);
         ObjectNode document = object(json.parseCanonical(entry.canonicalUtf8()));
         if (!entryId.equals(text(document, "entryId"))
-            || !EntryEvidencePublisher.ENTRY_SCHEMA.equals(text(document, "schemaVersion"))
-            || !EntryEvidencePublisher.PRODUCER.equals(text(document, "producer"))
+            || !profile.entrySchema().equals(text(document, "schemaVersion"))
+            || !profile.producer().equals(text(document, "producer"))
             || !header.equals(object(document.get("header")))
             || !sameEntryLineage(document, header, selectedBasisWire)
             || !validHttpEntry(document, entryId)) {
           throw invalid();
         }
         requireSourceReferences(document);
+        if (profile != LEGACY_ENTRY_MATERIALS) {
+          collectEntryFrontendPageContexts(document, entryId, pageContextsById, includedEntriesByContext);
+        }
         documents.add(new EntryDocument(entryId, entry.canonicalUtf8()));
         previous = entryId;
       }
@@ -149,13 +256,21 @@ public final class EntryEvidenceReader {
           payloads.stream()
               .filter(
                   payload ->
-                      EntryEvidencePublisher.ENTRY_TYPE.equals(payload.descriptor().artifactType()))
+                      EntryEvidenceContract.ENTRY_TYPE.equals(payload.descriptor().artifactType()))
               .count();
       if (actualEntryPayloads != documents.size()) {
         throw invalid();
       }
-      requireCoverage(coverage.canonicalUtf8(), header, entryIds);
-      return new Directory(index.canonicalUtf8(), coverage.canonicalUtf8(), documents);
+      requireCoverage(
+          coverage.canonicalUtf8(),
+          header,
+          entryIds,
+          profile,
+          pageContextsById,
+          includedEntriesByContext);
+      return new CheckedRead(
+          new Directory(index.canonicalUtf8(), coverage.canonicalUtf8(), documents),
+          step.receipt().controls());
     } catch (RuntimeException failure) {
       if (failure instanceof IllegalArgumentException
           && "ENTRY_EVIDENCE_READER_INVALID".equals(failure.getMessage())) {
@@ -164,6 +279,8 @@ public final class EntryEvidenceReader {
       throw invalid(failure);
     }
   }
+
+  private record CheckedRead(Directory directory, ArtifactControls controls) {}
 
   /** Installed entry JSON selected by complete identity, not by a caller-supplied path. */
   public record EntryDocument(String entryId, ImmutableBytes canonicalJson) {
@@ -252,25 +369,44 @@ public final class EntryEvidenceReader {
   }
 
   private void requireCoverage(
-      ImmutableBytes coverageBytes, ObjectNode expectedHeader, Set<String> entryIds) {
+      ImmutableBytes coverageBytes,
+      ObjectNode expectedHeader,
+      Set<String> entryIds,
+      ReaderProfile profile,
+      Map<String, ObjectNode> pageContextsById,
+      Map<String, Set<String>> includedEntriesByContext) {
     String content = strictUtf8(coverageBytes);
     String[] lines = content.split("\\n", -1);
     if (lines.length < 2 || !lines[lines.length - 1].isEmpty()) {
       throw invalid();
     }
     Set<String> requestIds = new HashSet<>();
+    Set<String> pageContextIds = new HashSet<>();
+    Map<String, Set<String>> pageContextsByRequest = new LinkedHashMap<>();
+    Map<String, Set<String>> requestIdsByPageContext = new LinkedHashMap<>();
     for (int index = 0; index < lines.length - 1; index++) {
       if (lines[index].isEmpty()) throw invalid();
       ObjectNode line =
           object(
               json.parseCanonical(
                   ImmutableBytes.copyOf(lines[index].getBytes(StandardCharsets.UTF_8))));
-      requireText(line, "schemaVersion", EntryEvidencePublisher.COVERAGE_SCHEMA);
+      requireText(line, "schemaVersion", profile.coverageSchema());
       String type = text(line, "recordType");
       if (index == 0) {
         if (!"HEADER".equals(type)
-            || !EntryEvidencePublisher.PRODUCER.equals(text(line, "producer"))
+            || !profile.producer().equals(text(line, "producer"))
             || !expectedHeader.equals(object(line.get("header")))) {
+          throw invalid();
+        }
+        continue;
+      }
+      if (profile != LEGACY_ENTRY_MATERIALS && "PAGE_CONTEXT_COVERAGE".equals(type)) {
+        PageContextMembership membership =
+            requireEntryPageContextCoverage(
+                object(line.get("payload")), entryIds, pageContextsById, includedEntriesByContext);
+        if (!pageContextIds.add(membership.contextId())
+            || requestIdsByPageContext.putIfAbsent(membership.contextId(), membership.requestIds())
+                != null) {
           throw invalid();
         }
         continue;
@@ -284,11 +420,15 @@ public final class EntryEvidenceReader {
       Set<String> included =
           requireCoverageEntryIds(array(payload.get("includedEntryIds")), entryIds);
       if (!candidates.containsAll(included)) throw invalid();
+      if (profile != LEGACY_ENTRY_MATERIALS) {
+        pageContextsByRequest.put(requestId, requireFrontendCoverageContext(payload, requestId));
+        continue;
+      }
       boolean uniquelyIncluded = "MATCHED_UNIQUE".equals(resolution) && included.size() == 1;
       if (uniquelyIncluded) {
         if (payload.has("request")
             || payload.has("units")
-            || !EntryEvidencePublisher.entryFileName(included.iterator().next())
+            || !EntryEvidenceContract.entryFileName(included.iterator().next())
                 .equals(text(payload, "entryFile"))
             || candidates.size() != 1
             || !candidates.equals(included)) {
@@ -301,6 +441,225 @@ public final class EntryEvidenceReader {
           throw invalid();
         }
       }
+    }
+    if (profile != LEGACY_ENTRY_MATERIALS
+        && (pageContextIds.size() != frontendPageContextCount(expectedHeader, profile)
+            || !pageContextIds.containsAll(pageContextsById.keySet())
+            || !hasExactFrontendRequestContextMembership(
+                requestIds, pageContextsByRequest, requestIdsByPageContext))) {
+      throw invalid();
+    }
+  }
+
+  private static Set<String> requireFrontendCoverageContext(ObjectNode payload, String requestId) {
+    ObjectNode request = object(payload.get("request"));
+    if (!requestId.equals(text(request, "requestId"))
+        || !(payload.get("units") instanceof ArrayNode)) {
+      throw invalid();
+    }
+    Set<String> contextIds = new HashSet<>();
+    for (JsonNode contextId : array(payload.get("pageContexts"))) {
+      if (!contextId.isTextual()
+          || contextId.textValue().isBlank()
+          || !contextIds.add(contextId.textValue())) {
+        throw invalid();
+      }
+    }
+    return Set.copyOf(contextIds);
+  }
+
+  private static void collectEntryFrontendPageContexts(
+      ObjectNode document,
+      String entryId,
+      Map<String, ObjectNode> pageContextsById,
+      Map<String, Set<String>> includedEntriesByContext) {
+    ObjectNode frontend = object(document.get("frontend"));
+    Set<String> localContextIds = new HashSet<>();
+    for (JsonNode value : array(frontend.get("pageContexts"))) {
+      ObjectNode context = object(value);
+      String contextId = text(context, "contextId");
+      if (!localContextIds.add(contextId)) {
+        throw invalid();
+      }
+      ObjectNode prior = pageContextsById.putIfAbsent(contextId, context);
+      if (prior != null && !prior.equals(context)) {
+        throw invalid();
+      }
+      includedEntriesByContext.computeIfAbsent(contextId, ignored -> new HashSet<>()).add(entryId);
+    }
+    if (!localContextIds.equals(contextIdsUsedByEntry(frontend))) {
+      throw invalid();
+    }
+  }
+
+  private static Set<String> contextIdsUsedByEntry(ObjectNode frontend) {
+    Set<String> contextIds = new HashSet<>();
+    for (String field : List.of("requestUses", "candidateRequestUses")) {
+      for (JsonNode value : array(frontend.get(field))) {
+        ObjectNode use = object(value);
+        text(object(use.get("request")), "requestId");
+        contextIds.addAll(distinctText(array(use.get("pageContexts"))));
+      }
+    }
+    return Set.copyOf(contextIds);
+  }
+
+  private static PageContextMembership requireEntryPageContextCoverage(
+      ObjectNode payload,
+      Set<String> entryIds,
+      Map<String, ObjectNode> pageContextsById,
+      Map<String, Set<String>> includedEntriesByContext) {
+    String contextId = text(payload, "contextId");
+    ObjectNode context = object(payload.get("context"));
+    if (!contextId.equals(text(context, "contextId"))) {
+      throw invalid();
+    }
+    ObjectNode expectedContext = pageContextsById.get(contextId);
+    if (expectedContext != null && !expectedContext.equals(context)) {
+      throw invalid();
+    }
+    Set<String> requestIds = distinctText(array(context.get("requestIds")));
+    ArrayNode contextUnits = array(context.get("sourceUnits"));
+    ArrayNode units = array(payload.get("units"));
+    requireFrontendContextUnits(contextUnits, units);
+    Set<String> included =
+        requireCoverageEntryIds(array(payload.get("includedEntryIds")), entryIds);
+    Set<String> expectedIncluded = includedEntriesByContext.getOrDefault(contextId, Set.of());
+    if (!included.equals(expectedIncluded)) {
+      throw invalid();
+    }
+    String disposition = text(payload, "disposition");
+    JsonNode reason = payload.get("reason");
+    if ("REQUEST_MEMBERSHIP".equals(disposition)) {
+      if (requestIds.isEmpty()) {
+        throw invalid();
+      }
+    } else if ("NO_REQUEST_MEMBERSHIP".equals(disposition)) {
+      if (!requestIds.isEmpty()
+          || !included.isEmpty()
+          || reason == null
+          || !reason.isTextual()
+          || reason.textValue().isBlank()) {
+        throw invalid();
+      }
+    } else {
+      throw invalid();
+    }
+    return new PageContextMembership(contextId, requestIds);
+  }
+
+  private static boolean hasExactFrontendRequestContextMembership(
+      Set<String> requestIds,
+      Map<String, Set<String>> pageContextsByRequest,
+      Map<String, Set<String>> requestIdsByPageContext) {
+    for (Map.Entry<String, Set<String>> context : requestIdsByPageContext.entrySet()) {
+      for (String requestId : context.getValue()) {
+        if (!requestIds.contains(requestId)
+            || !pageContextsByRequest
+                .getOrDefault(requestId, Set.of())
+                .contains(context.getKey())) {
+          return false;
+        }
+      }
+    }
+    for (String requestId : requestIds) {
+      Set<String> expected = new HashSet<>();
+      for (Map.Entry<String, Set<String>> context : requestIdsByPageContext.entrySet()) {
+        if (context.getValue().contains(requestId)) {
+          expected.add(context.getKey());
+        }
+      }
+      if (!pageContextsByRequest.getOrDefault(requestId, Set.of()).equals(expected)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static void requireFrontendContextUnits(ArrayNode contextUnits, ArrayNode units) {
+    if (contextUnits.size() != units.size()) {
+      throw invalid();
+    }
+    Set<String> contextKeys = new HashSet<>();
+    Set<String> unitIds = new HashSet<>();
+    for (JsonNode unitValue : units) {
+      ObjectNode unit = object(unitValue);
+      if (!unitIds.add(text(unit, "sourceUnitId"))
+          || !text(unit, "sourceSha256").matches("[0-9a-f]{64}")
+          || text(unit, "path").startsWith("/")
+          || text(unit, "path").contains("..")
+          || text(unit, "text").length() != rangeLength(object(unit.get("sourceUnitRange")))) {
+        throw invalid();
+      }
+    }
+    for (JsonNode contextUnitValue : contextUnits) {
+      ObjectNode contextUnit = object(contextUnitValue);
+      String key = pageContextUnitKey(contextUnit);
+      if (!contextKeys.add(key)) {
+        throw invalid();
+      }
+      long matches =
+          java.util.stream.StreamSupport.stream(units.spliterator(), false)
+              .map(EntryEvidenceReader::object)
+              .filter(unit -> pageContextUnitKey(unit).equals(key))
+              .count();
+      if (matches != 1) {
+        throw invalid();
+      }
+    }
+  }
+
+  private static String pageContextUnitKey(ObjectNode unit) {
+    return text(unit, unit.has("sourcePath") ? "sourcePath" : "path")
+        + "\u0000"
+        + text(unit, "sourceSha256")
+        + "\u0000"
+        + rangeStart(object(unit.get("sourceUnitRange")))
+        + "\u0000"
+        + rangeLength(object(unit.get("sourceUnitRange")))
+        + "\u0000"
+        + text(unit, "sourceUnitKind");
+  }
+
+  private static int rangeStart(ObjectNode range) {
+    return nonNegativeInt(range.get("startOffsetUtf16"));
+  }
+
+  private static int rangeLength(ObjectNode range) {
+    return nonNegativeInt(range.get("lengthUtf16"));
+  }
+
+  private static int nonNegativeInt(JsonNode value) {
+    if (value == null
+        || !value.isIntegralNumber()
+        || !value.canConvertToInt()
+        || value.intValue() < 0) {
+      throw invalid();
+    }
+    return value.intValue();
+  }
+
+  private static Set<String> distinctText(ArrayNode values) {
+    Set<String> result = new HashSet<>();
+    for (JsonNode value : values) {
+      if (!value.isTextual() || value.textValue().isBlank() || !result.add(value.textValue())) {
+        throw invalid();
+      }
+    }
+    return Set.copyOf(result);
+  }
+
+  private static int frontendPageContextCount(ObjectNode header, ReaderProfile profile) {
+    try {
+      boolean semantic = profile == FRONTEND_CONTEXT;
+      String expected = semantic ? EntryEvidenceContract.FRONTEND_CONTEXT_COUNT_FIELD
+          : EntryEvidenceContract.LEGACY_CONTEXT_COUNT_FIELD;
+      String other = semantic ? EntryEvidenceContract.LEGACY_CONTEXT_COUNT_FIELD
+          : EntryEvidenceContract.FRONTEND_CONTEXT_COUNT_FIELD;
+      if (header.has(other)) return -1;
+      return nonNegativeInt(header.get(expected));
+    } catch (RuntimeException malformed) {
+      return -1;
     }
   }
 
@@ -351,6 +710,61 @@ public final class EntryEvidenceReader {
         && same(values, "navigationPublication", header, "navigationPublication")
         && same(values, "persistencePublication", header, "persistencePublication")
         && same(values, "frontendPublication", header, "frontendPublication");
+  }
+
+  private static boolean matchesSelectedSourceBasis(
+      ObjectNode header, SelectedSourceBasis expected) {
+    if (expected.kind() != SelectedSourceBasis.Kind.PREPARED_V1
+        || !validSelectedSourceBasis(header)) {
+      return false;
+    }
+    try {
+      ObjectNode actual = object(header.get("sourceBasis"));
+      ObjectNode prepared = object(actual.get("preparedSource"));
+      var expectedPrepared = expected.preparedSource();
+      return "PREPARED_V1".equals(text(actual, "kind"))
+          && expected.snapshotId().value().equals(text(actual, "snapshotId"))
+          && expected.effectiveScopeDigest().value().equals(text(actual, "effectiveScopeDigest"))
+          && expectedPrepared.sourceVersionId().value().equals(text(prepared, "sourceVersionId"))
+          && matchesPublication(object(prepared.get("publication")), expectedPrepared.publication())
+          && matchesArtifactReference(
+              object(prepared.get("schemaBundleRef")), expectedPrepared.schemaBundleRef())
+          && expectedPrepared
+              .artifactPolicyRegistryRef()
+              .artifactId()
+              .value()
+              .equals(text(object(prepared.get("artifactPolicyRegistryRef")), "artifactId"))
+          && expectedPrepared
+              .artifactPolicyRegistryRef()
+              .sha256()
+              .value()
+              .equals(text(object(prepared.get("artifactPolicyRegistryRef")), "sha256"));
+    } catch (RuntimeException malformed) {
+      return false;
+    }
+  }
+
+  private static boolean matchesPublication(
+      ObjectNode actual,
+      org.sourceanalysis.app.artifact.AnalysisStepPublicationReference expected) {
+    ObjectNode address = object(actual.get("address"));
+    return expected.address().runId().value().equals(text(address, "runId"))
+        && expected.address().analysisStepKey().wireValue().equals(text(address, "analysisStepKey"))
+        && expected
+            .analysisStepArtifactRoot()
+            .value()
+            .equals(text(actual, "analysisStepArtifactRoot"))
+        && expected.analysisStepReceiptId().value().equals(text(actual, "analysisStepReceiptId"))
+        && expected
+            .analysisStepReceiptSha256()
+            .value()
+            .equals(text(actual, "analysisStepReceiptSha256"));
+  }
+
+  private static boolean matchesArtifactReference(
+      ObjectNode actual, org.sourceanalysis.app.artifact.ArtifactReference expected) {
+    return expected.artifactId().value().equals(text(actual, "artifactId"))
+        && expected.sha256().value().equals(text(actual, "sha256"));
   }
 
   /**
@@ -561,4 +975,13 @@ public final class EntryEvidenceReader {
     return java.util.Arrays.compareUnsigned(
         first.getBytes(StandardCharsets.UTF_8), second.getBytes(StandardCharsets.UTF_8));
   }
+
+  private record ReaderProfile(
+      String moduleVersion,
+      String producer,
+      String entrySchema,
+      String indexSchema,
+      String coverageSchema) {}
+
+  private record PageContextMembership(String contextId, Set<String> requestIds) {}
 }

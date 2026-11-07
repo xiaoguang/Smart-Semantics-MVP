@@ -1,18 +1,24 @@
 package org.sourceanalysis.app.artifact;
 
 import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.core.StreamWriteConstraints;
+import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CoderResult;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -21,6 +27,7 @@ import java.util.Objects;
 public final class CanonicalJsonCodec {
 
   private final ObjectReader strictCanonicalReader;
+  private final JsonFactory canonicalWriterFactory;
 
   /** Creates a codec with the fixed canonical JSON rules. */
   public CanonicalJsonCodec() {
@@ -28,6 +35,15 @@ public final class CanonicalJsonCodec {
         JsonFactory.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
     strictCanonicalReader =
         new ObjectMapper(factory).reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    canonicalWriterFactory =
+        JsonFactory.builder()
+            .disable(JsonWriteFeature.WRITE_HEX_UPPER_CASE)
+            .disable(JsonWriteFeature.ESCAPE_NON_ASCII)
+            .disable(JsonWriteFeature.ESCAPE_FORWARD_SLASHES)
+            .enable(JsonWriteFeature.COMBINE_UNICODE_SURROGATES_IN_UTF8)
+            .streamWriteConstraints(
+                StreamWriteConstraints.builder().maxNestingDepth(Integer.MAX_VALUE).build())
+            .build();
   }
 
   /**
@@ -39,9 +55,13 @@ public final class CanonicalJsonCodec {
   public ImmutableBytes encodeCanonical(JsonNode value) {
     Objects.requireNonNull(value, "value");
 
-    StringBuilder encoded = new StringBuilder();
-    appendCanonical(value, encoded);
-    return ImmutableBytes.copyOf(encoded.toString().getBytes(StandardCharsets.UTF_8));
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    try (JsonGenerator generator = canonicalWriterFactory.createGenerator(output)) {
+      appendCanonical(value, generator);
+    } catch (IOException exception) {
+      throw new IllegalArgumentException("canonical JSON cannot be encoded", exception);
+    }
+    return ImmutableBytes.copyOf(output.toByteArray());
   }
 
   /**
@@ -53,9 +73,8 @@ public final class CanonicalJsonCodec {
   public JsonNode parseCanonical(ImmutableBytes canonicalUtf8) {
     Objects.requireNonNull(canonicalUtf8, "canonicalUtf8");
 
-    byte[] input = canonicalUtf8.copyToByteArray();
     JsonNode parsed = parseStrictJson(canonicalUtf8);
-    if (!Arrays.equals(input, encodeCanonical(parsed).copyToByteArray())) {
+    if (!canonicalUtf8.equals(encodeCanonical(parsed))) {
       throw new IllegalArgumentException("JSON bytes are not canonical");
     }
     return parsed;
@@ -102,35 +121,58 @@ public final class CanonicalJsonCodec {
 
   private void requireStrictUtf8(byte[] input) {
     try {
-      StandardCharsets.UTF_8
-          .newDecoder()
-          .onMalformedInput(CodingErrorAction.REPORT)
-          .onUnmappableCharacter(CodingErrorAction.REPORT)
-          .decode(ByteBuffer.wrap(input));
+      CharsetDecoder decoder =
+          StandardCharsets.UTF_8
+              .newDecoder()
+              .onMalformedInput(CodingErrorAction.REPORT)
+              .onUnmappableCharacter(CodingErrorAction.REPORT);
+      ByteBuffer bytes = ByteBuffer.wrap(input);
+      CharBuffer characters = CharBuffer.allocate(16 * 1024);
+      while (true) {
+        CoderResult result = decoder.decode(bytes, characters, true);
+        if (result.isError()) {
+          result.throwException();
+        }
+        if (result.isUnderflow()) {
+          break;
+        }
+        characters.clear();
+      }
+      while (true) {
+        CoderResult result = decoder.flush(characters);
+        if (result.isError()) {
+          result.throwException();
+        }
+        if (result.isUnderflow()) {
+          break;
+        }
+        characters.clear();
+      }
     } catch (CharacterCodingException exception) {
       throw new IllegalArgumentException("canonical JSON must be strict UTF-8", exception);
     }
   }
 
-  private void appendCanonical(JsonNode value, StringBuilder encoded) {
+  private void appendCanonical(JsonNode value, JsonGenerator encoded) throws IOException {
     if (value.isObject()) {
       appendObject(value, encoded);
     } else if (value.isArray()) {
       appendArray(value, encoded);
     } else if (value.isTextual()) {
-      appendString(value.textValue(), encoded);
+      requireUnicodeScalars(value.textValue());
+      encoded.writeString(value.textValue());
     } else if (value.isIntegralNumber()) {
-      encoded.append(value.bigIntegerValue());
+      encoded.writeNumber(value.bigIntegerValue());
     } else if (value.isBoolean()) {
-      encoded.append(value.booleanValue());
+      encoded.writeBoolean(value.booleanValue());
     } else if (value.isNull()) {
-      encoded.append("null");
+      encoded.writeNull();
     } else {
       throw new IllegalArgumentException("value is not a canonical JSON value");
     }
   }
 
-  private void appendObject(JsonNode value, StringBuilder encoded) {
+  private void appendObject(JsonNode value, JsonGenerator encoded) throws IOException {
     List<ObjectField> fields = new ArrayList<>();
     value
         .fields()
@@ -141,53 +183,21 @@ public final class CanonicalJsonCodec {
     fields.sort(
         Comparator.comparing(ObjectField::utf8Name, CanonicalJsonCodec::compareUnsignedBytes));
 
-    encoded.append('{');
+    encoded.writeStartObject();
     for (int index = 0; index < fields.size(); index++) {
-      if (index > 0) {
-        encoded.append(',');
-      }
       ObjectField field = fields.get(index);
-      appendString(field.name(), encoded);
-      encoded.append(':');
+      encoded.writeFieldName(field.name());
       appendCanonical(field.value(), encoded);
     }
-    encoded.append('}');
+    encoded.writeEndObject();
   }
 
-  private void appendArray(JsonNode value, StringBuilder encoded) {
-    encoded.append('[');
+  private void appendArray(JsonNode value, JsonGenerator encoded) throws IOException {
+    encoded.writeStartArray();
     for (int index = 0; index < value.size(); index++) {
-      if (index > 0) {
-        encoded.append(',');
-      }
       appendCanonical(value.get(index), encoded);
     }
-    encoded.append(']');
-  }
-
-  private void appendString(String value, StringBuilder encoded) {
-    requireUnicodeScalars(value);
-    encoded.append('"');
-    for (int index = 0; index < value.length(); index++) {
-      char character = value.charAt(index);
-      switch (character) {
-        case '"' -> encoded.append("\\\"");
-        case '\\' -> encoded.append("\\\\");
-        case '\b' -> encoded.append("\\b");
-        case '\t' -> encoded.append("\\t");
-        case '\n' -> encoded.append("\\n");
-        case '\f' -> encoded.append("\\f");
-        case '\r' -> encoded.append("\\r");
-        default -> {
-          if (character <= 0x001f) {
-            appendControlEscape(character, encoded);
-          } else {
-            encoded.append(character);
-          }
-        }
-      }
-    }
-    encoded.append('"');
+    encoded.writeEndArray();
   }
 
   private byte[] utf8Bytes(String value) {
@@ -207,12 +217,6 @@ public final class CanonicalJsonCodec {
         throw new IllegalArgumentException("string contains an unpaired surrogate");
       }
     }
-  }
-
-  private void appendControlEscape(char character, StringBuilder encoded) {
-    encoded.append("\\u00");
-    encoded.append(Character.forDigit((character >>> 4) & 0x0f, 16));
-    encoded.append(Character.forDigit(character & 0x0f, 16));
   }
 
   private static int compareUnsignedBytes(byte[] first, byte[] second) {

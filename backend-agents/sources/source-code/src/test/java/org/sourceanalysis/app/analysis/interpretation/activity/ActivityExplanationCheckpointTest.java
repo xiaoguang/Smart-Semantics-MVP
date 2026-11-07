@@ -29,6 +29,15 @@ import org.sourceanalysis.app.artifact.ReopenedModulePublication;
 
 /** Guards the durable local-activity checkpoint promised before process reconstruction begins. */
 class ActivityExplanationCheckpointTest {
+  @Test
+  void readerNamesTheSourceAndCoverageShape() throws Exception {
+    Class<?> shape = Class.forName(ActivityExplanationCheckpointReader.class.getName() + "$CheckpointShape");
+    assertThat(shape.getEnumConstants()).extracting(Object::toString)
+        .containsExactly("FLOW_MATERIAL_ACTIVITIES", "CODE_READING_ACTIVITIES",
+            "CODE_READING_ACTIVITIES_WITH_PACKET_COMPLETION", "SOURCE_REVIEWED_ACTIVITIES");
+  }
+
+
 
   @Test
   void freshReopensReviewedActivitiesAndCoverageAfterTheTwoModelCalls() throws Exception {

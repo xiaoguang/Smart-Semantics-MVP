@@ -15,7 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import org.sourceanalysis.app.analysis.code.EntryCodeContext;
 import org.sourceanalysis.app.analysis.code.JavaDeclarationCatalog;
 import org.sourceanalysis.app.analysis.discovery.ApplicationDiscoveryReference;
@@ -48,17 +47,12 @@ public final class JavaCodeIndexPublicationSpecifier {
 
   public static final String FILE_NAME = "java-code-index.jsonl";
   public static final String ARTIFACT_TYPE = "PROGRAM_GRAPHS_JAVA_CODE_INDEX";
-
-  /** Historical payloads retain their original closed call-resolution vocabulary. */
   public static final String SCHEMA_VERSION = "java-code-index-v2";
 
-  /** New technical index semantics include explicit external/query-failure call outcomes. */
   public static final String TECHNICAL_SCHEMA_VERSION = "java-code-index-v3";
-
   private static final String MODULE_VERSION = "v1";
   private static final String PREPARED_RESULT_FILE = "source-preparation-result.json";
   private static final String PREPARED_RESULT_TYPE = "SOURCE_PREPARATION_RESULT";
-  private static final String PREPARED_RESULT_SCHEMA = "source-preparation-result-v1";
   private static final ObjectMapper MAPPER = new ObjectMapper();
   private static final Comparator<String> UTF8_ORDER =
       JavaCodeIndexPublicationSpecifier::compareUtf8;
@@ -93,47 +87,22 @@ public final class JavaCodeIndexPublicationSpecifier {
       ApplicationDiscoveryReference discovery,
       ArtifactControls controls,
       JavaCodeIndex index) {
-    return publish(source, discovery, controls, index, false, null, SCHEMA_VERSION, MODULE_VERSION);
+    return publish(source, discovery, controls, index, false, null);
   }
 
   /**
-   * Installs the established cross-policy technical Step03 producer with exact R0 provenance.
+   * Installs the technical R1 Step03 producer with exact R0 source provenance.
    *
-   * <p>This producer intentionally retains the {@value #SCHEMA_VERSION} payload contract. Existing
-   * technical v2 runs and policy registries must not be made to opt into new call-resolution terms
-   * merely because a newer producer is present.
+   * <p>The historical producer remains v1 and retains its same-run guard. Technical v3 is the only
+   * producer allowed to bind an R1 application-discovery receipt to a distinct R0 source.
    */
   public ProgramGraphsReference publishTechnical(
       VerifiedSourceInventoryReference source,
       ApplicationDiscoveryReference discovery,
       ArtifactControls controls,
       JavaCodeIndex index,
-      ArtifactReference r0VerifiedSnapshot) {
-    return publish(
-        source, discovery, controls, index, true, r0VerifiedSnapshot, SCHEMA_VERSION, "v3");
-  }
-
-  /**
-   * Installs the opt-in four-operation Java index with explicit external/query-failure outcomes.
-   *
-   * <p>Only request-v5/config-v3 collection calls this producer. Its distinct schema and module
-   * producer version prevent a v2 receipt from being silently reinterpreted as a v3 index.
-   */
-  public ProgramGraphsReference publishTechnicalV3(
-      VerifiedSourceInventoryReference source,
-      ApplicationDiscoveryReference discovery,
-      ArtifactControls controls,
-      JavaCodeIndex index,
-      ArtifactReference r0VerifiedSnapshot) {
-    return publish(
-        source,
-        discovery,
-        controls,
-        index,
-        true,
-        r0VerifiedSnapshot,
-        TECHNICAL_SCHEMA_VERSION,
-        "v4");
+      ArtifactReference preparedSourceSnapshot) {
+    return publish(source, discovery, controls, index, true, preparedSourceSnapshot);
   }
 
   private ProgramGraphsReference publish(
@@ -142,9 +111,7 @@ public final class JavaCodeIndexPublicationSpecifier {
       ArtifactControls controls,
       JavaCodeIndex index,
       boolean technical,
-      ArtifactReference r0VerifiedSnapshot,
-      String schemaVersion,
-      String moduleVersion) {
+      ArtifactReference preparedSourceSnapshot) {
     try {
       Objects.requireNonNull(source, "verified source inventory");
       Objects.requireNonNull(discovery, "application discovery");
@@ -162,14 +129,14 @@ public final class JavaCodeIndexPublicationSpecifier {
       }
       ArtifactReference snapshotRef =
           technical
-              ? requireTechnicalSnapshot(sourceStep, r0VerifiedSnapshot)
+              ? requireTechnicalSnapshot(sourceStep, preparedSourceSnapshot)
               : payloadRef(sourceStep, "verified-snapshot.json");
       if (!snapshotRef.equals(index.snapshotRef())) {
         throw invalid();
       }
       requireEntryDenominator(discoveryStep, index);
 
-      CanonicalModulePayload payload = indexPayload(index, schemaVersion);
+      CanonicalModulePayload payload = indexPayload(index);
       AnalysisStepModuleAddress address =
           new AnalysisStepModuleAddress(
               discoveryStep.reference().address().runId(),
@@ -195,7 +162,13 @@ public final class JavaCodeIndexPublicationSpecifier {
       var module =
           modules.install(
               new ModuleInstallRequest(
-                  address, moduleVersion, upstream, controls, status, gaps, modulePayloads));
+                  address,
+                  technical ? "v3" : MODULE_VERSION,
+                  upstream,
+                  controls,
+                  status,
+                  gaps,
+                  modulePayloads));
       List<CanonicalAnalysisStepPayload> stepPayloads =
           modulePayloads.stream().map(JavaCodeIndexPublicationSpecifier::stepPayload).toList();
       var step =
@@ -248,35 +221,38 @@ public final class JavaCodeIndexPublicationSpecifier {
 
   /** Uses the exact fresh prepared-R0 snapshot reference rather than the retired legacy payload. */
   private static ArtifactReference requireTechnicalSnapshot(
-      ReopenedAnalysisStepPublication sourceStep, ArtifactReference r0VerifiedSnapshot) {
-    if (r0VerifiedSnapshot == null) {
+      ReopenedAnalysisStepPublication sourceStep, ArtifactReference preparedSourceSnapshot) {
+    if (preparedSourceSnapshot == null) {
       throw invalid();
     }
     List<ArtifactReference> preparedResults =
         sourceStep.semanticPayloads().stream()
             .filter(payload -> PREPARED_RESULT_FILE.equals(payload.descriptor().fileName()))
             .filter(payload -> PREPARED_RESULT_TYPE.equals(payload.descriptor().artifactType()))
-            .filter(payload -> PREPARED_RESULT_SCHEMA.equals(payload.descriptor().schemaVersion()))
+            .filter(payload -> org.sourceanalysis.app.analysis.inventory.SourcePreparationPublisher
+                .schemaForPublishedReport(sourceStep, PREPARED_RESULT_TYPE)
+                .equals(payload.descriptor().schemaVersion()))
             .map(
                 payload ->
                     new ArtifactReference(
                         payload.descriptor().artifactId(), payload.descriptor().sha256()))
             .toList();
-    if (preparedResults.size() != 1 || !preparedResults.get(0).equals(r0VerifiedSnapshot)) {
+    if (preparedResults.size() != 1 || !preparedResults.get(0).equals(preparedSourceSnapshot)) {
       throw invalid();
     }
     return preparedResults.get(0);
   }
 
-  private CanonicalModulePayload indexPayload(JavaCodeIndex index, String schemaVersion) {
-    if (SCHEMA_VERSION.equals(schemaVersion)) {
-      requireLegacyCallResolutions(index);
-    }
-    List<IndexRecord> records = records(index, schemaVersion);
+  private CanonicalModulePayload indexPayload(JavaCodeIndex index) {
+    if (index.entries().stream().filter(entry -> entry.context() != null)
+        .flatMap(entry -> entry.context().calls().stream())
+        .anyMatch(call -> !List.of("LOCATED", "CANDIDATES", "UNRESOLVED").contains(call.resolution())
+            || !call.observations().isEmpty())) throw invalid();
+    List<IndexRecord> records = records(index);
     StringBuilder content = new StringBuilder();
     for (IndexRecord record : records) {
       ObjectNode line = JsonNodeFactory.instance.objectNode();
-      line.put("schemaVersion", schemaVersion);
+      line.put("schemaVersion", SCHEMA_VERSION);
       line.put("recordType", record.type());
       line.put("key", record.key());
       line.set("payload", record.payload());
@@ -288,7 +264,7 @@ public final class JavaCodeIndexPublicationSpecifier {
         ImmutableBytes.copyOf(content.toString().getBytes(StandardCharsets.UTF_8));
     String prefix =
         modules
-            .resolveArtifactPolicy(new ArtifactPolicyKey(ARTIFACT_TYPE, schemaVersion))
+            .resolveArtifactPolicy(new ArtifactPolicyKey(ARTIFACT_TYPE, SCHEMA_VERSION))
             .artifactIdPrefix();
     ArtifactId id =
         ArtifactId.parse(
@@ -297,33 +273,19 @@ public final class JavaCodeIndexPublicationSpecifier {
                 + sha256(
                     concatenate(
                         frame("canonical-jsonl-artifact-id-v1"),
-                        frame(schemaVersion),
+                        frame(SCHEMA_VERSION),
                         frame(ARTIFACT_TYPE),
                         frame(bytes.copyToByteArray()))));
     return new CanonicalModulePayload(
         FILE_NAME,
         ARTIFACT_TYPE,
-        schemaVersion,
+        SCHEMA_VERSION,
         id,
         CanonicalMediaType.APPLICATION_X_NDJSON,
         bytes);
   }
 
-  private static void requireLegacyCallResolutions(JavaCodeIndex index) {
-    boolean containsNewSemantics =
-        index.entries().stream()
-            .filter(entry -> entry.context() != null)
-            .flatMap(entry -> entry.context().calls().stream())
-            .anyMatch(
-                call ->
-                    !List.of("LOCATED", "CANDIDATES", "UNRESOLVED").contains(call.resolution())
-                        || !call.observations().isEmpty());
-    if (containsNewSemantics) {
-      throw invalid();
-    }
-  }
-
-  private static List<IndexRecord> records(JavaCodeIndex index, String schemaVersion) {
+  private static List<IndexRecord> records(JavaCodeIndex index) {
     List<IndexRecord> records = new ArrayList<>();
     ObjectNode engine = JsonNodeFactory.instance.objectNode();
     engine.set("descriptor", MAPPER.valueToTree(index.engine()));
@@ -354,7 +316,7 @@ public final class JavaCodeIndexPublicationSpecifier {
           .forEach(
               value -> {
                 requireSamePhysicalCall(syntaxByPhysicalCallKey, value);
-                records.add(entryCall(entry.seed().entryId(), value, schemaVersion));
+                records.add(entryCall(entry.seed().entryId(), value));
               });
     }
     for (JavaDeclarationCatalog.MethodDeclarationView declaration : index.catalog().methods()) {
@@ -387,87 +349,13 @@ public final class JavaCodeIndexPublicationSpecifier {
     return List.copyOf(records);
   }
 
-  private static IndexRecord entryCall(
-      String entryId, EntryCodeContext.CallSite call, String schemaVersion) {
+  private static IndexRecord entryCall(String entryId, EntryCodeContext.CallSite call) {
     ObjectNode payload = JsonNodeFactory.instance.objectNode();
     payload.put("entryId", entryId);
-    EntryCodeContext.CallSite serializable =
-        TECHNICAL_SCHEMA_VERSION.equals(schemaVersion) ? v3Call(call) : call;
-    ObjectNode wire = MAPPER.valueToTree(serializable);
-    if (SCHEMA_VERSION.equals(schemaVersion)) {
-      wire.remove("observations");
-    }
+    ObjectNode wire = MAPPER.valueToTree(call);
+    wire.remove("observations");
     payload.set("call", wire);
     return new IndexRecord("CALL", entryCallKey(entryId, call.callKey()), payload);
-  }
-
-  /**
-   * The v3 CALL wire reserves {@code targets} for expandable, confirmed repository edges. A
-   * navigation/query observation is retained in its own structured list instead of masquerading as
-   * a connection to a customer declaration. Budget-limited confirmed edges are deliberately left
-   * alone.
-   */
-  private static EntryCodeContext.CallSite v3Call(EntryCodeContext.CallSite call) {
-    List<EntryCodeContext.CallTarget> retained =
-        call.targets().stream().filter(target -> !unconfirmedTarget(target)).toList();
-    if (retained.size() != call.targets().size()) {
-      for (EntryCodeContext.CallTarget removed : call.targets()) {
-        if (unconfirmedTarget(removed)
-            && call.observations().stream()
-                .noneMatch(observation -> preserves(removed, observation))) {
-          throw invalidMissingObservation(call, removed);
-        }
-      }
-    }
-    String resolution = call.resolution();
-    String resolutionDetail = call.resolutionDetail();
-    if ("LOCATED".equals(resolution) && retained.isEmpty()) {
-      resolution = "NAVIGATION_CONFLICT";
-      resolutionDetail = "v3 publication retained no confirmed repository target";
-    }
-    return new EntryCodeContext.CallSite(
-        call.callKey(),
-        call.callerMethodKey(),
-        call.kind(),
-        call.site(),
-        call.navigationSite(),
-        call.expression(),
-        call.receiverExpression(),
-        call.actualArguments(),
-        call.enclosingControlIndexes(),
-        call.deferred(),
-        retained,
-        resolution,
-        resolutionDetail,
-        call.observations());
-  }
-
-  private static boolean unconfirmedTarget(EntryCodeContext.CallTarget target) {
-    return target.reason() != null
-        && Set.of(
-                "NAVIGATION_CONFLICT_NOT_EXPANDED",
-                "QUERY_FAILED_NOT_EXPANDED",
-                "TARGET_LOCATION_IS_NOT_A_CALLABLE_DECLARATION",
-                "BINDING_DECLARATION_MISMATCH",
-                "BINDING_UNAVAILABLE_NOT_EXPANDED",
-                "BINDING_UNSUPPORTED_CALL_KIND_NOT_EXPANDED")
-            .contains(target.reason());
-  }
-
-  private static boolean preserves(
-      EntryCodeContext.CallTarget target, EntryCodeContext.CallObservation observation) {
-    return target.displayName().equals(observation.displayIdentity())
-        && target.reason().equals(observation.detail())
-        && !observation.externalIdentity();
-  }
-
-  /** Keeps the public invalid-index code stable while identifying the lost v3 diagnostic edge. */
-  private static IllegalArgumentException invalidMissingObservation(
-      EntryCodeContext.CallSite call, EntryCodeContext.CallTarget target) {
-    return invalid(
-        new IllegalArgumentException(
-            "missing v3 call observation callKey=%s reason=%s"
-                .formatted(call.callKey(), target.reason())));
   }
 
   private static void requireSamePhysicalCall(

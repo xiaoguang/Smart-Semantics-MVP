@@ -9,8 +9,10 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import org.sourceanalysis.app.artifact.AnalysisStepKey;
 import org.sourceanalysis.app.artifact.ImmutableBytes;
 import org.sourceanalysis.app.capture.preparation.PreparedSourceArchive;
@@ -33,9 +35,32 @@ public final class PreparedVerifiedSourceTextReader implements VerifiedSourceTex
 
   @Override
   public VerifiedSourceTextSet reopen(VerifiedSourceInventoryReference frozenSource) {
+    return reopen(frozenSource, List.of(), TextSelection.ALL_TEXT);
+  }
+
+  /**
+   * Reopens exactly the registered text paths after authenticating the complete source metadata.
+   * Publication and inventory basis stay complete; only selected source bodies are opened.
+   */
+  public VerifiedSourceTextSet reopen(
+      VerifiedSourceInventoryReference frozenSource, List<String> selectedRelativePaths) {
+    if (selectedRelativePaths == null || selectedRelativePaths.isEmpty()) {
+      throw invalid();
+    }
+    return reopen(frozenSource, selectedRelativePaths, TextSelection.SELECTED_TEXT);
+  }
+
+  private VerifiedSourceTextSet reopen(
+      VerifiedSourceInventoryReference frozenSource,
+      List<String> selectedRelativePaths,
+      TextSelection selection) {
     try {
       requirePreparedSourceReference(frozenSource);
-      SavedSourcePreparation saved = preparations.reopen(frozenSource.publication());
+      SavedSourcePreparation saved =
+          switch (selection) {
+            case ALL_TEXT -> preparations.reopen(frozenSource.publication());
+            case SELECTED_TEXT -> preparations.reopenMetadata(frozenSource.publication());
+          };
       if (!frozenSource.publication().equals(saved.reportReference())
           || saved.sourceVersionReference() == null
           || !frozenSource.publication().equals(saved.sourceVersionReference().publication())) {
@@ -53,7 +78,14 @@ public final class PreparedVerifiedSourceTextReader implements VerifiedSourceTex
       } else {
         throw invalid();
       }
-      List<VerifiedSourceTextDocument> documents = verifiedTextDocuments(saved);
+      List<SourceEntry> verified =
+          selection == TextSelection.ALL_TEXT
+              ? saved.result().entries().stream()
+                  .filter(entry -> entry.disposition() == SourceEntry.Disposition.VERIFIED_TEXT)
+                  .sorted(Comparator.comparing(SourceEntry::relativePath, UTF8_ORDER))
+                  .toList()
+              : selectedTextEntries(saved, selectedRelativePaths);
+      List<VerifiedSourceTextDocument> documents = verifiedTextDocuments(saved, verified);
       PreparedSourcePublicationFacts facts = saved.publicationFacts();
       return new VerifiedSourceTextSet(
           saved.sourceVersionReference().sourceVersionId().value(),
@@ -71,13 +103,33 @@ public final class PreparedVerifiedSourceTextReader implements VerifiedSourceTex
     }
   }
 
-  private List<VerifiedSourceTextDocument> verifiedTextDocuments(SavedSourcePreparation saved)
-      throws IOException {
-    List<SourceEntry> verified =
-        saved.result().entries().stream()
-            .filter(entry -> entry.disposition() == SourceEntry.Disposition.VERIFIED_TEXT)
-            .sorted(Comparator.comparing(SourceEntry::relativePath, UTF8_ORDER))
-            .toList();
+  private static List<SourceEntry> selectedTextEntries(
+      SavedSourcePreparation saved, List<String> selectedRelativePaths) {
+    Set<String> selected = new HashSet<>();
+    for (String path : selectedRelativePaths) {
+      if (path == null || !selected.add(path)) {
+        throw invalid();
+      }
+    }
+    List<SourceEntry> entries = new ArrayList<>();
+    for (SourceEntry entry : saved.result().entries()) {
+      if (!selected.contains(entry.relativePath())) {
+        continue;
+      }
+      if (entry.disposition() != SourceEntry.Disposition.VERIFIED_TEXT) {
+        throw invalid();
+      }
+      entries.add(entry);
+    }
+    if (entries.size() != selected.size()) {
+      throw invalid();
+    }
+    entries.sort(Comparator.comparing(SourceEntry::relativePath, UTF8_ORDER));
+    return List.copyOf(entries);
+  }
+
+  private List<VerifiedSourceTextDocument> verifiedTextDocuments(
+      SavedSourcePreparation saved, List<SourceEntry> verified) throws IOException {
     List<VerifiedSourceTextDocument> documents = new ArrayList<>();
     for (SourceEntry entry : verified) {
       ImmutableBytes bytes;
@@ -153,5 +205,10 @@ public final class PreparedVerifiedSourceTextReader implements VerifiedSourceTex
 
   private static IllegalArgumentException invalid() {
     return new IllegalArgumentException("PREPARED_SOURCE_TEXT_REOPEN_INVALID");
+  }
+
+  private enum TextSelection {
+    ALL_TEXT,
+    SELECTED_TEXT
   }
 }

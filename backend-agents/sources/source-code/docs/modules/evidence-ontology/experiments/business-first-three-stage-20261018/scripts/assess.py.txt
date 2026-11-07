@@ -1,0 +1,70 @@
+"""Post-call manual semantic verdicts against real raw A and frozen source; no repair."""
+import collections,json
+from pathlib import Path
+import adapter as p
+base=p.HERE/'business/A';raw=p.read(base/'response-parsed.json');a=p.legacy(raw);meta=p.legacy(p.read(base/'input-canonical.json'));run=p.read(base/'run.json');inspection=p.read(base/'inspection.json');old=p.read(p.P.HERE/'semantic-acceptance.json')
+scopes={s['scopeRef']:s for s in meta['sourceScopes']};handoffs={t['sourceScopeRef']:t for t in meta['handoffTasks']};mismatches=[]
+for i,skeleton in enumerate(a['businessProcessSkeletons']):
+ for h in skeleton['handoffs']:
+  task=handoffs[h['handoffTaskRef']]
+  for field,scope in [('sourceStepIndex',task['sourceScopeRef']),('currentStepIndex',task['currentScopeRef'])]:
+   actual=skeleton['steps'][h[field]]['subjectUse']['scopeRef']
+   if actual!=scope:mismatches.append({'skeletonIndex':i,'handoffTaskRef':h['handoffTaskRef'],'endpoint':field,'expectedScope':scope,'actualScope':actual})
+main=[
+('MB01','FAIL','识别各主业务的目的与交接','仅1骨架，统一采购销售及库存保存，没有独立采购主线。'),
+('MB02','PASS_LOCAL_CURRENT_ONLY','三个采购当前实体具体','I6请购单、I9采购订单、I8采购入库单分别保留；不等于完整链。'),
+('MB03','PARTIAL_FAIL','来源实体和动作/技术载体分开','SOURCE写采购订单来源/请购单来源；I28_CURRENT写请购转采购订单；19个READING观察还包含选择/提交/保存服务。'),
+('MB04','FAIL','请购→订单、订单→入库两条业务贡献均进入骨架','K48完全缺席；K4虽写出但来源端错用I9_CURRENT。'),
+('MB05','FAIL','业务交接端点保持真实用途','4个已写handoff共7个端点错配，K35/K47/K23跨用其它用途。'),
+('MB06','FAIL_REJECTED','技术保存服务不替代主业务主体','第3/4步使用I54 COMMON_RECORD，已被程序拒绝。'),
+('MB07','FAIL','待核同型桥不冒充业务交接/同一步','bridge0连接订单与入库，bridge1连接同一保存服务两步骤，未建立目标同型待核桥。'),
+('MB08','PASS_LIMITED','来源可选，不宣称所有实例必经','四个已写handoff均OPTIONAL，原答明确显示顺序非执行顺序；未全审其余分支。'),
+('MB09','FAIL','F引用实际支持主张','F132/F133/F134用于来源状态，实际是供应商/预付款/欠款；真实状态算法是F154。'),
+('MB10','NOT_EXECUTED','围绕正确主线补细节和计算','A失败使B/C均零调用，不能称后段已分析而遗漏。')]
+explicit={
+'O01':('PASS_LOCAL_CURRENT_ONLY','三个CURRENT采购类型有具体定义；骨架仍泛称库存办理，不是完整本体通过。'),
+'O02':('NOT_EXECUTED_B','具体明细归属设计在B，B未运行。'),
+'O03':('NOT_EXECUTED_B','参与商品的独立定义及跨阶段关系未执行B。'),
+'O04':('PARTIAL_A_TEXT','A入库局部行为含仓库，但B独立定义/去向关系未执行。'),
+'O05':('NOT_EXECUTED_B','A主要记录业务类型，身份细节尚未在B核对。'),
+'R06':('NOT_EXECUTED_B','A局部I28有请购来源文字，骨架未交K48；保存引用B未运行。'),
+'R07':('NOT_EXECUTED_B','A骨架K4文本提订单→入库，来源端错；保存引用B未运行。'),
+'R08':('NOT_EXECUTED_B','主单/明细及linkId引用属于B，未取得回答。'),
+'R09':('NOT_EXECUTED_B','本段泛称关联号互斥，规则B未运行，不算正式规则通过。'),
+'A10':('PARTIAL_SELECTION_CLUE','I28_SOURCE有请购及status1,3；骨架缺此交接，来源角色化未接通。'),
+'A11':('PARTIAL_SELECTION_CLUE','I26_SOURCE有订单及status1,3；骨架来源端错用另一个订单位置。'),
+'A12':('NOT_VERIFIED','可选和非必经边界保留；页面筛选与全部后台路径限制未核。'),
+'A13':('NOT_VERIFIED','A通用保存步骤声称来源状态更新，错引F132–134，B未核。'),
+'A14':('NOT_VERIFIED','A通用保存步骤声称来源状态更新，错引F132–134，B未核。'),
+'A15':('PARTIAL_A_TEXT','局部及总述提分批，不具备准确引用/基数和正式明细关系。'),
+'A16':('NOT_VERIFIED','未建立两种具体办理进度定义，后段未执行。'),
+'U38':('NOT_EXECUTED_B','未运行身份唯一范围细节核对。'),
+'U39':('NOT_VERIFIED','A保留候选HTTP及非必经边界，没有全部保存路径核对。'),
+'U40':('NOT_VERIFIED','未完成数量/单位/状态细节及完整业务条件验收。')}
+semantic=[]
+for index,x in enumerate(old['semantic70']):
+ item={'id':x['id'],'expected':x['expected']}
+ if index>=40:item.update(status='NOT_IN_SCOPE',actual='本轮仅E116，未运行财务/统计包。')
+ elif x['id'] in explicit:item['status'],item['actual']=explicit[x['id']]
+ else:item.update(status='NOT_EXECUTED_B_C',actual='规则在B、维度/基础量/指标在C；A失败阻断后段，未取得原答。')
+ semantic.append(item)
+verdicts=[('PASS_LIMITED','1真实任务，622838B全输入，原答52603B，79冻结依赖；不是全量容量。'),('PASS_FIDELITY_ONLY','源码逐byte和范围保留，F转换全元数据可逆，未知连接状态不升级。'),('SCHEMA_PASS_EXPLICIT_FAIL','JSON/Schema合法；2个公共主体、7个交接端点错误拒绝。'),('FAIL','主线交接引用真实task但两端错，bridge业务意义未成立。'),('PASS_SOURCE_BYTES_ONLY','原文连续范围核对；本轮未声称正式连续引文合同通过。'),('FAIL','F格式合法仍语义错引F132–134。'),('PARTIAL_LOCAL_ONLY','三CURRENT具体；主线仍通用保存，来源/动作/技术载体混写。'),('NOT_COMPLETE','A主线未通过，B/C其他类别未执行。'),('NOT_EXECUTED_C','量/表达式实际业务回答未取得。'),('NOT_EXECUTED_B_C','完整状态规则与取值阶段实际业务未取得。'),('NOT_EXECUTED','B同型/细节及真实包对未执行。'),('PASS_LIMITED','A失败原答保留、B/C零调用；请求/Schema/原答/事件/检查同端口复放相同。'),('NOT_EXECUTED','正式Java/保存重开/三图未迁入。')]
+contracts=[{'id':'EO-%03d'%(i+1),'status':x[0],'actual':x[1]} for i,x in enumerate(verdicts)]
+regress=[]
+for i in range(101,131):
+ status='NOT_RETESTED';actual='该历史专用反例未重放或后段/跨场景未执行，不继承旧通过。'
+ if i==101:status='PASS_SOURCE_ONLY';actual='完整关键源码已在输入，不以缺源码解释主线失败。'
+ if i==102:status='PASS_FAILURE_HANDLING_ONLY';actual='原答保存，9显式问题拒绝，B/C零调用；未重放全部旧JSON反例。'
+ if i==103:status='PARTIAL_DIRECT';actual='直接测试守住scope/subject位置、typed迁移，业务同义未验证。'
+ if i==111:status='SEMANTIC_FAILURE';actual='I28_CURRENT把动作当实体，主线用COMMON_RECORD作业务主体。'
+ if i==115:status='PASS_FORMAT_ONLY';actual='F格式引用与B正文身份分开且可逆；格式不保证引用支持性。'
+ if i==118:status='SEMANTIC_FAILURE';actual='用途回应齐全、三当前类型具体，但主线仍通用录入/校验/保存。'
+ if i==119:status='PARTIAL_NOT_REPRODUCED';actual='三当前类型保留，两个目标交接与同型链没有完整复现。'
+ if i==120:status='SEMANTIC_FAILURE';actual='真实F编号仍指无关材料；合法引用不豁免支持性。'
+ if i==129:status='SEMANTIC_FAILURE';actual='F132–F134并非状态算法B132/F154，错引仍在。'
+ if i==130:status='NOT_EXECUTED';actual='修订/累积展示与正式迁移未运行，旧成果不覆盖本轮失败。'
+ regress.append({'id':'EO-'+str(i),'status':status,'actual':actual})
+p.verify_frozen_stage(base)
+result={'scope':'E116_BUSINESS_FIRST_THREE_STAGE_ONLY','overall':'FAILED_A_BLOCKED_B_C','model':'gpt-5.6-luna','effort':'low','actualBusinessModelTasks':1,'BProviderCalls':0,'CProviderCalls':0,'frameworkAutomaticRetries':0,'visibleCliRetryAnnouncements':run['cliRetryAnnouncements'],'elapsedModelSeconds':run['elapsedSeconds'],'measurements':{'A':p.read(base/'measurements.json')},'rawAnswerBytes':run['responseBytes'],'frozenDependencies':len(p.read(base/'freeze.json')['files']),'Aactual':{'schemaErrors':0,'explicitIssues':inspection['explicitIssues'],'localSubjectObservations':sum(len(x['subjects']) for x in a['scopeObservations'].values()),'scopeStatuses':dict(collections.Counter(x['status'] for x in a['scopeObservations'].values())),'businessSkeletonCount':len(a['businessProcessSkeletons']),'skeletonNames':[x['name'] for x in a['businessProcessSkeletons']],'acceptedMainBusinessSkeletons':0,'coreCurrentTypes':3,'K48InSkeleton':False},'endpointMismatches':mismatches,'mainBusinessChecks':[{'id':i,'status':s,'expected':e,'actual':v} for i,s,e,v in main],'semantic70':semantic,'contract13':contracts,'regression30':regress,'htmlReferenceSHA256':p.sha('/Users/yexiaoguang/Desktop/evidence-to-ontology.html'),'htmlWasNotInModelInput':True,'productionChanged':False,'formalJavaMigrationVerified':False,'completeBusinessVerified':False,'limits':'主业务先行思路未被本轮证伪；自由全局骨架这一具体合同/任务组织失败。B/C的归属、保存引用、状态规则、量与指标仅有零模型合同验证，无业务验收。'}
+p.write(p.HERE/'semantic-acceptance.json',result)
+print(json.dumps({k:result[k] for k in ['overall','actualBusinessModelTasks','BProviderCalls','CProviderCalls','elapsedModelSeconds','rawAnswerBytes','frozenDependencies','Aactual']},ensure_ascii=False,indent=2))

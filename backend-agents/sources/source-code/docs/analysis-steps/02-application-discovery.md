@@ -1,6 +1,6 @@
 # 应用、HTTP入口与页面请求发现
 
-> 2026-09-29实施中：后端`collect-code`（文档角色R2）仍在同一JDT会话完成Step02/03；前端已拆为独立`collect-frontend`（R1），只发现请求和源码单元，不依赖后端清单。HTTP请求→entryId匹配归Step05组装（R4）。四操作已通过正式CLI／Agent／存储的同源离线fixture接力；固定客户源码上的准确性和全量验收尚未完成。旧合并三命令的已存材料仍可读，其调用准确性未通过。[技术总设计](../modules/technical-analysis/README.md) · [运行合同](../modules/technical-analysis/cli-and-runtime.md) · [前端详细设计](../modules/technical-analysis/frontend-http-discovery.md)。
+> 2026-09-29目标：后端`collect-code`仍在同一JDT会话完成Step02/03；前端拆为独立`collect-frontend`，只发现请求和源码单元，不依赖后端清单。HTTP请求→entryId匹配归Step05组装（R4）。四操作尚未实施；旧合并三命令已经生成固定源码材料，但调用准确性未通过。[技术总设计](../modules/technical-analysis/README.md) · [运行合同](../modules/technical-analysis/cli-and-runtime.md) · [前端详细设计](../modules/technical-analysis/frontend-http-discovery.md)。
 
 > 模型批次解耦（已实现）：全入口分母属于固定技术来源，不按模型批次重新发现。模型新批次复用材料中的入口处置；模型漏解释不改写为 Spring 或导航缺口。唯一执行合同见[模型执行 §7](../modules/model-job-execution.md)。本次未修改本步骤算法或产物。
 
@@ -22,9 +22,9 @@
 
 后端顺序：重开R0 → 提取/核对环境 → 保存环境及就绪module5 → 打开JDT session/catalog → Spring入口与Mapper候选 → 发布Step02 → 同session交Step03。已知环境错误阻断；diagnosticCoverage未确认披露后允许导航，不编造“全仓无错误”。
 
-独立前端R1使用同R0，但不需要Java环境、后端入口或Step02步骤receipt。它在现有application-discovery/module6地址保存frontend-http-index-v2，包含请求、实例和源码单元，**不含ENTRY_LINK**。这是操作拆分，不新增第九个Step或公共Agent。
+独立前端采集使用同一已准备源码，但不需要Java环境、后端入口或Step02步骤receipt。它在现有application-discovery/module6地址保存不含后端匹配的前端请求索引，包含请求、实例和源码单元，**不含ENTRY_LINK**。这是操作拆分，不新增第九个Step或公共Agent。
 
-目标后端Step02 producer v5/capability v4不再包含frontend publication，入口行v3与Spring规则保持。后端Step02的profile、entries、mapper、capability及receipt照常保存；环境/就绪有独立module5引用，不再以“完整Step02必含前端八文件”作门禁。
+独立后端采集目标不再要求前端发布，入口行的声明定位与 Spring 规则保持。后端Step02的profile、entries、mapper、capability及receipt照常保存；环境/就绪有独立module5引用，不再以“完整Step02必含前端八文件”作门禁。
 
 下游：Step03消费准确entry/catalog；Step04消费后端Mapper线索和导航；Step05同时取得R1请求与R2入口做有限HTTP匹配。前端工具失败不能删除后端结果，后端依赖不足也不能阻止独立前端发现。正式R4缺少后端发现结果时不能把它当0入口成功。
 
@@ -55,7 +55,7 @@ M2/M3共享immutable profile/catalog，不重复解析Java。Mapper catalog只�
 
 这是 Spring RequestMethodsRequestCondition.combine 的集合行为，不要盲目求交集。@GetMapping 等组合注解相应提供显式 method condition。GET 的 HEAD 支持和框架的 OPTIONS 处理是 HTTP 框架行为，不据此发明新的 handler、GET 默认值或多个业务活动。
 
-依据：[Spring RequestMapping 文档](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html)，[HEAD/OPTIONS 说明](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html#requestmapping-head-options)，[Spring v5.3.39 RequestMethodsRequestCondition.combine](https://github.com/spring-projects/spring-framework/blob/v5.3.39/spring-webmvc/src/main/java/org/springframework/web/servlet/mvc/condition/RequestMethodsRequestCondition.java#L88-L106)。
+依据：[Spring RequestMapping 文档](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html)，[HEAD/OPTIONS 说明](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html#requestmapping-head-options)，[Spring 5.3.39 RequestMethodsRequestCondition.combine](https://github.com/spring-projects/spring-framework/blob/v5.3.39/spring-webmvc/src/main/java/org/springframework/web/servlet/mvc/condition/RequestMethodsRequestCondition.java#L88-L106)。
 
 ### 3.1 最小目标字段
 
@@ -72,7 +72,7 @@ UNRESTRICTED 要求 methods=[]；EXPLICIT 要求非空、去重并按稳定枚�
 
 同一 route/handler 的方法集合是一个入口条件，不按每个 verb 复制业务活动。一个 handler 关联多个真实 route 时仍按明确 route identity 记录，Step07 可解释多入口对应同一活动。该字段随新生成产物一同出现；读取旧单值、缺少 `methodCondition` 的输入不会被静默解释为 unrestricted。
 
-入口还必须保存 `methodKey` 与 `methodRange`。前者是 catalog 的跨引擎稳定声明键；后者是完整声明的 `SourceRange(startOffsetUtf16,lengthUtf16,startLine,endLine)`。两者进入 `entryId` framed identity并共同使 Step03/05 在同名重载中选择准确方法；`handler`/FQN/方法名只供展示，不能代替选择键。M2 `http-entry` moduleVersion 与 `application-discovery-http-entry-discovery-v2` 升为 v3，M4 `publish` moduleVersion 升为 v3，公开 `application-discovery-entry-points-v2` 及逐行 `application-discovery-entry-point-v2` 升为 v3；profile/capability/mapper 保持 v2。所有直接 reader、artifact policy 和 fixture 同步拒绝旧 entry wire，不以缺字段回退。
+入口还必须保存 `methodKey` 与 `methodRange`。前者是 catalog 的跨引擎稳定声明键；后者是完整声明的 `SourceRange(startOffsetUtf16,lengthUtf16,startLine,endLine)`。两者进入 `entryId` framed identity并共同使 Step03/05 在同名重载中选择准确方法；`handler`/FQN/方法名只供展示，不能代替选择键。入口发现与发布分别以带声明键及声明范围的契约注册。应用配置、能力与 Mapper 维持各自合同。准确历史格式和读写分派见[技术运行合同](../modules/technical-analysis/cli-and-runtime.md#5-版本与兼容)。所有直接 reader、artifact policy 和 fixture 同步拒绝旧 entry wire，不以缺字段回退。
 
 ### 3.2 已修复的真实例子
 
@@ -80,7 +80,7 @@ UserController#getOrganizationUserTree 和 MaterialCategoryController#getMateria
 
 ## 4. 输出示例与下一消费者
 
-以下是**目标阅读投影，不是现有 EntryPointV2 wire 或本轮运行产物**：
+以下是**目标阅读投影，不是历史单值入口格式 或本轮运行产物**：
 
 ~~~json
 {
@@ -96,7 +96,7 @@ UserController#getOrganizationUserTree 和 MaterialCategoryController#getMateria
 | 文件 | 内容与用途 |
 | --- | --- |
 | application-profile.json | 语言/框架静态 signals、配置及 capability profile |
-| entry-points.jsonl | v3；全部入口、route parts、method condition、handler、参数、`methodKey` 与完整声明 `methodRange` |
+| entry-points.jsonl | 带完整声明定位的入口清单。全部入口、route parts、method condition、handler、参数、`methodKey` 与完整声明 `methodRange` |
 | mapper-catalog.jsonl | Mapper Java/XML 候选，尚不宣布唯一绑定 |
 | capability-report.json | 每个发现 site 的处置、明确限制、全入口分母 |
 | application-discovery-receipt.json | 同源 inputs/controls、四项 semantic descriptors 与状态 |
@@ -105,7 +105,7 @@ Step03复用entry/catalog identities进行JDT导航，不重新发现入口。St
 
 ## 5. 技术、来源与完整性
 
-route 必须依据能静态读取的 class/method 注解合并，保留每部分的准确 SourceExcerptV1；动态表达式或真正歧义的 mapping 写带定位 Gap，不用名称、注释或 LLM 猜 route。不存在类级 prefix 时按实际注解语义处理，不能凭空补 DepotHead 的类级路由。
+route 必须依据能静态读取的 class/method 注解合并，保留每部分的准确的冻结源码摘录；动态表达式或真正歧义的 mapping 写带定位 Gap，不用名称、注释或 LLM 猜 route。不存在类级 prefix 时按实际注解语义处理，不能凭空补 DepotHead 的类级路由。
 
 Mapper XML 标准 DOCTYPE 允许声明，但外部 DTD、general/parameter entity、schema 与网络解析必须禁用；不能保证这些设置则 fatal。config/catalog 路径只解析到 Step01 inventory，禁止外部文件。源码定位、canonical 身份、public request 继承 [公共接口附录](../references/inherited-public-and-module-contracts.md)，存储继承 [Canonical 合同](../references/canonical-persistence-identity-contracts.md)。
 
@@ -127,10 +127,10 @@ allSiteIds = exactDisjointUnion(shardSiteIds)
 
 ## 7. 当前实现与最小测试
 
-JDT catalog 路线已经实施：配置选择 JDT 后，ApplicationProfileDetector 与 SpringHttpEntryDiscoverer 消费同一 JDT session 的中立 catalog，入口 v3 保存 `methodKey + SourceRange`，JDT 路径不调用 JavaParser。固定 jshERP 注册与财务入口以及自包含 Spring/MyBatis 运行均已直接验收。当前生产已退役JavaParser Adapter；历史配置/结果只作精确读取，不再恢复第二阶段生产接线。
+JDT catalog 路线已经实施：配置选择 JDT 后，ApplicationProfileDetector 与 SpringHttpEntryDiscoverer 消费同一 JDT session 的中立 catalog，当前入口保存 `methodKey + SourceRange`，JDT 路径不调用 JavaParser。固定 jshERP 注册与财务入口以及自包含 Spring/MyBatis 运行均已直接验收。当前生产已退役JavaParser Adapter；历史配置/结果只作精确读取，不再恢复第二阶段生产接线。
 
 JDT Core 的 recovered binding 不能当成已解析的限定名。例如缺少外部 Spring classpath 时，JDT 可能恢复出当前 package 下的 `RequestMapping`；helper 只接受非 recovered 的 binding，随后由 catalog 使用显式 import 或 JDT LS 导航恢复真实身份。仍无法确认时保留候选和 `ANNOTATION_IDENTITY_UNRESOLVED`，不能按 simple name 猜测。
 
 ApplicationProfileDetector、SpringHttpEntryDiscoverer、MapperCapabilityCataloger及步骤publisher/executor已有实现；不是仅package骨架。固定材料的入口数量以其准确publication及[取材交付](../supplements/jdt-persistence-reading-materials-delivery.md)为准，不把不同历史运行的计数当成本次结果。省略method、`method={}`、显式方法集合及类/方法条件组合已有直接回归；它们不证明所有Spring动态变体都能静态发现。
 
-省略method、method={}、类有限制+方法空及显式并集由`HttpMethodCondition`、发现器、发布/读取器及直接测试共同覆盖。GET不增HEAD/OPTIONS活动。保留route定位、全入口分母及XML安全测试，发布不重跑发现。既有Step05 v1已用于生成418条新Activity；业务完成性由Step06维护，现有合并前端路线已有51条请求/关联；本次独立前端和组装匹配仍待实施，不能沿用旧运行宣称新合同通过。
+省略method、method={}、类有限制+方法空及显式并集由`HttpMethodCondition`、发现器、发布/读取器及直接测试共同覆盖。GET不增HEAD/OPTIONS活动。保留route定位、全入口分母及XML安全测试，发布不重跑发现。已保存阅读包曾用于生成418条新Activity；业务完成性由Step06维护，现有合并前端路线已有51条请求/关联；本次独立前端和组装匹配仍待实施，不能沿用旧运行宣称新合同通过。

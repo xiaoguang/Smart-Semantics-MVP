@@ -1,0 +1,131 @@
+"""Focused root debugging regressions for independently reviewed adapter defects."""
+import copy
+import unittest
+import test_stage_adapter as t
+
+
+class ReviewRegressions(unittest.TestCase):
+    def test_unique_continuous_substring_quote_is_legal(self):
+        stage, _, packet, response, schema = t._stage_a_case(self)
+        response['additionalFacts'][0]['quote'] = 'source alpha'
+        response['additionalFacts'][0]['context'] = None
+        self.assertTrue(stage.validate_stage_a(packet, response, schema)['valid'])
+
+    def test_repeated_quote_requires_disambiguating_context(self):
+        stage = t._stage(self)
+        packet = t._old_case()['prepared']
+        packet['bodies'][0]['exactText'] = 'left SAME right other SAME end'
+        row = {'useRef': 'USE_ALPHA', 'quote': 'SAME', 'context': None}
+        errors = []; stage._check_fact_rows(packet, [row], errors)
+        self.assertTrue(errors)
+        row['context'] = 'left SAME right'
+        errors = []; stage._check_fact_rows(packet, [row], errors)
+        self.assertEqual(errors, [])
+        row['quote'] = 'FORGED'
+        errors = []; stage._check_fact_rows(packet, [row], errors)
+        self.assertTrue(errors)
+
+    def test_specific_review_cannot_hide_general_current_binding(self):
+        stage, _, packet, response, schema = t._stage_a_case(self)
+        helper = copy.deepcopy(response['entities'][0]); helper['entityKey'] = 'general'; helper['modelingKind'] = 'GENERAL'
+        response['entities'].append(helper)
+        current = t._scope_rows(packet, 'CURRENT')[0]
+        response['scopeBindings'][current['scopeRef']]['entityKeys'] = ['general']
+        verdict = stage.validate_stage_a(packet, response, schema)
+        self.assertIn('SPECIFIC_SCOPE_GENERAL', {e['code'] for e in verdict['errors']})
+
+    def test_bound_reading_maps_to_other_after_canonical_definitions(self):
+        stage = t._stage(self); case = t._old_case()
+        reading = copy.deepcopy(case['packet']['readingItems'][0]); reading['readingItemRef'] = 'I_HELPER'; reading['kind'] = 'BACKEND_OPERATION'
+        case['packet']['readingItems'].append(reading)
+        packet = stage.prepare_stage_a(case['packet']); response = t._a_response(case, packet)
+        reading_scope = next(s for s in packet['sourceDistinctionScopes'] if s['role'] == 'READING')
+        response['scopeBindings'][reading_scope['scopeRef']]['entityKeys'] = ['entity-alpha']
+        response['readingReviews']['I_HELPER']['entityKeys'] = ['entity-alpha']
+        # Put a definition in the same OTHER array before the READING reference.
+        response['entities'][0]['originReadingItemRef'] = 'I_HELPER'
+        base = case['v5'].make_schema(t.OLD_TEST.BASE._SAVED_SCHEMA, packet)
+        scoped = t.OLD_ADAPTER.FLOW.make_scoped_schema(base, packet)
+        old = t.OLD_ADAPTER.make_schema(scoped, packet)
+        frozen = stage.freeze_bindings(packet, response, t._manual_review())
+        pb = stage.prepare_stage_b(packet, frozen)
+        rb = t._b_response(case, pb, response); sb = stage.make_stage_b_schema(pb, old)
+        verdict = stage.validate_stage_b(pb, rb, sb, old)
+        self.assertTrue(verdict['valid'], verdict)
+        binding = frozen['scopeEntityBindings'][reading_scope['scopeRef']]
+        self.assertEqual((binding['role'], binding['observationRole'], binding['roleIndexes']), ('READING', 'OTHER', [1]))
+        obs = verdict['derivedOwnedResponse']['response']['readingItemResults']['I_HELPER']['observations']
+        self.assertNotIn('READING', obs)
+        self.assertEqual(obs['OTHER'][1]['decision'], 'REFERENCE_OBJECT')
+        self.assertEqual(obs['CURRENT'], [])
+
+    def test_multi_current_is_blocked_before_second_provider_input(self):
+        stage, _, packet, response, schema = t._stage_a_case(self)
+        scope = t._scope_rows(packet, 'CURRENT')[0]
+        response['scopeBindings'][scope['scopeRef']]['entityKeys'] = ['entity-alpha', 'entity-beta']
+        response['readingReviews'][scope['readingItemRef']]['entityKeys'] = ['entity-alpha', 'entity-beta']
+        self.assertTrue(stage.validate_stage_a(packet, response, schema)['valid'])
+        frozen = stage.freeze_bindings(packet, response, t._manual_review())
+        self.assertEqual(len(frozen['scopeEntityBindings'][scope['scopeRef']]['canonicalRefs']), 2)
+        with self.assertRaisesRegex(ValueError, 'LEGACY_CURRENT_MULTI_BINDING_UNREPRESENTABLE'):
+            stage.prepare_stage_b(packet, frozen)
+
+    def test_condition_text_is_preserved_as_actual_a_addresses(self):
+        stage, case, packet, ra, _, _, _, _ = t._stage_b_case(self)
+        ra['entities'][0]['conditionDescriptions'] = ['neutral exact type condition']
+        scope = t._scope_rows(packet, 'CURRENT')[0]
+        ra['scopeBindings'][scope['scopeRef']]['conditionDescriptions'] = ['neutral exact scope condition']
+        frozen = stage.freeze_bindings(packet, ra, t._manual_review())
+        pb = stage.prepare_stage_b(packet, frozen); rb = t._b_response(case, pb, ra); sb = stage.make_stage_b_schema(pb, case['schema'])
+        verdict = stage.validate_stage_b(pb, rb, sb, case['schema'])
+        self.assertTrue(verdict['valid'], verdict)
+        mapping = verdict['derivedOwnedResponse']['conditionDescriptionMap']
+        texts = []
+        for row in mapping:
+            value = pb
+            for key in row['responsePointer'].lstrip('/').split('/'):
+                key = key.replace('~1', '/').replace('~0', '~')
+                value = value[int(key)] if isinstance(value, list) else value[key]
+            self.assertEqual(value, row['text']); texts.append(value)
+        self.assertEqual(set(texts), {'neutral exact type condition', 'neutral exact scope condition'})
+        self.assertEqual(verdict['derivedOwnedResponse']['response']['conditions'], rb['conditions'])
+
+    def test_b_general_helper_cannot_replace_concrete_scene_or_global_participants(self):
+        stage, case, packet, ra, _, _, _, _ = t._stage_b_case(self)
+        helper = copy.deepcopy(ra['entities'][0]); helper['entityKey'] = 'general'; helper['modelingKind'] = 'GENERAL'
+        ra['entities'].append(helper)
+        frozen = stage.freeze_bindings(packet, ra, t._manual_review()); pb = stage.prepare_stage_b(packet, frozen)
+        rb = t._b_response(case, pb, ra); sb = stage.make_stage_b_schema(pb, case['schema'])
+        relation = t._neutral_relation('D3'); rb['ontology']['relations'] = [relation]
+        verdict = stage.validate_stage_b(pb, rb, sb, case['schema'])
+        self.assertIn('GENERAL_REPLACES_SPECIFIC_PARTICIPANT', {e['code'] for e in verdict['errors']})
+        # Structural participation helper must apply equally to a measure and a rule.
+        for category in ['measures', 'rules']:
+            errors = []
+            stage._check_business_participants(pb, frozen, {category: [{'localId': 'X', 'readingItemRefs': ['I_SOURCE'], 'objectRefs': ['D3']}]}, errors)
+            self.assertIn('GENERAL_REPLACES_SPECIFIC_PARTICIPANT', {e['code'] for e in errors})
+            errors = []
+            stage._check_business_participants(pb, frozen, {category: [{'localId': 'X', 'readingItemRefs': ['I_SOURCE'], 'objectRefs': ['D1', 'D3']}]}, errors)
+            self.assertEqual(errors, [])
+
+    def test_actual_cardinality_a_b_schema_provider_compatibility(self):
+        import json
+        stage = t._stage(self)
+        packet = stage.prepare_stage_a(json.loads((t.SOURCE_ROOT / '.workspace/source-owned-facts-20261017/prepared/E116/logical-reading-packet.json').read_text()))
+        sa = stage.make_stage_a_schema(packet)
+        self.assertEqual(stage.OWNED.FLOW.V5._provider_schema_errors(sa), [])
+        ra = {'taskRef': packet['task']['taskRef'], 'stage': stage.STAGE_A,
+              'entities': [t._neutral_entity('zero-model-fixture', packet['readingItems'][0]['readingItemRef'], [0], 'ZERO_MODEL_SCHEMA_FIXTURE')],
+              'scopeBindings': {x['scopeRef']: {'status': 'NON_ENTITY', 'entityKeys': [], 'factIndices': [], 'conditionDescriptions': [], 'reason': 'ZERO_MODEL_SCHEMA_FIXTURE', 'gaps': []} for x in packet['sourceDistinctionScopes']},
+              'readingReviews': {x['readingItemRef']: {'status': 'EXCLUDED', 'entityKeys': [], 'factIndices': [], 'reason': 'ZERO_MODEL_SCHEMA_FIXTURE', 'gaps': []} for x in packet['readingItems']},
+              'additionalFacts': [], 'unknowns': []}
+        frozen = stage.freeze_bindings(packet, ra, t._manual_review())
+        pb = stage.prepare_stage_b(packet, frozen)
+        old = json.loads((t.SOURCE_ROOT / '.workspace/source-owned-facts-20261017/actual/E116/schema-canonical.json').read_text())
+        sb = stage.make_stage_b_schema(pb, old)
+        self.assertEqual(stage.OWNED.FLOW.V5._provider_schema_errors(sb), [])
+        # Also check nonempty actual endpoint enums on the neutral bound fixture.
+        stage, _, _, _, _, _, _, sb = t._stage_b_case(self)
+        self.assertEqual(stage.OWNED.FLOW.V5._provider_schema_errors(sb), [])
+
+if __name__ == '__main__': unittest.main()

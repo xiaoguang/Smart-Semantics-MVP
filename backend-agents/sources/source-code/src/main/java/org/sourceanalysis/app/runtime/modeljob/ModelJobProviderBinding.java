@@ -1,5 +1,6 @@
 package org.sourceanalysis.app.runtime.modeljob;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.List;
 import java.util.Objects;
 import org.sourceanalysis.app.adapter.provider.StructuredModelProvider;
@@ -14,6 +15,7 @@ public final class ModelJobProviderBinding {
   private final List<StructuredModelProvider> providerClients;
   private final ModelRuntimeIdentityV1 expectedRuntimeIdentity;
   private final ModelJobCapacityProfile capacity;
+  private final ObjectNode ontologyUseExecutionIdentity;
 
   public ModelJobProviderBinding(
       String key,
@@ -40,6 +42,28 @@ public final class ModelJobProviderBinding {
       List<StructuredModelProvider> providerClients,
       ModelRuntimeIdentityV1 expectedRuntimeIdentity,
       ModelJobCapacityProfile capacity) {
+    this(
+        key,
+        quotaScope,
+        maxConcurrentJobs,
+        providerClients,
+        expectedRuntimeIdentity,
+        capacity,
+        null);
+  }
+
+  /**
+   * Adds the private P08 execution descriptor. Legacy construction remains descriptor-free and
+   * therefore cannot dispatch a formal ontology use request.
+   */
+  public ModelJobProviderBinding(
+      String key,
+      String quotaScope,
+      int maxConcurrentJobs,
+      List<StructuredModelProvider> providerClients,
+      ModelRuntimeIdentityV1 expectedRuntimeIdentity,
+      ModelJobCapacityProfile capacity,
+      ObjectNode ontologyUseExecutionIdentity) {
     required(key, "provider key");
     required(quotaScope, "quota scope");
     if (maxConcurrentJobs < 1) {
@@ -55,6 +79,8 @@ public final class ModelJobProviderBinding {
     this.providerClients = List.copyOf(providerClients);
     this.expectedRuntimeIdentity = expectedRuntimeIdentity;
     this.capacity = capacity;
+    this.ontologyUseExecutionIdentity =
+        ontologyUseExecutionIdentity == null ? null : ontologyUseExecutionIdentity.deepCopy();
     // Direct in-memory test seams may leave identity unchecked. Formal execution validates it.
   }
 
@@ -82,6 +108,11 @@ public final class ModelJobProviderBinding {
     return capacity;
   }
 
+  /** Returns the optional, private execution descriptor as a defensive copy. */
+  public ObjectNode ontologyUseExecutionIdentity() {
+    return ontologyUseExecutionIdentity == null ? null : ontologyUseExecutionIdentity.deepCopy();
+  }
+
   /** Fixes one whole DRAFT-to-REVIEW job to one configured credential client. */
   public ModelJobProviderBinding forJobOrdinal(int ordinal) {
     if (ordinal < 0) {
@@ -92,7 +123,13 @@ public final class ModelJobProviderBinding {
       return this;
     }
     return new ModelJobProviderBinding(
-        key, quotaScope, maxConcurrentJobs, List.of(selected), expectedRuntimeIdentity, capacity);
+        key,
+        quotaScope,
+        maxConcurrentJobs,
+        List.of(selected),
+        expectedRuntimeIdentity,
+        capacity,
+        ontologyUseExecutionIdentity);
   }
 
   private static void required(String value, String label) {

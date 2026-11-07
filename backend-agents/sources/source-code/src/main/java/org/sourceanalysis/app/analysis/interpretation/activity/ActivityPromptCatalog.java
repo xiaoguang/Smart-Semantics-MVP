@@ -4,20 +4,20 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
-/** Versioned, classpath-owned Chinese instructions for Activity reading and explanation tasks. */
+/** Classpath-owned Chinese instructions for Activity reading and explanation tasks. */
 final class ActivityPromptCatalog {
 
   private static final String READING_PLAN = load("activity-reading-plan-v2.txt");
-  private static final String DRAFT = load("activity-draft-v2.txt");
-  private static final String REVIEW = load("activity-review-v2.txt");
+  private static final String FACT_DRAFTING = load("activity-draft-v2.txt");
+  private static final String SOURCE_RULE_REVIEW = load("activity-review-v2.txt");
 
   private ActivityPromptCatalog() {}
 
   static String instructionsFor(String taskKind) {
     return switch (taskKind) {
       case "ACTIVITY_READING_PLAN" -> READING_PLAN;
-      case "ACTIVITY_DRAFT" -> DRAFT;
-      case "ACTIVITY_REVIEW" -> REVIEW;
+      case "ACTIVITY_DRAFT" -> FACT_DRAFTING;
+      case "ACTIVITY_REVIEW" -> SOURCE_RULE_REVIEW;
       default -> throw new IllegalArgumentException("unknown activity prompt task kind");
     };
   }

@@ -1,0 +1,646 @@
+"""Focused RED tests for the private scene-bound two-stage adapter.
+
+The target module is intentionally absent while this contract is authored.
+Every target operation is loaded through importlib so a missing implementation
+is an explicit RED assertion.  The response fixtures are built from the
+neutral old-owned adapter only; they contain no purchase answer, HTML, model
+call, network access, or customer source.
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+
+HERE = Path(__file__).resolve().parent
+SOURCE_ROOT = HERE.parents[1]
+TARGET_PATH = HERE / "stage_adapter.py"
+OLD_TEST_PATH = SOURCE_ROOT / ".workspace/source-owned-facts-20261017/test_owned_adapter.py"
+OLD_ADAPTER_PATH = SOURCE_ROOT / ".workspace/source-owned-facts-20261017/owned_adapter.py"
+
+STAGE_A = "ENTITY_BINDINGS"
+STAGE_B = "SCENE_SEMANTICS"
+STAGE_A_SCHEMA_ID = "urn:sourceanalysis:scene-entity-bindings-experiment-v1"
+STAGE_B_SCHEMA_ID = "urn:sourceanalysis:scene-semantics-experiment-v1"
+GAP_KINDS = {"STATIC_GAP", "SEMANTIC_AMBIGUITY", "RUNTIME_VALUE", "EXECUTION_OUTCOME"}
+
+
+def _load_module(name: str, path: Path):
+    specification = importlib.util.spec_from_file_location(name, path)
+    if specification is None or specification.loader is None:
+        raise AssertionError("module has no import loader: " + str(path))
+    module = importlib.util.module_from_spec(specification)
+    specification.loader.exec_module(module)
+    return module
+
+
+OLD_TEST = _load_module("scene_bound_neutral_owned_tests", OLD_TEST_PATH)
+OLD_ADAPTER = _load_module("scene_bound_neutral_owned_adapter", OLD_ADAPTER_PATH)
+
+
+def _stage(test_case: unittest.TestCase):
+    test_case.assertTrue(
+        TARGET_PATH.is_file(),
+        "RED: missing private target module .workspace/scene-bound-ontology-20261017/stage_adapter.py",
+    )
+    try:
+        adapter = _load_module("scene_bound_stage_target", TARGET_PATH)
+    except Exception as exc:  # pragma: no cover - the assertion is the RED signal
+        test_case.fail("RED: stage_adapter.py could not initialize: %r" % (exc,))
+    for name in (
+        "prepare_stage_a",
+        "make_stage_a_schema",
+        "validate_stage_a",
+        "freeze_bindings",
+        "prepare_stage_b",
+        "make_stage_b_schema",
+        "validate_stage_b",
+        "save_reopen",
+    ):
+        test_case.assertTrue(callable(getattr(adapter, name, None)), "RED: missing stage API " + name)
+    return adapter
+
+
+def _old_case() -> dict:
+    """Return the neutral packet and the actual old-owned Schema/template."""
+    return OLD_TEST._case(OLD_ADAPTER)
+
+
+def _scope_rows(packet: dict, role: str | None = None) -> list[dict]:
+    rows = packet.get("sourceDistinctionScopes", [])
+    return [row for row in rows if role is None or row.get("role") == role]
+
+
+def _source_fact_by_use(packet: dict) -> dict[str, dict]:
+    return {row["useRef"]: row for row in packet.get("sourceFacts", [])}
+
+
+def _neutral_entity(entity_key: str, origin_ref: str, fact_indices: list[int], name: str) -> dict:
+    return {
+        "entityKey": entity_key,
+        "originReadingItemRef": origin_ref,
+        "name": name,
+        "meaning": "a neutral recorded object",
+        "nature": "BUSINESS_INTERPRETATION",
+        "modelingKind": "ENTITY",
+        "businessThing": "a neutral recorded thing",
+        "responsibility": "retains neutral state",
+        "instanceHandling": "located by a neutral identifier",
+        "identityHints": ["neutral identifier"],
+        "conditionDescriptions": [],
+        "factIndices": list(fact_indices),
+        "limitations": [],
+    }
+
+
+def _a_response(case: dict, prepared: dict, same_names: bool = False) -> dict:
+    """Build a concrete neutral A answer from actual prepared scope/use IDs."""
+    old_response = case["response"]
+    facts_by_use = _source_fact_by_use(prepared)
+    prefix = len(prepared["sourceFacts"])
+    a_tail = [copy.deepcopy(old_response["additionalFacts"][0])]
+
+    alpha_facts = sorted(
+        row["index"] for row in prepared["sourceFacts"] if row["useRef"] == "USE_ALPHA"
+    )
+    beta_facts = sorted(
+        row["index"] for row in prepared["sourceFacts"] if row["useRef"] != "USE_ALPHA"
+    )
+    alpha = _neutral_entity("entity-alpha", "I_PARENT", alpha_facts + [prefix], "Alpha")
+    beta = _neutral_entity("entity-beta", "I_SOURCE", beta_facts, "Beta")
+    if same_names:
+        beta["name"] = alpha["name"]
+
+    scope_bindings: dict[str, dict] = {}
+    for scope in _scope_rows(prepared):
+        if scope["role"] == "SOURCE":
+            entity_keys = ["entity-beta"]
+        elif scope["role"] == "CURRENT":
+            entity_keys = ["entity-alpha"]
+        else:
+            entity_keys = []
+        scope_fact_indices = [
+            facts_by_use[use_ref]["index"]
+            for use_ref in scope.get("useRefs", [])
+            if use_ref in facts_by_use
+        ]
+        scope_bindings[scope["scopeRef"]] = {
+            "status": "BOUND",
+            "entityKeys": entity_keys,
+            "factIndices": scope_fact_indices,
+            "conditionDescriptions": [],
+            "reason": "neutral fixture records an explicit scope binding",
+            "gaps": [],
+        }
+
+    reading_reviews: dict[str, dict] = {}
+    for reading in prepared.get("readingItems", []):
+        reading_ref = reading["readingItemRef"]
+        bound = [
+            binding["entityKeys"]
+            for scope_ref, binding in scope_bindings.items()
+            if next(
+                (
+                    scope
+                    for scope in _scope_rows(prepared)
+                    if scope["scopeRef"] == scope_ref
+                ),
+                {},
+            ).get("readingItemRef")
+            == reading_ref
+        ]
+        entity_keys = sorted({key for keys in bound for key in keys})
+        fact_indices = sorted(
+            {
+                index
+                for scope_ref, binding in scope_bindings.items()
+                if next(
+                    (
+                        scope
+                        for scope in _scope_rows(prepared)
+                        if scope["scopeRef"] == scope_ref
+                    ),
+                    {},
+                ).get("readingItemRef")
+                == reading_ref
+                for index in binding["factIndices"]
+            }
+        )
+        reading_reviews[reading_ref] = {
+            "status": "MODELED_SPECIFIC",
+            "entityKeys": entity_keys,
+            "factIndices": fact_indices,
+            "reason": "neutral fixture records a concrete neutral reading",
+            "gaps": [],
+        }
+
+    return {
+        "taskRef": prepared["task"]["taskRef"],
+        "stage": STAGE_A,
+        "entities": [alpha, beta],
+        "scopeBindings": scope_bindings,
+        "readingReviews": reading_reviews,
+        "additionalFacts": a_tail,
+        "unknowns": [],
+    }
+
+
+def _manual_review() -> dict:
+    return {"approved": True}
+
+
+def _expect_rejected(test_case: unittest.TestCase, operation) -> None:
+    try:
+        result = operation()
+    except (AssertionError, KeyError, TypeError, ValueError):
+        return
+    test_case.assertIsInstance(result, dict)
+    test_case.assertFalse(result.get("valid", True), result)
+
+
+def _schema_errors(case: dict, schema: dict, value: dict) -> list[dict]:
+    return case["v5"].V4.BASE._ajv_validate(schema, value)
+
+
+def _count_tree_equal(value, expected) -> int:
+    count = 1 if value == expected else 0
+    if isinstance(value, dict):
+        return count + sum(_count_tree_equal(child, expected) for child in value.values())
+    if isinstance(value, list):
+        return count + sum(_count_tree_equal(child, expected) for child in value)
+    return count
+
+
+def _canonical_enums(value) -> list[list[str]]:
+    found: list[list[str]] = []
+    if isinstance(value, dict):
+        enum = value.get("enum")
+        if isinstance(enum, list) and enum and all(isinstance(item, str) and item.startswith("D") for item in enum):
+            found.append(list(enum))
+        for child in value.values():
+            found.extend(_canonical_enums(child))
+    elif isinstance(value, list):
+        for child in value:
+            found.extend(_canonical_enums(child))
+    return found
+
+
+def _neutral_relation(endpoint: dict) -> dict:
+    """A structural negative-only relation fixture; never used as valid B."""
+    return {
+        "localId": "R_NEUTRAL",
+        "name": "neutral relation",
+        "meaning": "neutral relation fixture",
+        "nature": "BUSINESS_INTERPRETATION",
+        "useRefs": ["USE_ALPHA"],
+        "conditionRefs": [],
+        "factIndices": [0],
+        "limitations": [],
+        "carrier": "neutral reference field",
+        "mechanism": "explicit neutral reference",
+        "optional": False,
+        "cardinality": {"minimum": "0", "maximum": "many", "basisFactIndices": [0]},
+        "readingItemRefs": ["I_SOURCE"],
+        "fromObservationRef": copy.deepcopy(endpoint),
+        "toObservationRef": copy.deepcopy(endpoint),
+    }
+
+
+def _b_response(case: dict, packet_b: dict, a_response: dict) -> dict:
+    """Build minimal full B: empty neutral ontology plus real neutral source links."""
+    old_response = case["response"]
+    prefix = len(packet_b["sourceFacts"])
+    a_tail_length = len(a_response["additionalFacts"])
+    b_tail_index = prefix + a_tail_length
+
+    source_links_by_scope: dict[str, list[dict]] = {}
+    scene_reviews: dict[str, dict] = {}
+    for scope in _scope_rows(packet_b, "SOURCE"):
+        reading_ref = scope["readingItemRef"]
+        links = copy.deepcopy(old_response["readingItemResults"][reading_ref].get("sourceLinks", []))
+        for link in links:
+            link["factIndices"] = [1, b_tail_index]
+            link["cardinality"]["basisFactIndices"] = [1, b_tail_index]
+        source_links_by_scope[scope["scopeRef"]] = links
+        scene_reviews[scope["scopeRef"]] = {
+            "quantityStatus": "NO_QUANTITY",
+            "measureRefs": [],
+            "differenceAssessment": "NOT_APPLICABLE",
+            "ratioAssessment": "NOT_APPLICABLE",
+            "metricRefs": [],
+            "comparability": "NOT_APPLICABLE",
+            "conditionRefs": [],
+            "ruleRefs": [],
+            "factIndices": [1, b_tail_index],
+            "reason": "neutral fixture has no quantity evidence",
+        }
+
+    return {
+        "taskRef": packet_b["task"]["taskRef"],
+        "stage": STAGE_B,
+        "ontology": {
+            "rules": [],
+            "metrics": [],
+            "relations": [],
+            "identityCandidates": [],
+            "processes": [],
+            "actions": [],
+            "properties": [],
+            "dimensions": [],
+            "measures": [],
+        },
+        "additionalFacts": [copy.deepcopy(old_response["additionalFacts"][2])],
+        "conditions": [],
+        "sourceBindings": [],
+        "valueStages": [],
+        "quantityComparisons": [],
+        "valueSummaries": [],
+        "orderingClaims": [],
+        "sourceLinksByScope": source_links_by_scope,
+        "sceneReviews": scene_reviews,
+        "algorithmReviews": [],
+        "unknowns": [],
+        "conflicts": [],
+        "entityCorrections": [],
+        "scopeAssessment": copy.deepcopy(old_response["scopeAssessment"]),
+    }
+
+
+def _stage_a_case(test_case: unittest.TestCase, same_names: bool = False) -> tuple:
+    stage = _stage(test_case)
+    case = _old_case()
+    prepared = stage.prepare_stage_a(copy.deepcopy(case["packet"]))
+    response = _a_response(case, prepared, same_names=same_names)
+    schema = stage.make_stage_a_schema(copy.deepcopy(prepared))
+    return stage, case, prepared, response, schema
+
+
+def _stage_b_case(test_case: unittest.TestCase) -> tuple:
+    stage, case, prepared, a_response, a_schema = _stage_a_case(test_case)
+    a_verdict = stage.validate_stage_a(prepared, a_response, a_schema)
+    test_case.assertTrue(a_verdict.get("valid"), a_verdict)
+    frozen = stage.freeze_bindings(prepared, a_response, _manual_review())
+    packet_b = stage.prepare_stage_b(prepared, frozen)
+    response_b = _b_response(case, packet_b, a_response)
+    schema_b = stage.make_stage_b_schema(packet_b, case["schema"])
+    return stage, case, prepared, a_response, frozen, packet_b, response_b, schema_b
+
+
+class SceneBoundStageAdapterTest(unittest.TestCase):
+    def test_stage_adapter_exports_all_declared_functions_by_importlib(self):
+        _stage(self)
+
+    def test_prepare_stage_a_preserves_old_fields_and_exact_source_directory(self):
+        stage = _stage(self)
+        case = _old_case()
+        original = copy.deepcopy(case["packet"])
+        prepared = stage.prepare_stage_a(copy.deepcopy(case["packet"]))
+
+        for key, value in original.items():
+            self.assertEqual(prepared[key], value, key)
+        self.assertEqual(prepared["sourceFacts"], case["prepared"]["sourceFacts"])
+        self.assertEqual(prepared["sourceDistinctionScopes"], case["prepared"]["sourceDistinctionScopes"])
+        self.assertEqual(prepared["stage"], STAGE_A)
+        self.assertEqual(
+            [body["exactText"] for body in prepared["bodies"]],
+            [body["exactText"] for body in original["bodies"]],
+        )
+
+    def test_stage_a_schema_requires_exact_scope_and_reading_key_coverage(self):
+        stage, case, prepared, response, schema = _stage_a_case(self)
+        self.assertEqual(schema["$id"], STAGE_A_SCHEMA_ID)
+        self.assertFalse(_schema_errors(case, schema, response), _schema_errors(case, schema, response))
+
+        mutations = []
+        missing_scope = copy.deepcopy(response)
+        missing_scope["scopeBindings"].pop(next(iter(missing_scope["scopeBindings"])))
+        mutations.append(missing_scope)
+        extra_scope = copy.deepcopy(response)
+        extra_scope["scopeBindings"]["scope:extra"] = copy.deepcopy(next(iter(response["scopeBindings"].values())))
+        mutations.append(extra_scope)
+        missing_reading = copy.deepcopy(response)
+        missing_reading["readingReviews"].pop(next(iter(missing_reading["readingReviews"])))
+        mutations.append(missing_reading)
+        extra_reading = copy.deepcopy(response)
+        extra_reading["readingReviews"]["I_EXTRA"] = copy.deepcopy(next(iter(response["readingReviews"].values())))
+        mutations.append(extra_reading)
+
+        for mutated in mutations:
+            self.assertTrue(_schema_errors(case, schema, mutated), mutated)
+            self.assertFalse(stage.validate_stage_a(prepared, mutated, schema).get("valid"), mutated)
+
+    def test_stage_a_rejects_non_exact_source_citation_and_additional_quote(self):
+        stage, case, prepared, response, schema = _stage_a_case(self)
+        bad_quote = copy.deepcopy(response)
+        bad_quote["additionalFacts"][0]["quote"] = "neutral FORGED alpha"
+        self.assertFalse(stage.validate_stage_a(prepared, bad_quote, schema).get("valid"))
+
+        bad_index = copy.deepcopy(response)
+        bad_index["entities"][0]["factIndices"] = [len(prepared["sourceFacts"]) + len(response["additionalFacts"])]
+        self.assertFalse(stage.validate_stage_a(prepared, bad_index, schema).get("valid"))
+
+        bad_source = copy.deepcopy(prepared)
+        bad_source["sourceFacts"][0]["bodyRef"] = "BODY_FORGED"
+        _expect_rejected(self, lambda: stage.validate_stage_a(bad_source, response, schema))
+
+    def test_stage_a_accepts_concrete_neutral_entities_with_explicit_scope_binding(self):
+        stage, _case_value, prepared, response, schema = _stage_a_case(self)
+        verdict = stage.validate_stage_a(prepared, response, schema)
+        self.assertTrue(verdict.get("valid"), verdict)
+        self.assertEqual({entity["modelingKind"] for entity in response["entities"]}, {"ENTITY"})
+        self.assertEqual(
+            set(response["scopeBindings"]),
+            {scope["scopeRef"] for scope in prepared["sourceDistinctionScopes"]},
+        )
+        self.assertTrue(all(binding["status"] == "BOUND" for binding in response["scopeBindings"].values()))
+        self.assertTrue(all(binding["entityKeys"] for binding in response["scopeBindings"].values()))
+
+    def test_stage_a_rejects_runtime_only_unresolved_scope(self):
+        stage, _case_value, prepared, response, schema = _stage_a_case(self)
+        unresolved = copy.deepcopy(response)
+        scope_ref = next(iter(unresolved["scopeBindings"]))
+        unresolved["scopeBindings"][scope_ref] = {
+            "status": "UNRESOLVED",
+            "entityKeys": [],
+            "factIndices": [],
+            "conditionDescriptions": [],
+            "reason": "runtime value is not available",
+            "gaps": [{"kind": "RUNTIME_VALUE", "detail": "runtime value is not available"}],
+        }
+        self.assertFalse(stage.validate_stage_a(prepared, unresolved, schema).get("valid"))
+
+    def test_freeze_requires_valid_a_and_manual_approval_and_keeps_entity_keys_and_roles(self):
+        stage, case, prepared, response, schema = _stage_a_case(self, same_names=True)
+        invalid = copy.deepcopy(response)
+        invalid["scopeBindings"].pop(next(iter(invalid["scopeBindings"])))
+        _expect_rejected(self, lambda: stage.freeze_bindings(prepared, invalid, _manual_review()))
+        _expect_rejected(self, lambda: stage.freeze_bindings(prepared, response, {"approved": False}))
+
+        frozen = stage.freeze_bindings(prepared, response, _manual_review())
+        definitions = frozen["canonicalDefinitions"]
+        self.assertEqual([row["canonicalRef"] for row in definitions], ["D1", "D2"])
+        self.assertEqual({row["entityKey"] for row in definitions}, {"entity-alpha", "entity-beta"})
+        self.assertEqual(len(definitions), 2, "same names must not merge explicit entity keys")
+        for scope in prepared["sourceDistinctionScopes"]:
+            binding = frozen["scopeEntityBindings"][scope["scopeRef"]]
+            self.assertEqual(binding["readingItemRef"], scope["readingItemRef"])
+            self.assertEqual(binding["role"], scope["role"])
+
+    def test_prepare_stage_b_contains_one_complete_a_response_and_rejects_mapping_or_input_drift(self):
+        stage, case, prepared, a_response, frozen, packet_b, _response_b, _schema_b = _stage_b_case(self)
+        self.assertEqual(packet_b["entityStageResult"], a_response)
+        self.assertEqual(_count_tree_equal(packet_b, a_response), 1)
+        self.assertIn("frozenEntityBindings", packet_b)
+        self.assertNotIn("meaning", json.dumps(packet_b["frozenEntityBindings"], ensure_ascii=False))
+        self.assertEqual(packet_b["bodies"], prepared["bodies"])
+        self.assertEqual(packet_b["sourceFacts"], prepared["sourceFacts"])
+
+        tampered_input = copy.deepcopy(prepared)
+        tampered_input["bodies"][0]["exactText"] += " drift"
+        _expect_rejected(self, lambda: stage.prepare_stage_b(tampered_input, frozen))
+
+        tampered_a = copy.deepcopy(frozen)
+        tampered_a["entityStageResult"]["entities"][0]["meaning"] = "forged meaning"
+        _expect_rejected(self, lambda: stage.prepare_stage_b(prepared, tampered_a))
+
+        tampered_mapping = copy.deepcopy(frozen)
+        tampered_mapping["canonicalDefinitions"][0]["entityKey"] = "forged-key"
+        _expect_rejected(self, lambda: stage.prepare_stage_b(prepared, tampered_mapping))
+
+    def test_stage_b_schema_forbids_new_entities_and_object_refs_outside_canonical_handles(self):
+        stage, case, _prepared, _a_response_value, frozen, packet_b, response_b, schema_b = _stage_b_case(self)
+        self.assertEqual(schema_b["$id"], STAGE_B_SCHEMA_ID)
+        handles = {handle for enum in _canonical_enums(schema_b) for handle in enum}
+        self.assertEqual(handles, {row["canonicalRef"] for row in frozen["canonicalDefinitions"]})
+
+        new_entity = copy.deepcopy(response_b)
+        new_entity["entities"] = []
+        self.assertTrue(_schema_errors(case, schema_b, new_entity), "B must not accept a new entity definition")
+
+        forged_ref = copy.deepcopy(response_b)
+        forged_ref["ontology"]["relations"] = [_neutral_relation({"canonicalRef": "D999"})]
+        self.assertTrue(_schema_errors(case, schema_b, forged_ref), "B ObjectRefs must be closed over frozen D refs")
+        self.assertFalse(stage.validate_stage_b(packet_b, forged_ref, schema_b, case["schema"]).get("valid"))
+
+    def test_stage_b_source_links_and_scenes_use_frozen_indexes_without_global_duplicate(self):
+        stage, case, _prepared, _a_response_value, _frozen, packet_b, response_b, schema_b = _stage_b_case(self)
+        self.assertEqual(response_b["ontology"]["relations"], [])
+        verdict = stage.validate_stage_b(packet_b, response_b, schema_b, case["schema"])
+        self.assertTrue(verdict.get("valid"), verdict)
+
+        source_scope = next(iter(response_b["sourceLinksByScope"]))
+        source_link = response_b["sourceLinksByScope"][source_scope][0]
+        self.assertEqual(source_link["currentIndex"], 0)
+        self.assertEqual(source_link["sourceIndex"], 0)
+
+        bad_index = copy.deepcopy(response_b)
+        bad_index["sourceLinksByScope"][source_scope][0]["sourceIndex"] = 99
+        self.assertFalse(stage.validate_stage_b(packet_b, bad_index, schema_b, case["schema"]).get("valid"))
+
+        missing_scene = copy.deepcopy(response_b)
+        missing_scene["sceneReviews"].pop(source_scope)
+        self.assertFalse(stage.validate_stage_b(packet_b, missing_scene, schema_b, case["schema"]).get("valid"))
+
+        missing_measure = copy.deepcopy(response_b)
+        missing_measure["sceneReviews"][source_scope]["measureRefs"] = ["MISSING_MEASURE"]
+        self.assertFalse(stage.validate_stage_b(packet_b, missing_measure, schema_b, case["schema"]).get("valid"))
+
+    def test_stage_b_derived_old_owned_view_has_one_other_definition_and_preserves_refs_conditions_and_offsets(self):
+        stage, case, _prepared, a_response, _frozen, packet_b, response_b, schema_b = _stage_b_case(self)
+        original_b = copy.deepcopy(response_b)
+        verdict = stage.validate_stage_b(packet_b, response_b, schema_b, case["schema"])
+        self.assertTrue(verdict.get("valid"), verdict)
+        record = verdict["derivedOwnedResponse"]
+        self.assertEqual(record.get("ownership"), "PROGRAM_DERIVED_VALIDATION_VIEW")
+        derived = record.get("response", record)
+
+        self.assertEqual(response_b, original_b)
+        self.assertEqual(derived["conditions"], response_b["conditions"])
+        self.assertEqual(derived["ontology"]["relations"], [])
+        for entity in a_response["entities"]:
+            other = derived["readingItemResults"][entity["originReadingItemRef"]]["observations"]["OTHER"]
+            definitions = [
+                row
+                for row in other
+                if row.get("decision") == "DEFINE_OBJECT"
+                and row.get("definition", {}).get("name") == entity["name"]
+            ]
+            self.assertEqual(len(definitions), 1, entity["entityKey"])
+            self.assertEqual(definitions[0]["typeConditions"], [])
+            self.assertEqual(definitions[0]["decisionConditionRefs"], [])
+
+        current = derived["readingItemResults"]["I_SOURCE"]["observations"]["CURRENT"][0]
+        source = derived["readingItemResults"]["I_SOURCE"]["observations"]["SOURCE"][0]
+        self.assertEqual(current["decision"], "REFERENCE_OBJECT")
+        self.assertEqual(source["decision"], "REFERENCE_OBJECT")
+        self.assertEqual(
+            current["definitionRef"],
+            {"readingItemRef": "I_PARENT", "role": "OTHER", "index": 0},
+        )
+        self.assertEqual(
+            source["definitionRef"],
+            {"readingItemRef": "I_SOURCE", "role": "OTHER", "index": 0},
+        )
+        self.assertEqual(
+            derived["readingItemResults"]["I_SOURCE"]["sourceLinks"][0]["conditionRefs"],
+            response_b["sourceLinksByScope"][next(iter(response_b["sourceLinksByScope"]))][0]["conditionRefs"],
+        )
+        self.assertEqual(
+            derived["readingItemResults"]["I_SOURCE"]["sourceLinks"][0]["factIndices"],
+            [1, len(packet_b["sourceFacts"]) + len(a_response["additionalFacts"])],
+        )
+        self.assertEqual(
+            len(a_response["additionalFacts"]) + len(response_b["additionalFacts"]),
+            2,
+        )
+
+    def test_same_source_body_in_distinct_bound_scenes_remains_separate(self):
+        stage = _stage(self)
+        case = _old_case()
+        packet = copy.deepcopy(case["packet"])
+        packet["sourceUnits"].append(
+            {
+                "materialRef": "MAT_BETA_SECOND_SCENE",
+                "entryRef": "ENTRY_NEUTRAL",
+                "kind": "NEUTRAL_SOURCE",
+                "logicalIdentity": "neutral-beta-second-scene",
+                "bodyRef": "BODY_BETA",
+                "availability": "FULL_TEXT",
+            }
+        )
+        packet["uses"].append(
+            {
+                "useRef": "USE_BETA_SECOND_SCENE",
+                "entryRef": "ENTRY_NEUTRAL",
+                "materialRef": "MAT_BETA_SECOND_SCENE",
+                "role": "MATERIAL_OWNER",
+                "purpose": "neutral beta use in a second scene",
+                "executionContext": "CTX_BETA_SECOND_SCENE",
+            }
+        )
+        packet["readingItems"].append(
+            {
+                "readingItemRef": "I_SOURCE_SECOND_SCENE",
+                "entryRef": "ENTRY_NEUTRAL",
+                "kind": "SOURCE_SELECTION",
+                "label": "neutral second source scene",
+                "parentReadingItemRef": "I_PARENT",
+                "useRefs": ["USE_BETA_SECOND_SCENE"],
+                "contextLinkRefs": [],
+                "recordedConditions": [],
+                "preparationStatus": "READY",
+                "missingReasons": [],
+            }
+        )
+        prepared = stage.prepare_stage_a(packet)
+        beta_facts = [row for row in prepared["sourceFacts"] if row["bodyRef"] == "BODY_BETA"]
+        self.assertEqual(len(beta_facts), 2)
+        self.assertEqual({row["useRef"] for row in beta_facts}, {"USE_BETA", "USE_BETA_SECOND_SCENE"})
+        self.assertEqual({row["index"] for row in beta_facts}, {1, 2})
+
+        response = _a_response(case, prepared)
+        schema = stage.make_stage_a_schema(prepared)
+        self.assertTrue(stage.validate_stage_a(prepared, response, schema).get("valid"))
+        frozen = stage.freeze_bindings(prepared, response, _manual_review())
+        source_bindings = [
+            row for row in frozen["scopeEntityBindings"].values() if row["role"] == "SOURCE"
+        ]
+        self.assertEqual(len(source_bindings), 2)
+        self.assertEqual(
+            {row["readingItemRef"] for row in source_bindings},
+            {"I_SOURCE", "I_SOURCE_SECOND_SCENE"},
+        )
+
+    def test_save_reopen_repeats_diagnostics_and_rejects_raw_input_schema_and_invalid_raw_drift(self):
+        stage, case, _prepared, _a_response_value, _frozen, packet_b, response_b, schema_b = _stage_b_case(self)
+        raw = json.dumps(response_b, ensure_ascii=False, separators=(",", ":"))
+        with tempfile.TemporaryDirectory(prefix="scene-bound-stage-") as directory:
+            first = stage.save_reopen(directory, STAGE_B, packet_b, raw, schema_b, case["schema"])
+            second = stage.save_reopen(directory, STAGE_B, copy.deepcopy(packet_b), raw, copy.deepcopy(schema_b), case["schema"])
+            self.assertTrue(first.get("valid"), first)
+            self.assertEqual(first.get("valid"), second.get("valid"))
+            self.assertEqual(first.get("errors"), second.get("errors"))
+
+            drifted_raw = raw.replace("SCENE_SEMANTICS", "SCENE_SEMANTICS_DRIFT", 1)
+            before = sorted(
+                (path.relative_to(directory).as_posix(), path.read_bytes())
+                for path in Path(directory).rglob("*")
+                if path.is_file()
+            )
+            rejected_raw = stage.save_reopen(directory, STAGE_B, packet_b, drifted_raw, schema_b, case["schema"])
+            self.assertFalse(rejected_raw.get("valid"), rejected_raw)
+            self.assertIn("DRIFT", json.dumps(rejected_raw, ensure_ascii=False).upper())
+            after = sorted(
+                (path.relative_to(directory).as_posix(), path.read_bytes())
+                for path in Path(directory).rglob("*")
+                if path.is_file()
+            )
+            self.assertEqual(before, after)
+
+            drifted_packet = copy.deepcopy(packet_b)
+            drifted_packet["bodies"][0]["exactText"] += " drift"
+            rejected_packet = stage.save_reopen(directory, STAGE_B, drifted_packet, raw, schema_b, case["schema"])
+            self.assertFalse(rejected_packet.get("valid"), rejected_packet)
+
+            drifted_schema = copy.deepcopy(schema_b)
+            drifted_schema["title"] = "schema drift"
+            rejected_schema = stage.save_reopen(directory, STAGE_B, packet_b, raw, drifted_schema, case["schema"])
+            self.assertFalse(rejected_schema.get("valid"), rejected_schema)
+
+        with tempfile.TemporaryDirectory(prefix="scene-bound-stage-invalid-") as directory:
+            invalid_raw = "{not valid json"
+            rejected_invalid = stage.save_reopen(directory, STAGE_B, packet_b, invalid_raw, schema_b, case["schema"])
+            self.assertFalse(rejected_invalid.get("valid"), rejected_invalid)
+            self.assertIn("STRICT", json.dumps(rejected_invalid, ensure_ascii=False).upper())
+            saved = list(Path(directory).rglob("*"))
+            self.assertTrue(saved)
+            self.assertTrue(any(invalid_raw in path.read_text(encoding="utf-8") for path in saved if path.is_file()))
+
+
+if __name__ == "__main__":
+    unittest.main()

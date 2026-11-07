@@ -1,0 +1,82 @@
+{
+  "schemaVersion": "ontology-refinement-history-v1",
+  "sourceBasis": {
+    "kind": "PREPARED_V1",
+    "snapshotId": "snapshot:1111111111111111111111111111111111111111111111111111111111111111",
+    "effectiveScopeDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "preparedSource": {
+      "sourceVersionId": "snapshot:1111111111111111111111111111111111111111111111111111111111111111",
+      "publication": {
+        "address": {
+          "runId": "analysis-run:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "analysisStepKey": "verified-source-inventory"
+        },
+        "analysisStepArtifactRoot": "analysis-step-root:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "analysisStepReceiptId": "analysis-step-receipt:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "analysisStepReceiptSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "schemaBundleRef": {
+        "artifactId": "schema-bundle:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "artifactPolicyRegistryRef": {
+        "artifactId": "artifact-policy-registry:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    "legacyCapture": null
+  },
+  "scope": {
+    "fingerprint": "history-scope-fingerprint",
+    "taskRefs": [
+      "ontology-use-local-history-order",
+      "ontology-use-local-history-receipt",
+      "ontology-use-local-history-line"
+    ]
+  },
+  "inputIndex": {
+    "path": "history-input-index.json",
+    "sha256": "a5b75c27014b93a488725b89cf472db00ef55708dff8919f453510a8258672ab"
+  },
+  "definitionCatalog": {
+    "path": "history-definition-catalog.json",
+    "sha256": "791828452c99fdae13f0f1bed678c10023e556e192a202ae708a0b4afcf056ed"
+  },
+  "lineage": [
+    {
+      "kind": "RELATION",
+      "baseline": {
+        "path": "history-relation-baseline.json",
+        "sha256": "3eace4a1e919874aff838fb5a49466efd9b9cebf085147c6317a800b424dc05e"
+      },
+      "audit": {
+        "path": "history-relation-audit.json",
+        "sha256": "45f274dd0e5f94f8b3d94f28848d887dbf879ba114aa04468cc4105c4ddef91f"
+      },
+      "result": {
+        "path": "history-relation-result.json",
+        "sha256": "290cdb1e687c017c7172eb0d51500789043c40ca903813bf2dec6af68c7000a6"
+      }
+    },
+    {
+      "kind": "FACET",
+      "baseline": {
+        "path": "history-facet-baseline.json",
+        "sha256": "3d1480fe9f567ee6c3fcb26d8017983d99476d2c47cde43a6211b92417bfd47e"
+      },
+      "audit": {
+        "path": "history-facet-audit.json",
+        "sha256": "49a3ea5911d0e5ad8854df8c92a9a0613c181487a807e6b973bb8609f951c2d8"
+      },
+      "result": {
+        "path": "history-facet-result.json",
+        "sha256": "b4050570a6bd9244436ce1dd011bb6339661c90a7235449305c336536c4f50a9"
+      }
+    }
+  ],
+  "finalCatalog": {
+    "path": "history-final-catalog.json",
+    "sha256": "f1601521ceca5966ea3ebde9cf95911d17d90dc3447ed4e1086da543118d1319"
+  },
+  "layoutDecisions": []
+}

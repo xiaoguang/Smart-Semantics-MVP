@@ -1,0 +1,55 @@
+"""Nonempty neutral B contract fixture. Never used as business-model input."""
+import copy
+import json
+import experiment as e
+
+meta, _, _ = e.assemble()
+a = e.neutral_fixture('A', meta)
+b = e.neutral_fixture('B', meta, a)
+s = e.schema_for('B', meta, a)
+
+
+def plain(definition):
+    if '$ref' in definition:
+        return plain(s['$defs'][definition['$ref'].split('/')[-1]])
+    if 'const' in definition:
+        return definition['const']
+    if 'enum' in definition:
+        return definition['enum'][0]
+    if 'anyOf' in definition:
+        selected = next((v for v in definition['anyOf'] if v.get('type') == 'null'), definition['anyOf'][0])
+        return plain(selected)
+    t = definition['type']
+    return {'string': 'neutral contract fixture', 'array': [], 'integer': 0, 'boolean': False, 'null': None}.get(t)
+
+
+def record(name):
+    return {key: plain(value) for key, value in s['$defs'][name]['properties'].items()}
+
+
+binding = {'localId': 'b.binding', 'bindingKind': 'QUERY_RESULT', 'scope': 'QUERY', 'expression': 'neutral.qty', 'anchorFactIndex': 0, 'factIndices': [0]}
+stage = {'localId': 'b.stage', 'bindingRef': 'b.binding', 'applicableConditionRefs': [], 'observationKind': 'READ', 'anchorFactIndex': 0, 'factIndices': [0]}
+expression = lambda operator, operands: {'operator': operator, 'operands': operands, 'resultBindingRef': None, 'conditionRefs': [], 'sourceExpression': 'neutral expression', 'gap': None}
+measure = record('measure')
+measure.update(localId='b.measure', objectRefs=['fixture.entity'], sourceBindingRefs=['b.binding'], stageRefs=['b.stage'], factIndices=[0],
+               expression=expression('SUM', [{'kind': 'BINDING', 'bindingRef': 'b.binding'}]))
+dimension = record('dimension')
+dimension.update(localId='b.dimension', observedObjectRef='fixture.entity', factIndices=[0])
+metric = record('metric')
+metric.update(localId='b.metric', measureRefs=['b.measure'], operandRefs=['b.measure'], dimensionRefs=['b.dimension'], factIndices=[0],
+              expression=expression('DIVIDE', [{'kind': 'MEASURE', 'measureRef': 'b.measure'}, {'kind': 'CONSTANT', 'value': '1'}]))
+rule = record('rule')
+rule.update(localId='b.rule', objectRefs=['fixture.entity'], factIndices=[0],
+            predicate=expression('EQ', [{'kind': 'CONSTANT', 'value': '1'}, {'kind': 'CONSTANT', 'value': '1'}]))
+b['ontology'] = {'rules': [rule], 'dimensions': [dimension], 'measures': [measure], 'metrics': [metric]}
+b['sourceBindings'] = [binding]
+b['valueStages'] = [stage]
+b['valueSummaries'] = [{'quantityRef': 'b.measure', 'sourceFactIndices': [0], 'stageRefs': ['b.stage'], 'staticStatus': 'COMPLETE_WITHIN_PROVIDED_SCOPE', 'staticGaps': [], 'summary': 'neutral fixture only'}]
+b['categoryDisposition'] = {key: {'status': 'PROVIDED', 'reason': 'neutral fixture only'} for key in e.B_CLASSES}
+schema_errors = e.owned().FLOW.V5.V4.BASE._ajv_validate(s, b)
+contract_errors = e.check_contract('B', b, meta, a)
+report = {'schemaErrors': schema_errors, 'contractErrors': contract_errors, 'nonemptyCategories': {k: len(v) for k, v in b['ontology'].items()}, 'notBusinessInput': True, 'notSemanticProof': True}
+e.write(e.HERE / 'neutral-contract-fixture.json', {'a': a, 'b': b})
+e.write(e.HERE / 'neutral-contract-report.json', report)
+print(json.dumps(report, ensure_ascii=False, indent=2))
+assert not schema_errors and not contract_errors

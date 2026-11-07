@@ -6,9 +6,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.RecordComponent;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -114,6 +120,86 @@ class PrivateModelJobStageRecordStoreTest {
     assertThat(store.listTerminalFailures())
         .extracting(value -> value.path("jobKey").asText())
         .containsExactly("packet-a", "packet-z");
+  }
+
+  @Test
+  void listsOntologyRefinementJobIdentitiesAcrossRunsWithoutCreatingDirectories()
+      throws Exception {
+    AnalysisRunId firstRun = runId('e');
+    AnalysisRunId secondRun = runId('f');
+    Path journal = Files.createDirectory(temporaryDirectory.resolve("ontology-job-identities"));
+    PrivateModelJobResultStore firstRefinement =
+        new PrivateModelJobResultStore(journal, firstRun, "ontology-refinement");
+
+    assertThat(Files.exists(journal.resolve("model-jobs"), LinkOption.NOFOLLOW_LINKS)).isFalse();
+    assertThat(listOntologyRefinementJobIdentities(firstRefinement)).isEmpty();
+    assertThat(Files.exists(journal.resolve("model-jobs"), LinkOption.NOFOLLOW_LINKS))
+        .as("an empty read-only listing must not create the store root")
+        .isFalse();
+
+    firstRefinement.writeOntologyStarted("refinement-a", started("task-a"));
+    PrivateModelJobResultStore secondRefinement =
+        new PrivateModelJobResultStore(journal, secondRun, "ontology-refinement");
+    secondRefinement.writeOntologyStarted("refinement-b", started("task-b"));
+    PrivateModelJobResultStore otherPhase =
+        new PrivateModelJobResultStore(journal, firstRun, "ontology-entry-pair");
+    otherPhase.writeOntologyStarted("reference-job", started("task-c"));
+
+    List<?> identities = listOntologyRefinementJobIdentities(firstRefinement);
+    List<String> actual = new ArrayList<>();
+    for (Object identity : identities) {
+      assertThat(identity.getClass().isRecord()).isTrue();
+      RecordComponent[] components = identity.getClass().getRecordComponents();
+      assertThat(Arrays.stream(components).map(RecordComponent::getName).toList())
+          .containsExactly("runId", "jobKey");
+      assertThat(components[0].getType()).isEqualTo(AnalysisRunId.class);
+      assertThat(components[1].getType()).isEqualTo(String.class);
+      Method runIdAccessor = identity.getClass().getMethod("runId");
+      Method jobKeyAccessor = identity.getClass().getMethod("jobKey");
+      AnalysisRunId run = (AnalysisRunId) runIdAccessor.invoke(identity);
+      String jobKey = (String) jobKeyAccessor.invoke(identity);
+      actual.add(run.value() + "/" + jobKey);
+    }
+    assertThat(actual)
+        .containsExactlyInAnyOrder(
+            firstRun.value() + "/refinement-a", secondRun.value() + "/refinement-b");
+
+    Path phaseDirectory =
+        journal
+            .resolve("model-jobs")
+            .resolve(firstRun.value().substring("analysis-run:".length()))
+            .resolve("ontology-refinement");
+    Path outside = Files.createDirectory(temporaryDirectory.resolve("outside-job-directory"));
+    Files.createSymbolicLink(phaseDirectory.resolve("linked-job"), outside);
+    assertThatThrownBy(() -> listOntologyRefinementJobIdentities(firstRefinement))
+        .hasMessage("MODEL_JOB_RESULT_INVALID");
+  }
+
+  private static List<?> listOntologyRefinementJobIdentities(
+      PrivateModelJobResultStore store) throws Exception {
+    Method listMethod;
+    try {
+      listMethod = store.getClass().getMethod("listOntologyRefinementJobIdentities");
+    } catch (NoSuchMethodException missing) {
+      throw new AssertionError(
+          "missing narrow cross-run ontology-refinement job identity listing", missing);
+    }
+    try {
+      return (List<?>) listMethod.invoke(store);
+    } catch (InvocationTargetException invocation) {
+      Throwable cause = invocation.getCause();
+      if (cause instanceof RuntimeException runtime) throw runtime;
+      if (cause instanceof Error error) throw error;
+      throw new AssertionError("job identity listing failed", cause);
+    }
+  }
+
+  private static ObjectNode started(String taskRef) {
+    return JsonNodeFactory.instance
+        .objectNode()
+        .put("schemaVersion", "ontology-started-v1")
+        .put("taskRef", taskRef)
+        .put("fingerprint", "1".repeat(64));
   }
 
   private Path journal(AnalysisRunId run) throws IOException {

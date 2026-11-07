@@ -16,7 +16,13 @@ public record AnalysisStepExecutionRequest(
     if (intent == AnalysisExecutionIntent.DISCOVER_PROCESSES && upstreamRunId == null) {
       throw new IllegalArgumentException("PROCESS_DISCOVERY_ACTIVITY_BATCH_REQUIRED");
     }
-    if (intent != AnalysisExecutionIntent.DISCOVER_PROCESSES && upstreamRunId != null) {
+    if (intent == AnalysisExecutionIntent.CONSOLIDATE_ONTOLOGY && upstreamRunId == null) {
+      throw new IllegalArgumentException("ONTOLOGY_CONSOLIDATION_SINGLE_BATCH_REQUIRED");
+    }
+    // Scoped consolidation has no upstream run; it remains subject to this generic gate.
+    if (intent != AnalysisExecutionIntent.DISCOVER_PROCESSES
+        && intent != AnalysisExecutionIntent.CONSOLIDATE_ONTOLOGY
+        && upstreamRunId != null) {
       throw new IllegalArgumentException("ANALYSIS_EXECUTION_UPSTREAM_NOT_ALLOWED");
     }
     if (intent != AnalysisExecutionIntent.EXPLAIN_ACTIVITIES && exactMaterialId != null) {

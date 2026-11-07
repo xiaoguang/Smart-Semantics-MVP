@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "business-view-experiment-v1",
+  "objects": [
+    {
+      "key": "object-order",
+      "existingRef": "d-order",
+      "name": "共享库存单据",
+      "meaning": "承载库存业务编号、状态和明细的业务单据。",
+      "identity": "number + type + subType",
+      "conditions": ["仅在单据类型和子类型明确时解释"],
+      "viewRole": "CORE",
+      "properties": []
+    },
+    {
+      "key": "object-receipt",
+      "existingRef": "d-receipt",
+      "name": "共享库存单据",
+      "meaning": "记录收货、结算和可选来源关联的业务单据。",
+      "identity": "number + type + subType + status",
+      "conditions": ["收货单的明细与仓库条件分别核实"],
+      "viewRole": "CORE",
+      "properties": [
+        {
+          "key": "property-receipt-total",
+          "name": "relation",
+          "meaning": "源码关系标记",
+          "valueType": "String",
+          "support": [{"quote": "return \"relation\";", "sourceKey": "ontology-use-local-history-receipt|entities|/ontology/entities/0"}],
+          "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED"
+        }
+      ]
+    },
+    {
+      "key": "object-line",
+      "existingRef": "d-line",
+      "name": "库存明细",
+      "meaning": "挂在业务单据下的商品数量和单位明细。",
+      "identity": "headerId + materialId",
+      "conditions": ["明细归属由显式headerId字段支持"],
+      "viewRole": "DETAIL",
+      "properties": []
+    }
+  ],
+  "links": [
+    {
+      "key": "relation-inherited-136",
+      "kind": "RELATION",
+      "relationType": "INHERITED_RELATION",
+      "existingRef": "d-inherited",
+      "from": "object-order",
+      "to": "object-receipt",
+      "name": "已有继承关系",
+      "meaning": "已在上一检查点继承的关系，不在本阶段重复应用。",
+      "relationshipSourceReviewed": true,
+      "review": {"status": "SOURCE_REVIEWED", "acceptedByModel": true},
+      "conditions": ["上一基线已保留"]
+    },
+    {
+      "key": "relation-stock-line",
+      "kind": "RELATION",
+      "relationType": "EXPLICIT_TYPED_RELATION",
+      "existingRef": "d-stock-line",
+      "from": "object-order",
+      "to": "object-line",
+      "name": "单据关联明细",
+      "meaning": "单据与明细的初始关系描述。",
+      "relationshipSourceReviewed": false,
+      "review": {"status": "NOT_CONFIRMED", "acceptedByModel": false},
+      "conditions": ["明细必须带有显式主单引用"]
+    }
+  ]
+}

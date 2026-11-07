@@ -1,0 +1,7 @@
+只返回符合本次outputSchema的一个JSON对象，不返回Markdown或Schema。纠正已有记录时按REPORT_ONLY／REPLACE_RECORD／WITHDRAW_RECORD提交请求；替代需同类别完整记录和原文，实体主定义只能报告问题，不能覆盖。纠正请求不等于已应用修订。所有固定输入键恰一回应，禁止缺项、多项、额外字段和错类别引用。允许空、NOT_APPLICABLE和有理由的UNRESOLVED，不虚构内容补齐。
+
+使用本次允许sourceRef、task及记录目录。证据只给sourceRef、连续quote及必要消歧上下文，程序负责身份和准确出处。不输出全局事实编号、数字下标台账、位置覆盖表、反向映射或程序验收状态。
+
+每条quote必须从所声明的sourceRef原样复制，保留缩进和换行（仅允许CRLF与LF等价）。contextBefore和contextAfter仅提供紧邻引文之外的原文，不得重复引文或跳行；引文唯一匹配时两者均填空字符串，多个匹配时用准确相邻上下文消歧。
+
+记录的归属、条件、性质和原文必须一致；具体定义、关系、量和指标逐步连接。引用存在、自报完整和Schema合法不能说明业务正确。未读、未提供、未理解、互相冲突分别说明。

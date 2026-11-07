@@ -17,11 +17,6 @@ public enum TechnicalArtifactQueryKey {
       "frontend-http-index.jsonl",
       "APPLICATION_DISCOVERY_FRONTEND_HTTP_INDEX",
       "frontend-http-index-v1"),
-  FRONTEND_HTTP_INDEX_V2(
-      PublicationSource.FRONTEND_INDEX,
-      "frontend-http-index.jsonl",
-      "APPLICATION_DISCOVERY_FRONTEND_HTTP_INDEX",
-      "frontend-http-index-v2"),
   APPLICATION_PROFILE(
       PublicationSource.APPLICATION_DISCOVERY,
       "application-profile.json",
@@ -47,21 +42,11 @@ public enum TechnicalArtifactQueryKey {
       "java-code-index.jsonl",
       "PROGRAM_GRAPHS_JAVA_CODE_INDEX",
       "java-code-index-v2"),
-  JAVA_CODE_INDEX_V3(
-      PublicationSource.NAVIGATION,
-      "java-code-index.jsonl",
-      "PROGRAM_GRAPHS_JAVA_CODE_INDEX",
-      "java-code-index-v3"),
   PERSISTENCE_MATERIAL_INDEX(
       PublicationSource.PERSISTENCE,
       "persistence-material-index.jsonl",
       "PERSISTENCE_MATERIAL_INDEX",
       "persistence-material-index-v1"),
-  PERSISTENCE_MATERIAL_INDEX_V2(
-      PublicationSource.PERSISTENCE,
-      "persistence-material-index.jsonl",
-      "PERSISTENCE_MATERIAL_INDEX",
-      "persistence-material-index-v2"),
   CODE_READING_MATERIALS(
       PublicationSource.READING_MATERIALS,
       "code-reading-materials.jsonl",
@@ -72,17 +57,14 @@ public enum TechnicalArtifactQueryKey {
       "code-reading-materials.jsonl",
       "CODE_READING_MATERIAL_SET",
       "code-reading-material-set-v2"),
-  ENTRY_EVIDENCE_INDEX(
+  TECHNICAL_CODE_READING_MATERIALS(
       PublicationSource.READING_MATERIALS,
-      "entry-evidence-index.json",
-      "ENTRY_EVIDENCE_INDEX",
-      "entry-evidence-index-v1"),
-  ENTRY_EVIDENCE(PublicationSource.READING_MATERIALS, null, "ENTRY_EVIDENCE", "entry-evidence-v1"),
-  FRONTEND_EVIDENCE_COVERAGE(
-      PublicationSource.READING_MATERIALS,
-      "frontend-coverage.jsonl",
-      "FRONTEND_EVIDENCE_COVERAGE",
-      "frontend-evidence-coverage-v1");
+      "code-reading-materials.jsonl",
+      "CODE_READING_MATERIAL_SET",
+      "code-reading-material-set-v2"),
+  ENTRY_EVIDENCE_INDEX(PublicationSource.ENTRY_EVIDENCE, null, null, null),
+  FRONTEND_EVIDENCE_COVERAGE(PublicationSource.ENTRY_EVIDENCE, null, null, null),
+  ENTRY_EVIDENCE(PublicationSource.ENTRY_EVIDENCE, null, null, null);
 
   private final PublicationSource publicationSource;
   private final String fileName;
@@ -98,6 +80,11 @@ public enum TechnicalArtifactQueryKey {
     this.fileName = fileName;
     this.artifactType = artifactType;
     this.schemaVersion = schemaVersion;
+  }
+
+  /** The two selectors identify the same existing technical publication contract. */
+  public boolean selectsTechnicalReadingMaterials() {
+    return this == CODE_READING_MATERIALS_V2 || this == TECHNICAL_CODE_READING_MATERIALS;
   }
 
   PublicationSource publicationSource() {
@@ -122,6 +109,7 @@ public enum TechnicalArtifactQueryKey {
     APPLICATION_DISCOVERY,
     NAVIGATION,
     PERSISTENCE,
-    READING_MATERIALS
+    READING_MATERIALS,
+    ENTRY_EVIDENCE
   }
 }

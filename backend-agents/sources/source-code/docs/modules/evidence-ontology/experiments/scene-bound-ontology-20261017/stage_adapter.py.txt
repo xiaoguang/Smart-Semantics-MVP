@@ -1,0 +1,652 @@
+"""Private two-stage scene-bound ontology adapter.
+
+The module owns only the experimental stage wires and the explicit legacy
+validation view.  It reuses the frozen source-owned facts adapter for source
+directories, strict JSON parsing, schema validation, and full old semantics.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+from typing import Any
+
+
+HERE = Path(__file__).resolve().parent
+SOURCE_ROOT = HERE.parents[1]
+OWNED_PATH = SOURCE_ROOT / ".workspace/source-owned-facts-20261017/owned_adapter.py"
+STAGE_A = "ENTITY_BINDINGS"
+STAGE_B = "SCENE_SEMANTICS"
+STAGE_A_SCHEMA_ID = "urn:sourceanalysis:scene-entity-bindings-experiment-v1"
+STAGE_B_SCHEMA_ID = "urn:sourceanalysis:scene-semantics-experiment-v1"
+SAVE_NAME = "scene-bound-stage-saved.json"
+GAP_KINDS = ("STATIC_GAP", "SEMANTIC_AMBIGUITY", "RUNTIME_VALUE", "EXECUTION_OUTCOME")
+
+
+def _load_owned():
+    spec = importlib.util.spec_from_file_location("scene_bound_owned_adapter", OWNED_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("frozen source-owned facts adapter is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+OWNED = _load_owned()
+
+
+def _compact(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _digest(value: Any) -> str:
+    return "sha256:" + hashlib.sha256(_compact(value).encode("utf-8")).hexdigest()
+
+
+def _raw_digest(value: str) -> str:
+    return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _error(code: str, detail: Any) -> dict:
+    return {"code": code, "detail": detail}
+
+
+def _receipt(code: str, detail: Any) -> dict:
+    return {"valid": False, "errors": [_error(code, detail)]}
+
+
+def _pointer_part(value: str) -> str:
+    return value.replace("~", "~0").replace("/", "~1")
+
+
+def _schema_errors(schema: dict, value: Any) -> list[dict]:
+    return list(OWNED.FLOW.V5.V4.BASE._ajv_validate(schema, value))
+
+
+def _prepared_a(packet: dict) -> dict:
+    if not isinstance(packet, dict):
+        raise ValueError("stage A packet must be an object")
+    source = copy.deepcopy(packet)
+    stage = source.pop("stage", None)
+    if stage not in (None, STAGE_A):
+        raise ValueError("STAGE_A_INPUT_STAGE_DRIFT")
+    prepared = OWNED.prepare(source)
+    prepared["stage"] = STAGE_A
+    return prepared
+
+
+def _prepared_a_exact(packet: dict) -> tuple[dict | None, list[dict]]:
+    try:
+        expected = _prepared_a(packet)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        return None, [_error("SOURCE_FACT_DIRECTORY", str(exc))]
+    if packet != expected:
+        return None, [_error("PREPARED_STAGE_A_REQUIRED", "packet differs from its frozen source directory")]
+    return expected, []
+
+
+def _fact_schema(use_refs: list[str]) -> dict:
+    return {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "useRef": {"type": "string", "enum": use_refs},
+            "quote": {"type": "string", "minLength": 1},
+            "context": {"anyOf": [{"type": "null"}, {"type": "string", "minLength": 1}]},
+            "observation": {"type": "string", "minLength": 1},
+            "limitations": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        },
+        "required": ["useRef", "quote", "context", "observation", "limitations"],
+    }
+
+
+def _gap_schema() -> dict:
+    return {
+        "type": "object", "additionalProperties": False,
+        "properties": {"kind": {"type": "string", "enum": list(GAP_KINDS)}, "detail": {"type": "string", "minLength": 1}},
+        "required": ["kind", "detail"],
+    }
+
+
+def _indices_schema() -> dict:
+    return {"type": "array", "items": {"type": "integer", "minimum": 0}}
+
+
+def _binding_schema() -> dict:
+    return {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "status": {"type": "string", "enum": ["BOUND", "NON_ENTITY", "UNRESOLVED"]},
+            "entityKeys": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "factIndices": _indices_schema(),
+            "conditionDescriptions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "reason": {"type": "string", "minLength": 1},
+            "gaps": {"type": "array", "items": _gap_schema()},
+        },
+        "required": ["status", "entityKeys", "factIndices", "conditionDescriptions", "reason", "gaps"],
+    }
+
+
+def _review_schema() -> dict:
+    answer = _binding_schema()
+    answer["properties"]["status"] = {"type": "string", "enum": ["MODELED_SPECIFIC", "GENERIC_SUPPORTED", "EXCLUDED", "UNRESOLVED"]}
+    answer["required"].remove("conditionDescriptions")
+    answer["properties"].pop("conditionDescriptions")
+    return answer
+
+
+def prepare_stage_a(packet: dict) -> dict:
+    """Preserve the packet and add only the program-owned A stage directory."""
+    return _prepared_a(packet)
+
+
+
+def _share_enum_schemas(schema: dict) -> dict:
+    """Reuse identical enum leaves; keep the same JSON language and provider limits."""
+    answer = copy.deepcopy(schema)
+    definitions = answer.setdefault("$defs", {})
+    shared, registry = {}, {}
+    def visit(node):
+        if isinstance(node, dict):
+            if "enum" in node:
+                fingerprint = _compact(node)
+                name = registry.get(fingerprint)
+                if name is None:
+                    name = "stageSharedEnum" + str(len(registry) + 1)
+                    registry[fingerprint] = name
+                    shared[name] = copy.deepcopy(node)
+                return {"$ref": "#/$defs/" + name}
+            return {key: visit(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [visit(value) for value in node]
+        return node
+    answer = visit(answer)
+    answer["$defs"].update(shared)
+    return answer
+
+
+def make_stage_a_schema(packet: dict) -> dict:
+    prepared, errors = _prepared_a_exact(packet)
+    if errors:
+        raise ValueError(errors[0]["code"])
+    assert prepared is not None
+    scope_refs = [row["scopeRef"] for row in prepared["sourceDistinctionScopes"]]
+    reading_refs = [row["readingItemRef"] for row in prepared["readingItems"]]
+    use_refs = [row["useRef"] for row in prepared["uses"]]
+    entity = {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "entityKey": {"type": "string", "minLength": 1},
+            "originReadingItemRef": {"type": "string", "enum": reading_refs},
+            "name": {"type": "string", "minLength": 1}, "meaning": {"type": "string", "minLength": 1},
+            "nature": {"type": "string", "enum": ["SOURCE_IMPLEMENTATION", "BUSINESS_INTERPRETATION", "ANALYSIS_PROPOSAL"]},
+            "modelingKind": {"type": "string", "enum": ["ENTITY", "GENERAL"]},
+            "businessThing": {"type": "string", "minLength": 1}, "responsibility": {"type": "string", "minLength": 1},
+            "instanceHandling": {"type": "string", "minLength": 1},
+            "identityHints": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "conditionDescriptions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "factIndices": _indices_schema(), "limitations": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        },
+        "required": ["entityKey", "originReadingItemRef", "name", "meaning", "nature", "modelingKind", "businessThing", "responsibility", "instanceHandling", "identityHints", "conditionDescriptions", "factIndices", "limitations"],
+    }
+    return _share_enum_schemas({
+        "$schema": "https://json-schema.org/draft/2020-12/schema", "$id": STAGE_A_SCHEMA_ID,
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "taskRef": {"type": "string", "const": prepared["task"]["taskRef"]},
+            "stage": {"type": "string", "const": STAGE_A},
+            "entities": {"type": "array", "items": entity},
+            "scopeBindings": {"type": "object", "additionalProperties": False, "properties": {ref: _binding_schema() for ref in scope_refs}, "required": scope_refs},
+            "readingReviews": {"type": "object", "additionalProperties": False, "properties": {ref: _review_schema() for ref in reading_refs}, "required": reading_refs},
+            "additionalFacts": {"type": "array", "items": _fact_schema(use_refs)},
+            "unknowns": {"type": "array", "items": _gap_schema()},
+        },
+        "required": ["taskRef", "stage", "entities", "scopeBindings", "readingReviews", "additionalFacts", "unknowns"],
+    })
+
+
+def _check_fact_rows(packet: dict, rows: Any, errors: list[dict]) -> None:
+    units = {row.get("materialRef"): row for row in packet.get("sourceUnits", []) if isinstance(row, dict)}
+    bodies = {row.get("bodyRef"): row for row in packet.get("bodies", []) if isinstance(row, dict)}
+    uses = {row.get("useRef"): row for row in packet.get("uses", []) if isinstance(row, dict)}
+    if not isinstance(rows, list):
+        errors.append(_error("ADDITIONAL_FACTS", "additionalFacts must be an array"))
+        return
+    for index, row in enumerate(rows):
+        use = uses.get(row.get("useRef")) if isinstance(row, dict) else None
+        unit = units.get(use.get("materialRef")) if use else None
+        text = bodies.get(unit.get("bodyRef"), {}).get("exactText") if unit else None
+        quote = row.get("quote") if isinstance(row, dict) else None
+        context = row.get("context") if isinstance(row, dict) else None
+        if not isinstance(quote, str) or not quote or not isinstance(text, str) or quote not in text:
+            errors.append(_error("QUOTE_NOT_CONTINUOUS", index))
+            continue
+        positions = [pos for pos in range(len(text)) if text.startswith(quote, pos)]
+        if context is None and len(positions) != 1:
+            errors.append(_error("QUOTE_NOT_UNIQUE", index))
+        elif context is not None and (not isinstance(context, str) or not context or context.count(quote) != 1 or context not in text or text.count(context) != 1):
+            errors.append(_error("QUOTE_NOT_UNIQUE", index))
+
+
+def _check_fact_indices(value: Any, limit: int, errors: list[dict], path: str = "") -> None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            current = path + "/" + str(key)
+            if key == "factIndices" or key.endswith("FactIndices"):
+                if not isinstance(child, list) or any(type(row) is not int or row < 0 or row >= limit for row in child):
+                    errors.append(_error("FACT_INDEX", current))
+            elif key in {"fromFactIndex", "toFactIndex"} and (type(child) is not int or child < 0 or child >= limit):
+                errors.append(_error("FACT_INDEX", current))
+            _check_fact_indices(child, limit, errors, current)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            _check_fact_indices(child, limit, errors, path + "/" + str(index))
+
+
+def validate_stage_a(packet: dict, response: Any, schema: dict | None = None) -> dict:
+    prepared, errors = _prepared_a_exact(packet)
+    if errors:
+        return {"valid": False, "errors": errors}
+    if not isinstance(schema, dict):
+        schema = make_stage_a_schema(prepared)
+    if schema.get("$id") != STAGE_A_SCHEMA_ID:
+        return _receipt("SCHEMA", "expected stage A Schema")
+    if not isinstance(response, dict):
+        return _receipt("SCHEMA", "stage A response must be an object")
+    errors = _schema_errors(schema, response)
+    if errors:
+        return {"valid": False, "errors": errors}
+    assert prepared is not None
+    _check_fact_rows(prepared, response["additionalFacts"], errors)
+    _check_fact_indices(response, len(prepared["sourceFacts"]) + len(response["additionalFacts"]), errors)
+    entities = {row["entityKey"]: row for row in response["entities"]}
+    if len(entities) != len(response["entities"]):
+        errors.append(_error("ENTITY_KEY_DUPLICATE", "entityKey values must be unique"))
+    for scope in prepared["sourceDistinctionScopes"]:
+        binding = response["scopeBindings"][scope["scopeRef"]]
+        keys = binding["entityKeys"]
+        if any(key not in entities for key in keys):
+            errors.append(_error("UNKNOWN_ENTITY_KEY", scope["scopeRef"]))
+        if binding["status"] == "BOUND" and not keys:
+            errors.append(_error("BOUND_REQUIRES_ENTITY", scope["scopeRef"]))
+        if binding["status"] != "BOUND" and keys:
+            errors.append(_error("NONBOUND_ENTITY_FORBIDDEN", scope["scopeRef"]))
+        if binding["status"] == "UNRESOLVED" and not {row.get("kind") for row in binding["gaps"]}.intersection({"STATIC_GAP", "SEMANTIC_AMBIGUITY"}):
+            errors.append(_error("UNRESOLVED_REQUIRES_STATIC_OR_SEMANTIC_GAP", scope["scopeRef"]))
+    for reading in prepared["readingItems"]:
+        review = response["readingReviews"][reading["readingItemRef"]]
+        keys = review["entityKeys"]
+        if any(key not in entities for key in keys):
+            errors.append(_error("UNKNOWN_ENTITY_KEY", reading["readingItemRef"]))
+        if review["status"] == "MODELED_SPECIFIC" and not any(entities[key]["modelingKind"] == "ENTITY" for key in keys if key in entities):
+            errors.append(_error("SPECIFIC_READING_REQUIRES_ENTITY", reading["readingItemRef"]))
+        if review["status"] == "MODELED_SPECIFIC":
+            for scope in prepared["sourceDistinctionScopes"]:
+                if scope["readingItemRef"] != reading["readingItemRef"] or scope["role"] not in {"CURRENT", "SOURCE"}:
+                    continue
+                binding = response["scopeBindings"][scope["scopeRef"]]
+                if binding["status"] == "BOUND" and binding["entityKeys"] and not any(entities.get(key, {}).get("modelingKind") == "ENTITY" for key in binding["entityKeys"]):
+                    errors.append(_error("SPECIFIC_SCOPE_GENERAL", scope["scopeRef"]))
+        if review["status"] == "UNRESOLVED" and not {row.get("kind") for row in review["gaps"]}.intersection({"STATIC_GAP", "SEMANTIC_AMBIGUITY"}):
+            errors.append(_error("UNRESOLVED_REQUIRES_STATIC_OR_SEMANTIC_GAP", reading["readingItemRef"]))
+    return {"valid": not errors, "errors": errors}
+
+
+def _freeze_payload(packet: dict, response: dict, manual_review: dict) -> dict:
+    schema = make_stage_a_schema(packet)
+    verdict = validate_stage_a(packet, response, schema)
+    if not verdict["valid"]:
+        raise ValueError("STAGE_A_INVALID")
+    if not isinstance(manual_review, dict) or manual_review.get("approved") is not True:
+        raise ValueError("MANUAL_REVIEW_NOT_APPROVED")
+    definitions, origin_indexes = [], {}
+    for index, entity in enumerate(response["entities"]):
+        reading = entity["originReadingItemRef"]
+        key = (reading, "OTHER")
+        observation_index = origin_indexes.get(key, 0)
+        origin_indexes[key] = observation_index + 1
+        definitions.append({"canonicalRef": "D" + str(index + 1), "entityKey": entity["entityKey"],
+                            "responsePointer": "/entityStageResult/entities/" + str(index),
+                            "originObservationRef": {"readingItemRef": reading, "role": "OTHER", "index": observation_index}})
+    by_key = {row["entityKey"]: row["canonicalRef"] for row in definitions}
+    role_next, scope_bindings = dict(origin_indexes), {}
+    for scope in packet["sourceDistinctionScopes"]:
+        binding = response["scopeBindings"][scope["scopeRef"]]
+        refs = [by_key[key] for key in binding["entityKeys"]]
+        observation_role = "OTHER" if scope["role"] == "READING" else scope["role"]
+        role_key = (scope["readingItemRef"], observation_role)
+        first = role_next.get(role_key, 0)
+        indexes = list(range(first, first + len(refs))) if binding["status"] == "BOUND" else []
+        role_next[role_key] = first + len(indexes)
+        scope_bindings[scope["scopeRef"]] = {"readingItemRef": scope["readingItemRef"], "role": scope["role"], "observationRole": observation_role, "status": binding["status"], "canonicalRefs": refs, "roleIndexes": indexes}
+    reading_bindings = {
+        ref: {"readingItemRef": ref, "status": review["status"], "canonicalRefs": [by_key[key] for key in review["entityKeys"]], "responsePointer": "/entityStageResult/readingReviews/" + _pointer_part(ref)}
+        for ref, review in response["readingReviews"].items()
+    }
+    thin = {"format": "FROZEN_ENTITY_BINDINGS_V1", "packetFingerprint": _digest(packet), "rawFingerprint": _digest(response),
+            "entityStageFingerprint": _digest(response), "manualReview": {"approved": True},
+            "canonicalDefinitions": definitions, "scopeEntityBindings": scope_bindings, "readingItemBindings": reading_bindings}
+    thin["frozenMapFingerprint"] = _digest(thin)
+    answer = copy.deepcopy(thin)
+    answer["entityStageResult"] = copy.deepcopy(response)
+    return answer
+
+
+def freeze_bindings(packet: dict, response: dict, manual_review: dict) -> dict:
+    prepared, errors = _prepared_a_exact(packet)
+    if errors:
+        raise ValueError(errors[0]["code"])
+    assert prepared is not None
+    return _freeze_payload(prepared, response, manual_review)
+
+
+def _thin_frozen(frozen: dict) -> dict:
+    return {key: copy.deepcopy(value) for key, value in frozen.items() if key != "entityStageResult"}
+
+
+def _stage_b_packet(packet_b: dict) -> tuple[dict, dict]:
+    if not isinstance(packet_b, dict) or packet_b.get("stage") != STAGE_B:
+        raise ValueError("STAGE_B_INPUT_REQUIRED")
+    if not isinstance(packet_b.get("entityStageResult"), dict) or not isinstance(packet_b.get("frozenEntityBindings"), dict):
+        raise ValueError("STAGE_B_BINDINGS_REQUIRED")
+    base = copy.deepcopy(packet_b)
+    response = base.pop("entityStageResult")
+    thin = base.pop("frozenEntityBindings")
+    base["stage"] = STAGE_A
+    prepared, errors = _prepared_a_exact(base)
+    if errors:
+        raise ValueError(errors[0]["code"])
+    assert prepared is not None
+    expected = _freeze_payload(prepared, response, thin.get("manualReview"))
+    if thin != _thin_frozen(expected):
+        raise ValueError("FROZEN_BINDINGS_DRIFT")
+    return prepared, expected
+
+
+def prepare_stage_b(packet: dict, frozen: dict) -> dict:
+    prepared, errors = _prepared_a_exact(packet)
+    if errors:
+        raise ValueError(errors[0]["code"])
+    assert prepared is not None
+    if not isinstance(frozen, dict) or not isinstance(frozen.get("entityStageResult"), dict):
+        raise ValueError("FROZEN_BINDINGS_REQUIRED")
+    expected = _freeze_payload(prepared, frozen["entityStageResult"], frozen.get("manualReview"))
+    if frozen != expected:
+        raise ValueError("FROZEN_BINDINGS_DRIFT")
+    for binding in frozen["scopeEntityBindings"].values():
+        if binding["role"] == "CURRENT" and len(binding["canonicalRefs"]) > 1:
+            raise ValueError("LEGACY_CURRENT_MULTI_BINDING_UNREPRESENTABLE")
+    answer = copy.deepcopy(prepared)
+    answer["stage"] = STAGE_B
+    answer["entityStageResult"] = copy.deepcopy(frozen["entityStageResult"])
+    answer["frozenEntityBindings"] = _thin_frozen(frozen)
+    return answer
+
+
+def _refs(value: Any) -> set[str]:
+    found = set()
+    if isinstance(value, dict):
+        ref = value.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+            found.add(ref.rsplit("/", 1)[1])
+        for child in value.values():
+            found.update(_refs(child))
+    elif isinstance(value, list):
+        for child in value:
+            found.update(_refs(child))
+    return found
+
+
+def _prune_defs(schema: dict) -> None:
+    defs = schema.get("$defs")
+    if not isinstance(defs, dict):
+        return
+    wanted, pending = set(), list(_refs({key: value for key, value in schema.items() if key != "$defs"}))
+    while pending:
+        name = pending.pop()
+        if name in wanted or name not in defs:
+            continue
+        wanted.add(name)
+        pending.extend(_refs(defs[name]))
+    schema["$defs"] = {name: defs[name] for name in defs if name in wanted}
+
+
+def _never_or_enum(values: list[int]) -> dict:
+    return {"type": "integer", "enum": values} if values else {"type": "integer", "minimum": 0}
+
+
+def _scene_review_schema() -> dict:
+    return {"type": "object", "additionalProperties": False, "properties": {
+        "quantityStatus": {"type": "string", "enum": ["HAS_QUANTITIES", "NO_QUANTITY", "STATIC_GAP"]},
+        "measureRefs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "differenceAssessment": {"type": "string", "enum": ["SOURCE_IMPLEMENTATION", "ANALYSIS_PROPOSAL", "NOT_APPLICABLE", "INSUFFICIENT"]},
+        "ratioAssessment": {"type": "string", "enum": ["SOURCE_IMPLEMENTATION", "ANALYSIS_PROPOSAL", "NOT_APPLICABLE", "INSUFFICIENT"]},
+        "metricRefs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "comparability": {"type": "string", "minLength": 1}, "conditionRefs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "ruleRefs": {"type": "array", "items": {"type": "string", "minLength": 1}}, "factIndices": _indices_schema(), "reason": {"type": "string", "minLength": 1},
+    }, "required": ["quantityStatus", "measureRefs", "differenceAssessment", "ratioAssessment", "metricRefs", "comparability", "conditionRefs", "ruleRefs", "factIndices", "reason"]}
+
+
+def _algorithm_review_schema(use_refs: list[str], scope_refs: list[str]) -> dict:
+    branch = {"type": "object", "additionalProperties": False, "properties": {"condition": {"type": "string", "minLength": 1}, "whenTrue": {"type": "string", "minLength": 1}, "whenFalse": {"type": "string", "minLength": 1}, "loopEffect": {"type": "string", "minLength": 1}, "exitOrWriteback": {"type": "string", "minLength": 1}, "factIndices": _indices_schema()}, "required": ["condition", "whenTrue", "whenFalse", "loopEffect", "exitOrWriteback", "factIndices"]}
+    return {"type": "object", "additionalProperties": False, "properties": {"unitUseRef": {"type": "string", "minLength": 1}, "scenarioScopeRefs": {"type": "array", "items": {"type": "string", "enum": scope_refs}}, "factIndices": _indices_schema(), "defaultBehavior": {"type": "string", "minLength": 1}, "branchCases": {"type": "array", "items": branch}, "ruleRefs": {"type": "array", "items": {"type": "string", "minLength": 1}}, "limitations": {"type": "array", "items": {"type": "string", "minLength": 1}}}, "required": ["unitUseRef", "scenarioScopeRefs", "factIndices", "defaultBehavior", "branchCases", "ruleRefs", "limitations"]}
+
+
+def make_stage_b_schema(packet_b: dict, old_owned_schema: dict) -> dict:
+    prepared, frozen = _stage_b_packet(packet_b)
+    if not isinstance(old_owned_schema, dict) or old_owned_schema.get("$id") != OWNED.SCHEMA_ID:
+        raise ValueError("expected frozen source-owned facts Schema")
+    old_root = OWNED.FLOW.V5._schema_root(old_owned_schema)
+    old_props = old_root.get("properties", {})
+    handles = [row["canonicalRef"] for row in frozen["canonicalDefinitions"]]
+    source_scopes = [row for row in prepared["sourceDistinctionScopes"] if row["role"] == "SOURCE"]
+    scope_props = {}
+    for scope in source_scopes:
+        binding = frozen["scopeEntityBindings"][scope["scopeRef"]]
+        current = next((row for row in prepared["sourceDistinctionScopes"] if row["readingItemRef"] == scope["readingItemRef"] and row["role"] == "CURRENT"), None)
+        current_indexes = frozen["scopeEntityBindings"].get(current["scopeRef"], {}).get("roleIndexes", []) if current else []
+        link = copy.deepcopy(old_owned_schema["$defs"]["v5SourceLink"])
+        link["properties"]["currentIndex"] = _never_or_enum(current_indexes)
+        link["properties"]["sourceIndex"] = _never_or_enum(binding["roleIndexes"])
+        scope_props[scope["scopeRef"]] = {"type": "array", "items": link}
+        if not current_indexes or not binding["roleIndexes"]:
+            scope_props[scope["scopeRef"]]["maxItems"] = 0
+    fields = ["taskRef", "ontology", "additionalFacts", "conditions", "sourceBindings", "valueStages", "quantityComparisons", "valueSummaries", "orderingClaims", "unknowns", "conflicts", "scopeAssessment"]
+    properties = {name: copy.deepcopy(old_props[name]) for name in fields}
+    properties.update({
+        "stage": {"type": "string", "const": STAGE_B},
+        "sourceLinksByScope": {"type": "object", "additionalProperties": False, "properties": scope_props, "required": list(scope_props)},
+        "sceneReviews": {"type": "object", "additionalProperties": False, "properties": {scope["scopeRef"]: _scene_review_schema() for scope in source_scopes}, "required": [scope["scopeRef"] for scope in source_scopes]},
+        "algorithmReviews": {"type": "array", "items": _algorithm_review_schema([row["useRef"] for row in prepared["uses"]], [row["scopeRef"] for row in prepared["sourceDistinctionScopes"]])},
+        "entityCorrections": {"type": "array", "items": {"type": "object", "additionalProperties": False, "properties": {"canonicalRef": {"type": "string", "enum": handles}, "reason": {"type": "string", "minLength": 1}, "factIndices": _indices_schema()}, "required": ["canonicalRef", "reason", "factIndices"]}},
+    })
+    answer = {"$schema": old_owned_schema.get("$schema", "https://json-schema.org/draft/2020-12/schema"), "$id": STAGE_B_SCHEMA_ID, "title": "Scene semantics response (private adapter)", "type": "object", "additionalProperties": False, "properties": properties, "required": ["taskRef", "stage", "ontology", "additionalFacts", "conditions", "sourceBindings", "valueStages", "quantityComparisons", "valueSummaries", "orderingClaims", "sourceLinksByScope", "sceneReviews", "algorithmReviews", "unknowns", "conflicts", "entityCorrections", "scopeAssessment"], "$defs": copy.deepcopy(old_owned_schema.get("$defs", {}))}
+    canonical = {"type": "string", "enum": handles}
+    for name in ("v5ObjectRef", "v5ObservationRef", "v5PriorObjectRef"):
+        if name in answer["$defs"]:
+            answer["$defs"][name] = copy.deepcopy(canonical)
+    _prune_defs(answer)
+    return _share_enum_schemas(answer)
+
+
+def _old_object_ref(definition: dict) -> dict:
+    return copy.deepcopy(definition["originObservationRef"])
+
+
+def _convert_object_refs(value: Any, node: Any, schema: dict, mapping: dict[str, dict]) -> Any:
+    original_ref = node.get("$ref") if isinstance(node, dict) else None
+    if isinstance(original_ref, str) and original_ref in {"#/$defs/v5ObjectRef", "#/$defs/v5ObservationRef", "#/$defs/v5PriorObjectRef"}:
+        if not isinstance(value, str) or value not in mapping:
+            raise ValueError("CANONICAL_OBJECT_REF")
+        return copy.deepcopy(mapping[value])
+    if isinstance(node, dict) and isinstance(original_ref, str) and original_ref.startswith("#/$defs/"):
+        node = schema.get("$defs", {}).get(original_ref.rsplit("/", 1)[1], node)
+    if isinstance(node, dict) and isinstance(value, dict) and isinstance(node.get("properties"), dict):
+        return {key: _convert_object_refs(child, node["properties"].get(key, {}), schema, mapping) for key, child in value.items()}
+    if isinstance(node, dict) and isinstance(value, list) and isinstance(node.get("items"), dict):
+        return [_convert_object_refs(child, node["items"], schema, mapping) for child in value]
+    if isinstance(node, dict) and (isinstance(node.get("anyOf"), list) or isinstance(node.get("oneOf"), list)):
+        choices = node.get("anyOf", node.get("oneOf"))
+        for choice in choices:
+            try:
+                return _convert_object_refs(value, choice, schema, mapping)
+            except ValueError:
+                continue
+    return copy.deepcopy(value)
+
+
+def _derived_owned_response(packet: dict, frozen: dict, response: dict, old_schema: dict) -> dict:
+    definitions = {row["canonicalRef"]: row for row in frozen["canonicalDefinitions"]}
+    entities = {row["entityKey"]: row for row in frozen["entityStageResult"]["entities"]}
+    results = {}
+    for reading in packet["readingItems"]:
+        ref = reading["readingItemRef"]
+        review = frozen["entityStageResult"]["readingReviews"][ref]
+        row = {"disposition": review["status"], "factIndices": copy.deepcopy(review["factIndices"]), "reason": review["reason"], "gaps": copy.deepcopy(review["gaps"]), "observations": {"CURRENT": [], "SOURCE": [], "OTHER": [], "UNKNOWN": []}}
+        if reading.get("kind") == "SOURCE_SELECTION":
+            row["sourceLinks"] = []
+        results[ref] = row
+    for definition in frozen["canonicalDefinitions"]:
+        entity = entities[definition["entityKey"]]
+        row = {"observedName": entity["name"], "useRefs": [], "typeConditions": [], "availableIdentity": copy.deepcopy(entity["identityHints"]), "behavior": [entity["responsibility"]], "factIndices": copy.deepcopy(entity["factIndices"]), "limitations": copy.deepcopy(entity["limitations"]), "decision": "DEFINE_OBJECT", "reason": entity["meaning"], "behaviorDifferences": [], "decisionConditionRefs": [], "decisionFactIndices": copy.deepcopy(entity["factIndices"]), "observationStatus": "RETAINED", "definition": {"name": entity["name"], "meaning": entity["meaning"], "nature": entity["nature"], "limitations": copy.deepcopy(entity["limitations"]), "conditionRefs": [], "modelingKind": entity["modelingKind"], "baseObjectRef": None, "typeDiscriminatorConditionRefs": [], "businessThing": entity["businessThing"], "instanceHandling": entity["instanceHandling"], "responsibility": entity["responsibility"]}}
+        results[definition["originObservationRef"]["readingItemRef"]]["observations"]["OTHER"].append(row)
+    scope_refs = {row["scopeRef"]: row for row in packet["sourceDistinctionScopes"]}
+    scope_bindings = {}
+    for scope_ref, binding in frozen["scopeEntityBindings"].items():
+        scope = scope_refs[scope_ref]
+        refs = binding["canonicalRefs"]
+        rows = []
+        for handle, index in zip(refs, binding["roleIndexes"]):
+            entity = entities[definitions[handle]["entityKey"]]
+            source_facts = frozen["entityStageResult"]["scopeBindings"][scope_ref]["factIndices"]
+            facts = list(dict.fromkeys(source_facts + entity["factIndices"]))
+            row = {"observedName": entity["name"], "useRefs": copy.deepcopy(scope.get("useRefs", [])), "typeConditions": [], "availableIdentity": copy.deepcopy(entity["identityHints"]), "behavior": [entity["responsibility"]], "factIndices": facts, "limitations": copy.deepcopy(entity["limitations"]), "decision": "REFERENCE_OBJECT", "reason": "stage A binding reference", "behaviorDifferences": [], "decisionConditionRefs": [], "decisionFactIndices": facts, "observationStatus": "RETAINED", "definitionRef": _old_object_ref(definitions[handle])}
+            role_rows = results[scope["readingItemRef"]]["observations"][binding["observationRole"]]
+            if index != len(role_rows):
+                raise ValueError("ROLE_INDEX_DRIFT")
+            role_rows.append(row)
+            rows.append({"readingItemRef": scope["readingItemRef"], "role": binding["observationRole"], "index": index})
+        if scope["role"] in {"CURRENT", "SOURCE"}:
+            if scope["role"] == "CURRENT" and len(rows) > 1:
+                raise ValueError("LEGACY_CURRENT_MULTI_BINDING_UNREPRESENTABLE")
+            scope_bindings[scope_ref] = (rows if scope["role"] == "SOURCE" else (rows[0] if rows else None)) if rows else None
+    for scope_ref, links in response["sourceLinksByScope"].items():
+        results[scope_refs[scope_ref]["readingItemRef"]]["sourceLinks"].extend(copy.deepcopy(links))
+    old_root = OWNED.FLOW.V5._schema_root(old_schema)
+    converted_ontology = _convert_object_refs(response["ontology"], old_root["properties"]["ontology"], old_schema, {handle: _old_object_ref(row) for handle, row in definitions.items()})
+    return {"taskRef": response["taskRef"], "readingItemResults": results, "ontology": converted_ontology,
+            "additionalFacts": copy.deepcopy(frozen["entityStageResult"]["additionalFacts"]) + copy.deepcopy(response["additionalFacts"]),
+            "conditions": copy.deepcopy(response["conditions"]), "sourceBindings": copy.deepcopy(response["sourceBindings"]), "valueStages": copy.deepcopy(response["valueStages"]), "quantityComparisons": copy.deepcopy(response["quantityComparisons"]), "valueSummaries": copy.deepcopy(response["valueSummaries"]), "orderingClaims": copy.deepcopy(response["orderingClaims"]), "correspondences": [], "amendments": [], "unknowns": copy.deepcopy(response["unknowns"]), "conflicts": copy.deepcopy(response["conflicts"]), "scopeAssessment": copy.deepcopy(response["scopeAssessment"]), "scopeBindings": scope_bindings}
+
+
+
+def _condition_description_map(response_a: dict) -> list[dict]:
+    rows = []
+    for index, entity in enumerate(response_a["entities"]):
+        for j, text in enumerate(entity["conditionDescriptions"]):
+            rows.append({"responsePointer": f"/entityStageResult/entities/{index}/conditionDescriptions/{j}", "text": text})
+    for scope_ref, binding in response_a["scopeBindings"].items():
+        for j, text in enumerate(binding["conditionDescriptions"]):
+            rows.append({"responsePointer": "/entityStageResult/scopeBindings/" + _pointer_part(scope_ref) + f"/conditionDescriptions/{j}", "text": text})
+    return rows
+
+
+def _check_business_participants(packet: dict, frozen: dict, ontology: dict, errors: list[dict]) -> None:
+    entities = {row["entityKey"]: row for row in frozen["entityStageResult"]["entities"]}
+    kinds = {row["canonicalRef"]: entities[row["entityKey"]]["modelingKind"] for row in frozen["canonicalDefinitions"]}
+    concrete_readings = set()
+    for binding in frozen["scopeEntityBindings"].values():
+        if binding["role"] in {"CURRENT", "SOURCE"} and any(kinds[ref] == "ENTITY" for ref in binding["canonicalRefs"]):
+            concrete_readings.add(binding["readingItemRef"])
+    for category in ("measures", "rules", "relations"):
+        for row in ontology.get(category, []):
+            if not concrete_readings.intersection(row.get("readingItemRefs", [])):
+                continue
+            participants = row.get("objectRefs", []) if category != "relations" else [row.get("fromObservationRef"), row.get("toObservationRef")]
+            if participants and all(kinds.get(ref) == "GENERAL" for ref in participants):
+                errors.append(_error("GENERAL_REPLACES_SPECIFIC_PARTICIPANT", row.get("localId")))
+
+
+def validate_stage_b(packet_b: dict, response: Any, schema: dict, old_owned_schema: dict) -> dict:
+    try:
+        packet, frozen = _stage_b_packet(packet_b)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        return _receipt("FROZEN_BINDINGS", str(exc))
+    if not isinstance(schema, dict) or schema.get("$id") != STAGE_B_SCHEMA_ID:
+        return _receipt("SCHEMA", "expected stage B Schema")
+    if not isinstance(response, dict):
+        return _receipt("SCHEMA", "stage B response must be an object")
+    errors = _schema_errors(schema, response)
+    if errors:
+        return {"valid": False, "errors": errors}
+    _check_fact_rows(packet, response["additionalFacts"], errors)
+    _check_fact_indices(response, len(packet["sourceFacts"]) + len(frozen["entityStageResult"]["additionalFacts"]) + len(response["additionalFacts"]), errors)
+    if response["entityCorrections"]:
+        errors.append(_error("ENTITY_CORRECTION_BLOCKS_ADMISSION", "stage A bindings are immutable for stage B"))
+    measure_ids = {row.get("localId") for row in response["ontology"]["measures"] if isinstance(row, dict)}
+    metric_ids = {row.get("localId") for row in response["ontology"]["metrics"] if isinstance(row, dict)}
+    condition_ids = {row.get("localId") for row in response["conditions"] if isinstance(row, dict)}
+    rule_ids = {row.get("localId") for row in response["ontology"]["rules"] if isinstance(row, dict)}
+    source_scopes = {row["scopeRef"]: row for row in packet["sourceDistinctionScopes"] if row["role"] == "SOURCE"}
+    for scope_ref, review in response["sceneReviews"].items():
+        if not set(review["measureRefs"]).issubset(measure_ids) or not set(review["metricRefs"]).issubset(metric_ids) or not set(review["conditionRefs"]).issubset(condition_ids) or not set(review["ruleRefs"]).issubset(rule_ids):
+            errors.append(_error("SCENE_REVIEW_REF", scope_ref))
+    _check_business_participants(packet, frozen, response["ontology"], errors)
+    use_refs = {row["useRef"] for row in packet["uses"]}
+    scope_refs = {row["scopeRef"] for row in packet["sourceDistinctionScopes"]}
+    for index, review in enumerate(response["algorithmReviews"]):
+        if review["unitUseRef"] not in use_refs or not set(review["scenarioScopeRefs"]).issubset(scope_refs) or not set(review["ruleRefs"]).issubset(rule_ids):
+            errors.append(_error("ALGORITHM_REVIEW_REF", index))
+    if errors:
+        return {"valid": False, "errors": errors}
+    try:
+        derived = _derived_owned_response(packet, frozen, response, old_owned_schema)
+        old_verdict = OWNED.validate(packet, derived, old_owned_schema)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        return _receipt("DERIVED_OWNED_VIEW", str(exc))
+    record = {"ownership": "PROGRAM_DERIVED_VALIDATION_VIEW", "response": derived, "conditionDescriptionMap": _condition_description_map(frozen["entityStageResult"])}
+    if not old_verdict.get("valid"):
+        return {"valid": False, "errors": list(old_verdict.get("errors", [])), "derivedOwnedResponse": record}
+    return {"valid": True, "errors": [], "derivedOwnedResponse": record, "semanticAdmissionReady": old_verdict.get("semanticAdmissionReady", False), "factAddressMap": old_verdict.get("factAddressMap", [])}
+
+
+def save_reopen(directory: str | Path, stage: str, packet: dict, raw: str, schema: dict, old_owned_schema: dict | None = None) -> dict:
+    """Persist exact raw stage text and refuse any later input/schema/raw drift."""
+    if stage not in {STAGE_A, STAGE_B}:
+        return _receipt("STAGE", stage)
+    if not isinstance(raw, str):
+        return _receipt("STRICT_RESPONSE_PARSE", "raw response must be a string")
+    packet_fingerprint, schema_fingerprint = _digest(packet), _digest(schema)
+    old_fingerprint = _digest(old_owned_schema) if stage == STAGE_B else None
+    raw_fingerprint = _raw_digest(raw)
+    path = Path(directory) / SAVE_NAME
+    try:
+        if path.exists():
+            stored = OWNED.FLOW.V5.parse_response(path.read_text(encoding="utf-8"))
+            required = {"packet", "packetFingerprint", "schema", "schemaFingerprint", "oldOwnedSchema", "oldOwnedSchemaFingerprint", "rawResponse", "rawFingerprint", "validation", "recordOwnership", "rawResponseOwnership"}
+            if set(stored) != required or _digest(stored["packet"]) != stored["packetFingerprint"] or _digest(stored["schema"]) != stored["schemaFingerprint"] or _raw_digest(stored["rawResponse"]) != stored["rawFingerprint"]:
+                return _receipt("SAVED_RECORD_DRIFT", "saved record does not match its fingerprints")
+            if stage == STAGE_B and _digest(stored["oldOwnedSchema"]) != stored["oldOwnedSchemaFingerprint"]:
+                return _receipt("SAVED_OLD_SCHEMA_DRIFT", "saved old Schema does not match its fingerprint")
+            if stored["packetFingerprint"] != packet_fingerprint:
+                return _receipt("SOURCE_PACKET_DRIFT", "immutable stage packet differs")
+            if stored["schemaFingerprint"] != schema_fingerprint or stored["oldOwnedSchemaFingerprint"] != old_fingerprint:
+                return _receipt("SCHEMA_DRIFT", "immutable stage Schema differs")
+            if stored["rawFingerprint"] != raw_fingerprint or stored["rawResponse"] != raw:
+                return _receipt("RAW_RESPONSE_DRIFT", "immutable raw response differs")
+        try:
+            parsed = OWNED.FLOW.V5.parse_response(raw)
+            verdict = validate_stage_a(packet, parsed, schema) if stage == STAGE_A else validate_stage_b(packet, parsed, schema, old_owned_schema)
+        except (TypeError, ValueError) as exc:
+            verdict = _receipt("STRICT_RESPONSE_PARSE", str(exc))
+        record = {"packet": copy.deepcopy(packet), "packetFingerprint": packet_fingerprint, "schema": copy.deepcopy(schema), "schemaFingerprint": schema_fingerprint,
+                  "oldOwnedSchema": copy.deepcopy(old_owned_schema) if stage == STAGE_B else None, "oldOwnedSchemaFingerprint": old_fingerprint,
+                  "rawResponse": raw, "rawFingerprint": raw_fingerprint, "validation": copy.deepcopy(verdict),
+                  "recordOwnership": "PROGRAM_GENERATED_STAGE_SAVE", "rawResponseOwnership": "EXTERNAL_STAGE_RAW_RESPONSE"}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_compact(record), encoding="utf-8")
+        return verdict
+    except (OSError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        return _receipt("SAVE_REOPEN", str(exc))

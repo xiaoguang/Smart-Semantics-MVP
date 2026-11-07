@@ -291,25 +291,25 @@ class SourceAnalysisExecutionPreparedSourceSelectionTest {
                   .orElseThrow()
                   .selectedSourceBasis())
           .isEqualTo(expected);
-      RepositoryRunStateV4.SavedState state =
-          new RepositoryRunStateV4.SavedState(
+      SavedCodeReadingMaterialRunStateCodec.SavedState state =
+          new SavedCodeReadingMaterialRunStateCodec.SavedState(
               analysisRunId, null, null, null, null, null, null, null, null, null);
 
       assertThatThrownBy(
               () ->
                   invokeConfiguredSourceVerification(
-                      "verifyConfiguredStep05Source", configuration, store, state))
+                      "verifyConfiguredCodeReadingSource", configuration, store, state))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("SOURCE_BASIS_MISMATCH");
 
       AnalysisRunId oldAnalysisRunId = persistAnalysisRun(store, null, true);
-      RepositoryRunStateV4.SavedState oldState =
-          new RepositoryRunStateV4.SavedState(
+      SavedCodeReadingMaterialRunStateCodec.SavedState oldState =
+          new SavedCodeReadingMaterialRunStateCodec.SavedState(
               oldAnalysisRunId, null, null, null, null, null, null, null, null, null);
       assertThatThrownBy(
               () ->
                   invokeConfiguredSourceVerification(
-                      "verifyConfiguredStep05Source", configuration, store, oldState))
+                      "verifyConfiguredCodeReadingSource", configuration, store, oldState))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("SOURCE_BASIS_NOT_BOUND");
     }
@@ -334,8 +334,8 @@ class SourceAnalysisExecutionPreparedSourceSelectionTest {
                   .orElseThrow()
                   .selectedSourceBasis())
           .isEqualTo(expected);
-      RepositoryRunStateV3.SavedState state =
-          new RepositoryRunStateV3.SavedState(analysisRunId, null, null, null, null, null);
+      LegacyFlowMaterialRunStateCodec.SavedState state =
+          new LegacyFlowMaterialRunStateCodec.SavedState(analysisRunId, null, null, null, null, null);
 
       assertThatThrownBy(
               () ->
@@ -344,8 +344,8 @@ class SourceAnalysisExecutionPreparedSourceSelectionTest {
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("SOURCE_BASIS_MISMATCH");
       AnalysisRunId oldAnalysisRunId = persistAnalysisRun(store, null, true);
-      RepositoryRunStateV3.SavedState oldState =
-          new RepositoryRunStateV3.SavedState(oldAnalysisRunId, null, null, null, null, null);
+      LegacyFlowMaterialRunStateCodec.SavedState oldState =
+          new LegacyFlowMaterialRunStateCodec.SavedState(oldAnalysisRunId, null, null, null, null, null);
       assertThatThrownBy(
               () ->
                   invokeConfiguredSourceVerification(
@@ -480,9 +480,9 @@ class SourceAnalysisExecutionPreparedSourceSelectionTest {
       Object state) {
     Method method;
     Class<?> stateType =
-        state instanceof RepositoryRunStateV4.SavedState
-            ? RepositoryRunStateV4.SavedState.class
-            : RepositoryRunStateV3.SavedState.class;
+        state instanceof SavedCodeReadingMaterialRunStateCodec.SavedState
+            ? SavedCodeReadingMaterialRunStateCodec.SavedState.class
+            : LegacyFlowMaterialRunStateCodec.SavedState.class;
     try {
       method =
           SourceAnalysisExecution.class.getDeclaredMethod(
@@ -562,9 +562,9 @@ class SourceAnalysisExecutionPreparedSourceSelectionTest {
   private void writeMinimalV4MaterialsState(
       RepositoryRunConfiguration configuration, AnalysisRunId sourceRunId) throws IOException {
     ObjectNode state = JsonNodeFactory.instance.objectNode();
-    state.put("schemaVersion", RepositoryRunStateV4.SCHEMA_VERSION);
+    state.put("schemaVersion", SavedCodeReadingMaterialRunStateCodec.SCHEMA_VERSION);
     state.put("sourceRunId", sourceRunId.value());
-    state.put("checkpointKind", RepositoryRunStateV4.CheckpointKind.CODE_READING_MATERIALS.name());
+    state.put("checkpointKind", SavedCodeReadingMaterialRunStateCodec.CheckpointKind.CODE_READING_MATERIALS.name());
     state.set(
         "readingMaterialCheckpoint",
         stateReference(sourceRunId, AnalysisStepKey.BUSINESS_FLOWS, '1'));
@@ -601,7 +601,7 @@ class SourceAnalysisExecutionPreparedSourceSelectionTest {
   private void writeMinimalV3MaterialsState(
       RepositoryRunConfiguration configuration, AnalysisRunId sourceRunId) throws IOException {
     ObjectNode state = JsonNodeFactory.instance.objectNode();
-    state.put("schemaVersion", RepositoryRunStateV3.SCHEMA_VERSION);
+    state.put("schemaVersion", LegacyFlowMaterialRunStateCodec.SCHEMA_VERSION);
     state.put("sourceRunId", sourceRunId.value());
     ObjectNode flows = state.putObject("businessFlowsPublication");
     flows.put("runId", sourceRunId.value());
@@ -629,7 +629,7 @@ class SourceAnalysisExecutionPreparedSourceSelectionTest {
     state.put("materialModuleVersion", moduleVersion);
     state.put(
         "materialBasisSha256",
-        RepositoryRunStateV3.materialBasisSha256(JSON, flows, profileJson, moduleVersion));
+        LegacyFlowMaterialRunStateCodec.materialBasisSha256(JSON, flows, profileJson, moduleVersion));
     Files.write(
         configuration.stateFile(),
         configuration.canonicalJson().encodeCanonical(state).copyToByteArray());

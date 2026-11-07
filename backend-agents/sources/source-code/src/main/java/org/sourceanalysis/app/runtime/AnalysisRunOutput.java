@@ -21,10 +21,25 @@ public record AnalysisRunOutput(
     AnalysisStepPublicationReference sourcePreparationCheckpoint,
     SourcePreparationReadiness sourcePreparationReadiness,
     SelectedSourceBasis selectedSourceBasis,
-    TechnicalRunOutput technicalOutput) {
+    TechnicalRunOutput technicalOutput,
+    OntologyRunOutput ontologyOutput) {
 
   public AnalysisRunOutput {
-    if (technicalOutput != null) {
+    if (ontologyOutput != null) {
+      requireOntologyOutput(
+          sourceRunId,
+          businessMaterialCheckpoint,
+          activityCheckpoint,
+          knowledgeCheckpoint,
+          reportCheckpoint,
+          readingMaterialCheckpoint,
+          activityBatchComplete,
+          sourcePreparationCheckpoint,
+          sourcePreparationReadiness,
+          selectedSourceBasis,
+          technicalOutput,
+          ontologyOutput);
+    } else if (technicalOutput != null) {
       requireTechnicalOutput(
           sourceRunId,
           businessMaterialCheckpoint,
@@ -64,6 +79,34 @@ public record AnalysisRunOutput(
           readingMaterialCheckpoint,
           activityBatchComplete);
     }
+  }
+
+  /** Preserves the former eleven-component canonical construction contract. */
+  public AnalysisRunOutput(
+      AnalysisRunId sourceRunId,
+      ModulePublicationReference businessMaterialCheckpoint,
+      ModulePublicationReference activityCheckpoint,
+      ModulePublicationReference knowledgeCheckpoint,
+      ModulePublicationReference reportCheckpoint,
+      AnalysisStepPublicationReference readingMaterialCheckpoint,
+      boolean activityBatchComplete,
+      AnalysisStepPublicationReference sourcePreparationCheckpoint,
+      SourcePreparationReadiness sourcePreparationReadiness,
+      SelectedSourceBasis selectedSourceBasis,
+      TechnicalRunOutput technicalOutput) {
+    this(
+        sourceRunId,
+        businessMaterialCheckpoint,
+        activityCheckpoint,
+        knowledgeCheckpoint,
+        reportCheckpoint,
+        readingMaterialCheckpoint,
+        activityBatchComplete,
+        sourcePreparationCheckpoint,
+        sourcePreparationReadiness,
+        selectedSourceBasis,
+        technicalOutput,
+        null);
   }
 
   /** Preserves the pre-v8 complete constructor shape for historical callers and readers. */
@@ -268,7 +311,7 @@ public record AnalysisRunOutput(
   }
 
   /** Registers a new model batch over an immutable Step05 source, including partial results. */
-  public static AnalysisRunOutput step05Activities(
+  public static AnalysisRunOutput codeReadingActivities(
       AnalysisRunId sourceRunId,
       AnalysisStepPublicationReference readingMaterialCheckpoint,
       ModulePublicationReference activityCheckpoint,
@@ -284,7 +327,7 @@ public record AnalysisRunOutput(
   }
 
   /** Registers Step07 over a separate, completed Step05 Activity model batch. */
-  public static AnalysisRunOutput step05Processes(
+  public static AnalysisRunOutput codeReadingProcesses(
       AnalysisRunId sourceRunId,
       AnalysisStepPublicationReference readingMaterialCheckpoint,
       ModulePublicationReference activityCheckpoint,
@@ -359,6 +402,24 @@ public record AnalysisRunOutput(
         technicalOutput);
   }
 
+  /** Wraps one ontology-only result without populating a historical output branch. */
+  public static AnalysisRunOutput ontology(OntologyRunOutput ontologyOutput) {
+    Objects.requireNonNull(ontologyOutput, "ontology output");
+    return new AnalysisRunOutput(
+        ontologyOutput.evidencePublication().address().runId(),
+        null,
+        null,
+        null,
+        null,
+        null,
+        false,
+        null,
+        null,
+        ontologyOutput.sourceBasis(),
+        null,
+        ontologyOutput);
+  }
+
   /** Returns whether this finished run contains a review-approved business report. */
   public boolean hasCompletedReport() {
     return reportCheckpoint != null;
@@ -422,6 +483,36 @@ public record AnalysisRunOutput(
                 .address()
                 .runId())) {
       throw new IllegalArgumentException("TECHNICAL_RUN_OUTPUT_INVALID");
+    }
+  }
+
+  private static void requireOntologyOutput(
+      AnalysisRunId sourceRunId,
+      ModulePublicationReference businessMaterialCheckpoint,
+      ModulePublicationReference activityCheckpoint,
+      ModulePublicationReference knowledgeCheckpoint,
+      ModulePublicationReference reportCheckpoint,
+      AnalysisStepPublicationReference readingMaterialCheckpoint,
+      boolean activityBatchComplete,
+      AnalysisStepPublicationReference sourcePreparationCheckpoint,
+      SourcePreparationReadiness sourcePreparationReadiness,
+      SelectedSourceBasis selectedSourceBasis,
+      TechnicalRunOutput technicalOutput,
+      OntologyRunOutput ontologyOutput) {
+    if (sourceRunId == null
+        || businessMaterialCheckpoint != null
+        || activityCheckpoint != null
+        || knowledgeCheckpoint != null
+        || reportCheckpoint != null
+        || readingMaterialCheckpoint != null
+        || activityBatchComplete
+        || sourcePreparationCheckpoint != null
+        || sourcePreparationReadiness != null
+        || technicalOutput != null
+        || selectedSourceBasis == null
+        || !selectedSourceBasis.equals(ontologyOutput.sourceBasis())
+        || !sourceRunId.equals(ontologyOutput.evidencePublication().address().runId())) {
+      throw new IllegalArgumentException("ONTOLOGY_RUN_OUTPUT_INVALID");
     }
   }
 

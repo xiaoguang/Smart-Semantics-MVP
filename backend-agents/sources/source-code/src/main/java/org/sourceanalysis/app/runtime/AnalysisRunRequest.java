@@ -2,13 +2,12 @@ package org.sourceanalysis.app.runtime;
 
 import java.util.List;
 import java.util.Objects;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyMaterialInput;
 import org.sourceanalysis.app.analysis.material.EntryEvidenceProfile;
 import org.sourceanalysis.app.artifact.AnalysisStepKey;
-import org.sourceanalysis.app.artifact.AnalysisStepModuleAddress;
 import org.sourceanalysis.app.artifact.AnalysisStepPublicationReference;
 import org.sourceanalysis.app.artifact.ArtifactId;
 import org.sourceanalysis.app.artifact.ArtifactReference;
-import org.sourceanalysis.app.artifact.ModulePublicationReference;
 
 /**
  * Closed, path-free request for one analysis execution.
@@ -22,29 +21,33 @@ public record AnalysisRunRequest(
     AnalysisInputs analysisInputs,
     SourcePreparationInputs sourcePreparationInputs,
     TechnicalAnalysisInputs technicalAnalysisInputs,
-    SelectedSourceBasis selectedSourceBasis) {
+    SelectedSourceBasis selectedSourceBasis,
+    OntologyRunInputs ontologyInputs) {
 
   /** The mutually exclusive persisted request branches. */
   public enum RequestKind {
     ANALYSIS,
     SOURCE_PREPARATION,
-    TECHNICAL_ANALYSIS
+    TECHNICAL_ANALYSIS,
+    ONTOLOGY_ANALYSIS
   }
 
-  /** The four and only four separately persisted technical operations. */
+  /** The three and only three separately persisted technical operations. */
   public enum TechnicalOperation {
-    COLLECT_FRONTEND,
     COLLECT_CODE,
     ANALYZE_PERSISTENCE,
     ASSEMBLE_MATERIALS
   }
 
-  /**
-   * Preserves strict historical technical request decoding while admitting the four-operation wire.
-   */
-  public enum TechnicalWireVersion {
-    V4,
-    V5
+  /** The material product selected for a technical run. */
+  public enum MaterialProduct {
+    CODE_READING_MATERIALS,
+    ENTRY_EVIDENCE_V2,
+    ENTRY_EVIDENCE_WITH_FRONTEND_REQUEST_CONTEXT;
+
+    public boolean publishesEntryEvidence() {
+      return this != CODE_READING_MATERIALS;
+    }
   }
 
   /** The analysis-only immutable inputs, retaining the historical v2 construction shape. */
@@ -120,7 +123,6 @@ public record AnalysisRunRequest(
    * selects a prepared source.
    */
   public record TechnicalAnalysisInputs(
-      TechnicalWireVersion wireVersion,
       TechnicalOperation operation,
       ArtifactReference technicalProfileRef,
       ArtifactReference resourceBudgetRef,
@@ -128,88 +130,30 @@ public record AnalysisRunRequest(
       ArtifactReference toolchainRef,
       ArtifactReference artifactPolicyRegistryRef,
       AnalysisStepPublicationReference upstreamPublication,
-      ModulePublicationReference frontendPublication,
+      MaterialProduct materialProduct,
       EntryEvidenceProfile entryEvidenceProfile) {
 
     public TechnicalAnalysisInputs {
-      Objects.requireNonNull(wireVersion, "technical request wire version");
       Objects.requireNonNull(operation, "technical analysis operation");
       require(technicalProfileRef, "technical profile");
       require(resourceBudgetRef, "technical resource budget");
       require(schemaBundleRef, "technical schema bundle");
       require(toolchainRef, "technical toolchain");
       require(artifactPolicyRegistryRef, "technical artifact policy registry");
-      if (wireVersion == TechnicalWireVersion.V4) {
-        if (operation == TechnicalOperation.COLLECT_FRONTEND
-            || entryEvidenceProfile != null
-            || frontendPublication != null
-            || upstreamPublication == null
-            || upstreamPublication.address() == null
-            || upstreamPublication.address().analysisStepKey() != expectedUpstreamStep(operation)) {
-          throw new IllegalArgumentException("TECHNICAL_ANALYSIS_UPSTREAM_PUBLICATION_INVALID");
-        }
-      } else
-        switch (operation) {
-          case COLLECT_FRONTEND -> {
-            if (entryEvidenceProfile != null
-                || upstreamPublication != null
-                || frontendPublication != null) {
-              throw new IllegalArgumentException("TECHNICAL_ANALYSIS_UPSTREAM_PUBLICATION_INVALID");
-            }
-          }
-          case COLLECT_CODE, ANALYZE_PERSISTENCE -> {
-            if (entryEvidenceProfile != null
-                || upstreamPublication == null
-                || frontendPublication != null
-                || upstreamPublication.address() == null
-                || upstreamPublication.address().analysisStepKey()
-                    != expectedUpstreamStep(operation)) {
-              throw new IllegalArgumentException("TECHNICAL_ANALYSIS_UPSTREAM_PUBLICATION_INVALID");
-            }
-          }
-          case ASSEMBLE_MATERIALS -> {
-            if (entryEvidenceProfile == null
-                || upstreamPublication == null
-                || frontendPublication == null
-                || !isFrontendHttpDiscovery(frontendPublication)
-                || upstreamPublication.address() == null
-                || upstreamPublication.address().analysisStepKey()
-                    != expectedUpstreamStep(operation)) {
-              throw new IllegalArgumentException("TECHNICAL_ANALYSIS_UPSTREAM_PUBLICATION_INVALID");
-            }
-          }
-        }
+      Objects.requireNonNull(upstreamPublication, "technical upstream publication");
+      Objects.requireNonNull(materialProduct, "technical material product");
+      if (materialProduct.publishesEntryEvidence()
+          ? operation != TechnicalOperation.ASSEMBLE_MATERIALS || entryEvidenceProfile == null
+          : entryEvidenceProfile != null) {
+        throw new IllegalArgumentException("TECHNICAL_ANALYSIS_MATERIAL_PRODUCT_INVALID");
+      }
+      if (upstreamPublication.address() == null
+          || upstreamPublication.address().analysisStepKey() != expectedUpstreamStep(operation)) {
+        throw new IllegalArgumentException("TECHNICAL_ANALYSIS_UPSTREAM_PUBLICATION_INVALID");
+      }
     }
 
-    /**
-     * Source-compatible construction for V4 and non-R4 V5 callers. New V5 R4 requests must use the
-     * explicit entry-evidence profile overload so retained evidence can be reopened without
-     * consulting a later configuration file.
-     */
-    public TechnicalAnalysisInputs(
-        TechnicalWireVersion wireVersion,
-        TechnicalOperation operation,
-        ArtifactReference technicalProfileRef,
-        ArtifactReference resourceBudgetRef,
-        ArtifactReference schemaBundleRef,
-        ArtifactReference toolchainRef,
-        ArtifactReference artifactPolicyRegistryRef,
-        AnalysisStepPublicationReference upstreamPublication,
-        ModulePublicationReference frontendPublication) {
-      this(
-          wireVersion,
-          operation,
-          technicalProfileRef,
-          resourceBudgetRef,
-          schemaBundleRef,
-          toolchainRef,
-          artifactPolicyRegistryRef,
-          upstreamPublication,
-          frontendPublication,
-          null);
-    }
-
-    /** Preserves the v4 one-upstream construction surface for historical inputs and tests. */
+    /** Preserves the historical v4 request construction and default material product. */
     public TechnicalAnalysisInputs(
         TechnicalOperation operation,
         ArtifactReference technicalProfileRef,
@@ -219,7 +163,6 @@ public record AnalysisRunRequest(
         ArtifactReference artifactPolicyRegistryRef,
         AnalysisStepPublicationReference upstreamPublication) {
       this(
-          TechnicalWireVersion.V4,
           operation,
           technicalProfileRef,
           resourceBudgetRef,
@@ -227,7 +170,7 @@ public record AnalysisRunRequest(
           toolchainRef,
           artifactPolicyRegistryRef,
           upstreamPublication,
-          null,
+          MaterialProduct.CODE_READING_MATERIALS,
           null);
     }
   }
@@ -238,7 +181,8 @@ public record AnalysisRunRequest(
       case ANALYSIS -> {
         if (analysisInputs == null
             || sourcePreparationInputs != null
-            || technicalAnalysisInputs != null) {
+            || technicalAnalysisInputs != null
+            || ontologyInputs != null) {
           throw new IllegalArgumentException("analysis run request branch is invalid");
         }
         if (selectedSourceBasis == null && analysisInputs.sourceRegistrationId() == null) {
@@ -254,7 +198,8 @@ public record AnalysisRunRequest(
         if (analysisInputs != null
             || sourcePreparationInputs == null
             || technicalAnalysisInputs != null
-            || selectedSourceBasis != null) {
+            || selectedSourceBasis != null
+            || ontologyInputs != null) {
           throw new IllegalArgumentException("source preparation request branch is invalid");
         }
       }
@@ -264,16 +209,41 @@ public record AnalysisRunRequest(
             || technicalAnalysisInputs == null
             || selectedSourceBasis == null
             || selectedSourceBasis.kind() != SelectedSourceBasis.Kind.PREPARED_V1
+            || ontologyInputs != null
             || (technicalAnalysisInputs.operation() == TechnicalOperation.COLLECT_CODE
                 && !technicalAnalysisInputs
                     .upstreamPublication()
-                    .equals(selectedSourceBasis.preparedSource().publication()))
-            || (technicalAnalysisInputs.wireVersion() == TechnicalWireVersion.V4
-                && technicalAnalysisInputs.operation() == TechnicalOperation.COLLECT_FRONTEND)) {
+                    .equals(selectedSourceBasis.preparedSource().publication()))) {
           throw new IllegalArgumentException("TECHNICAL_ANALYSIS_UPSTREAM_PUBLICATION_INVALID");
         }
       }
+      case ONTOLOGY_ANALYSIS -> {
+        if (analysisInputs != null
+            || sourcePreparationInputs != null
+            || technicalAnalysisInputs != null
+            || ontologyInputs == null
+            || selectedSourceBasis == null
+            || !selectedSourceBasis.equals(ontologyInputs.evidenceInput().expectedSourceBasis())) {
+          throw new IllegalArgumentException("ONTOLOGY_ANALYSIS_REQUEST_INVALID");
+        }
+      }
     }
+  }
+
+  /** Preserves the former five-component canonical construction contract. */
+  public AnalysisRunRequest(
+      RequestKind requestKind,
+      AnalysisInputs analysisInputs,
+      SourcePreparationInputs sourcePreparationInputs,
+      TechnicalAnalysisInputs technicalAnalysisInputs,
+      SelectedSourceBasis selectedSourceBasis) {
+    this(
+        requestKind,
+        analysisInputs,
+        sourcePreparationInputs,
+        technicalAnalysisInputs,
+        selectedSourceBasis,
+        null);
   }
 
   /** Preserves the public v2 construction contract for legacy callers and strict v2 persistence. */
@@ -378,58 +348,21 @@ public record AnalysisRunRequest(
         RequestKind.TECHNICAL_ANALYSIS, null, null, technicalAnalysisInputs, selectedSourceBasis);
   }
 
-  /** Creates one v5 request for the split frontend/backend technical operation family. */
-  public static AnalysisRunRequest technicalFourOperations(
-      SelectedSourceBasis selectedSourceBasis,
-      TechnicalOperation operation,
-      ArtifactReference technicalProfileRef,
-      ArtifactReference resourceBudgetRef,
-      ArtifactReference schemaBundleRef,
-      ArtifactReference toolchainRef,
-      ArtifactReference artifactPolicyRegistryRef,
-      AnalysisStepPublicationReference upstreamPublication,
-      ModulePublicationReference frontendPublication) {
-    return technicalFourOperations(
+  /** Creates a v7 ontology request over the independently selected, exact source basis. */
+  public static AnalysisRunRequest ontology(
+      OntologyRunInputs ontologyInputs, SelectedSourceBasis selectedSourceBasis) {
+    Objects.requireNonNull(ontologyInputs, "ontology inputs");
+    Objects.requireNonNull(selectedSourceBasis, "selected source basis");
+    if (!selectedSourceBasis.equals(ontologyInputs.evidenceInput().expectedSourceBasis())) {
+      throw new IllegalArgumentException("ONTOLOGY_ANALYSIS_SOURCE_BASIS_INVALID");
+    }
+    return new AnalysisRunRequest(
+        RequestKind.ONTOLOGY_ANALYSIS,
+        null,
+        null,
+        null,
         selectedSourceBasis,
-        operation,
-        technicalProfileRef,
-        resourceBudgetRef,
-        schemaBundleRef,
-        toolchainRef,
-        artifactPolicyRegistryRef,
-        upstreamPublication,
-        frontendPublication,
-        null);
-  }
-
-  /**
-   * Creates a V5 request with the exact R4 evidence limits retained in the request wire. The
-   * profile is required only for {@link TechnicalOperation#ASSEMBLE_MATERIALS}.
-   */
-  public static AnalysisRunRequest technicalFourOperations(
-      SelectedSourceBasis selectedSourceBasis,
-      TechnicalOperation operation,
-      ArtifactReference technicalProfileRef,
-      ArtifactReference resourceBudgetRef,
-      ArtifactReference schemaBundleRef,
-      ArtifactReference toolchainRef,
-      ArtifactReference artifactPolicyRegistryRef,
-      AnalysisStepPublicationReference upstreamPublication,
-      ModulePublicationReference frontendPublication,
-      EntryEvidenceProfile entryEvidenceProfile) {
-    return technical(
-        selectedSourceBasis,
-        new TechnicalAnalysisInputs(
-            TechnicalWireVersion.V5,
-            operation,
-            technicalProfileRef,
-            resourceBudgetRef,
-            schemaBundleRef,
-            toolchainRef,
-            artifactPolicyRegistryRef,
-            upstreamPublication,
-            frontendPublication,
-            entryEvidenceProfile));
+        ontologyInputs);
   }
 
   /** True only for the original v2-compatible analysis construction. */
@@ -482,6 +415,7 @@ public record AnalysisRunRequest(
       case ANALYSIS -> analysisInputs().artifactPolicyRegistryRef();
       case SOURCE_PREPARATION -> sourcePreparationInputs().artifactPolicyRegistryRef();
       case TECHNICAL_ANALYSIS -> technicalAnalysisInputs().artifactPolicyRegistryRef();
+      case ONTOLOGY_ANALYSIS -> throw new IllegalStateException("ANALYSIS_RUN_REQUEST_KIND_INVALID");
     };
   }
 
@@ -531,21 +465,19 @@ public record AnalysisRunRequest(
     return technicalAnalysisInputs;
   }
 
+  public OntologyRunInputs ontologyInputs() {
+    if (requestKind != RequestKind.ONTOLOGY_ANALYSIS) {
+      throw new IllegalStateException("ANALYSIS_RUN_REQUEST_KIND_INVALID");
+    }
+    return ontologyInputs;
+  }
+
   private static AnalysisStepKey expectedUpstreamStep(TechnicalOperation operation) {
     return switch (operation) {
       case COLLECT_CODE -> AnalysisStepKey.VERIFIED_SOURCE_INVENTORY;
       case ANALYZE_PERSISTENCE -> AnalysisStepKey.PROGRAM_GRAPHS;
       case ASSEMBLE_MATERIALS -> AnalysisStepKey.PROVEN_CODE_FACTS;
-      case COLLECT_FRONTEND ->
-          throw new IllegalArgumentException("TECHNICAL_ANALYSIS_UPSTREAM_PUBLICATION_INVALID");
     };
-  }
-
-  private static boolean isFrontendHttpDiscovery(ModulePublicationReference publication) {
-    return publication.address() instanceof AnalysisStepModuleAddress address
-        && address.analysisStepKey() == AnalysisStepKey.APPLICATION_DISCOVERY
-        && address.moduleNumber() == 6
-        && "frontend-http-discovery".equals(address.moduleKey());
   }
 
   private static void require(ArtifactReference reference, String label) {

@@ -110,8 +110,8 @@ final class Step05ProcessSampleDriver {
   private static void run(Arguments arguments) throws Exception {
     RepositoryRunConfiguration configuration = RepositoryRunConfiguration.load(arguments.config());
     ModelJobsConfiguration modelJobs = configuration.requireModelJobsForExecution();
-    RepositoryRunStateV4.SavedState state =
-        RepositoryRunStateV4.load(configuration.stateFile(), configuration.canonicalJson());
+    SavedCodeReadingMaterialRunStateCodec.SavedState state =
+        SavedCodeReadingMaterialRunStateCodec.load(configuration.stateFile(), configuration.canonicalJson());
     if (!state.materialProfile().equals(configuration.readingMaterialProfile())) {
       throw SourceAnalysisExecution.failure("MATERIALS_STATE_CONFIGURATION_MISMATCH");
     }
@@ -122,7 +122,7 @@ final class Step05ProcessSampleDriver {
           SourceAnalysisExecution.moduleArtifacts(configuration, store);
       CodeReadingMaterialSet materials =
           new CodeReadingMaterialReader(inputSteps).reopen(state.readingMaterialCheckpoint());
-      SourceAnalysisExecution.verifyConfiguredStep05Source(configuration, store, state);
+      SourceAnalysisExecution.verifyConfiguredCodeReadingSource(configuration, store, state);
       AnalysisRunReference running =
           SourceAnalysisExecution.startModelBatch(
               store,
@@ -132,10 +132,10 @@ final class Step05ProcessSampleDriver {
       System.out.println("allocatedModelBatchId=" + running.runId().value());
       System.out.flush();
       try {
-        SourceAnalysisExecution.validateStep05ReuseBatch(
+        SourceAnalysisExecution.validateCodeReadingReuseBatch(
             store, modelJobs, state, running.runId(), arguments.reuse());
         ProcessDiscoveryRequest request =
-            SourceAnalysisExecution.assembleStep05ProcessDiscoveryRequest(
+            SourceAnalysisExecution.assembleCodeReadingProcessDiscoveryRequest(
                 configuration,
                 store,
                 outputModules,
@@ -147,9 +147,9 @@ final class Step05ProcessSampleDriver {
                 null);
         SourceAnalysisExecution.validateProcessReuseActivity(
             modelJobs, request.activities().checkpoint(), arguments.reuse());
-        SourceAnalysisExecution.validateStep05ProcessReuseReadingInputs(
+        SourceAnalysisExecution.validateCodeReadingProcessReuseInputs(
             configuration, modelJobs, arguments.reuse(), request);
-        SourceAnalysisExecution.writeStep05ProcessModelJobExecutionConfiguration(
+        SourceAnalysisExecution.writeCodeReadingProcessModelJobExecutionConfiguration(
             configuration, modelJobs, state, request, running.runId(), arguments.reuse());
         ModelJobExecutionConfiguration execution =
             SourceAnalysisExecution.modelJobExecutionConfiguration(

@@ -1,0 +1,520 @@
+{
+  "schemaVersion": "ontology-direct-verification-summary-v1",
+  "scope": "only added/directly covering ontology, CLI and provider tests; no full suite",
+  "testTotal": 184,
+  "failureTotal": 0,
+  "errorTotal": 0,
+  "skippedTotal": 0,
+  "executionBatches": [
+    {
+      "tests": 183,
+      "elapsedSeconds": 53.522
+    },
+    {
+      "tests": 7,
+      "elapsedSeconds": 33.346,
+      "overlapWithPrior": 6
+    }
+  ],
+  "classes": [
+    {
+      "class": "org.sourceanalysis.app.adapter.cli.OntologyConfiguredProviderCaptureTest",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "capturesExactRawBytesThroughConfiguredOntologyProvider",
+        "capturesMalformedRawBytesBeforeFailureAndDoesNotRetryExec"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.adapter.cli.SourceAnalysisCliOntologyContractTest",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "mapsOntologyCatalogToConsolidationWithTheFirstRoundModelBatch",
+        "mapsOntologySingleToRecognitionWithoutAnUpstreamOrMaterialId",
+        "rejectsOntologyMaterialSelectionAndNeverCallsTheAgent"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.adapter.provider.OntologyProvidedMaterialsProviderTest",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "oneArgumentConstructorRetainsLegacyProcessRouteAndReturnsValidResponse",
+        "providedMaterialsFactoryUsesLockedDownProcessAndReturnsValidResponse"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.adapter.provider.ProcessCodexSubscriptionCommandTest",
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "treatsFreeTextStandardOutputAsUnknownWithoutSurfacingItsRawText",
+        "doesNotInferAnInputContextRejectionFromFreeText",
+        "doesNotMapFreeTextToRetryOrBindingReasonsWithoutExposingCliDiagnostics",
+        "returnsTheStructuredOutputProducedByALoggedInCliProcessWithoutInvokingALiveModel",
+        "treatsFreeTextStderrAsUnknownWhileKeepingItsSensitiveContentPrivate",
+        "usesTheExplicitCodexHomeForChatgptAndStripsInheritedApiKeyAuthentication",
+        "doesNotInferProviderCapacityFromFreeTextStderr",
+        "rejectsAStatusThatReportsApiKeyAuthenticationDespiteExitZero"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyCatalogConsolidatorTest",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "onlyUnconditionalSameBusinessTypeCorrespondenceReconcilesTypes",
+        "conditionalCorrespondenceDoesNotInferAnUnconditionalReconciliation",
+        "sameLocalIdFromDifferentTasksDoesNotImplicitlyMerge"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyCompactReadingTest",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "keepsSafeFullCodeDefaultsWhileRetainingArithmeticAndDistinctBindingHints",
+        "storesProvidedReferenceCatalogsOnceInSchemaDefsAndRejectsWrongReferences",
+        "diagnosticGrowthDoesNotIncreaseFinalRequestOrTruncateBodies",
+        "projectsBusinessMetadataAndKeepsTechnicalEvidenceOnlyInPrivateSourceMap",
+        "retainsFullBodiesSavedRangesAndDistinctCallUsesWhileKeepingLocationTracePrivate"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyConsolidationRevisionTest",
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "contradictoryPairsQuarantineTheEquivalenceInsteadOfLastWinsUnion",
+        "retractingValueSummarySourceFactQuarantinesTheActiveSummary",
+        "retractingSchemaValidMeasureDependenciesQuarantinesEachActiveMeasure",
+        "retractedCorrespondenceEndpointDoesNotKeepAnActiveMergedCanonicalIdentity",
+        "replacePreservesOriginalAndRevisionAndQuarantinesInvalidDependentsWithScopedAuxiliaryIds",
+        "retractWithdrawsTheObjectAndQuarantinesRelationDependenciesWithoutExplicitActions",
+        "allAuxiliaryArraysSurviveAsTaskCategoryScopedRecordsAndCatalogRecordsStayCanonical",
+        "conditionalSameIsRetainedButDoesNotCreateAnUnconditionalEquivalence",
+        "objectReferencesResolveOnlyObjectTypesWhenLocalIdsCollideWithActions",
+        "retractingPropertyReadAndWriteConditionsQuarantinesTheActiveProperties"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyDirectedHydrationTest",
+      "tests": 6,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "rejectsWrongSnapshotBasisOrRangeWithoutWholeFileFallback",
+        "commentsStringsTextBlocksAndAliasesRemainExplicitGaps",
+        "restoresExactQualifiedDeclarationAndPreservesConflict",
+        "sourceSupportIsImmutableAndPlannerFeaturesAreUnchanged",
+        "mapperReadKeepsExistingBindingStatementRootAndIncludeClosure",
+        "followsRegisteredDependenciesDeduplicatesCyclesAndDoesNotProveDispatch"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyExecutionIntegrityTest",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "uncertainStartedJournalEntryCannotBeReexecuted(Path)",
+        "fromJsonRejectsTamperedResponseDigestAndUnexpectedRootFields",
+        "actualValidatorRejectsMissingEvidenceAndTheNextIndependentRequestStillRuns(Path)",
+        "sharedRuntimeIdentityFailurePersistsTerminalDiagnosticBeforeThrowingAndStopsAtCapOne(Path)",
+        "scopeFingerprintHashesActualUntrustedRequestBytesRatherThanQuotaScope(Path)"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyFirstRoundAndSchemaContractTest",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "explicitTenCategoryFixtureHasStableCanonicalRoundTrip",
+        "schemaFreezesCatalogsPairSidesDeclarationsAndInlineProcessStages",
+        "firstRoundInputsFreezesTwoCompleteRawSnapshotsAndEmitsExactPairShape"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyOptionalEvidenceLocationTest",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "doesNotProjectNullLocationIntoDerivedQuantityLocations",
+        "resolvesWholeMaterialQuoteWithoutLocationRef",
+        "rejectsWrongOwnerAmbiguousAndNoncontiguousOptionalSelections",
+        "unboundNavigationUseDoesNotProveOwnershipOfAFreeQuote"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyPairCapacityIsolationTest",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "pairCapacityBlocksWithoutRepairCallsOrManifestDrift(Path)"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyPairDiscoveryContractTest",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "missingOrInvalidFirstRoundBlocksBeforeAnyPairProviderCall(Path)",
+        "selectedPairRunsOnlyOnePairAndPreservesFullFirstRoundInputs(Path)",
+        "validUnreviewedFirstRoundIsAllowedButWrongTaskOrSourceFootprintIsRejected(Path)",
+        "typedBusinessProcessDiscoveryOverloadDelegatesThePublicationContextRequest(Path)"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyPlannerManifestContractTest",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "profileCopiesMutableSpecificPathCues",
+        "corpusAndManifestPreserveProvenanceAndCanonicalMetadata",
+        "roleCuesRemainSpecificAndPathCuesAreExplicitlyConfigured"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyPriorReferenceMappingTest",
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "pairRequestGeneratesDeterministicAliasesAndRetainsCompletePriors",
+        "consolidatorResolvesAliasEndpointsToExactPriorTaskCategoryAndLocalId",
+        "wrongCategoryAliasIsRejectedForObjectEndpoint",
+        "unregisteredAliasAndReservedCurrentIdAreRejected",
+        "currentCandidateMappedToPriorObjectUsesTheTypedAliasAtItsRelationEndpoint",
+        "metricFormulasUseOrderedPriorMeasuresWithExplicitUnitsAndScope",
+        "relationMayPointRightToLeftThroughPriorObjectAliasesWithoutDuplicatingObjects"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyProjectionNavigationCompletenessTest",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "suppressesNonArithmeticIdQueriesWhileKeepingFinancialAmountStatementNavigation",
+        "retainsFrontendBindingObservationsAndRoutesOnlyAliasedUnitReferences",
+        "preservesArbitraryFrontendArgumentsAndNestedRequestFieldsWithoutProvenance",
+        "preservesBigDecimalReturnAndQualifiedFieldNavigationAndDeduplicatesSharedPosition"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRawCaptureTest",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "codexProviderPreservesActualWhitespaceAndKeyOrderBeforeCanonicalization",
+        "invalidJsonStillCapturesTheActualProviderBytes",
+        "defaultProviderOverloadReportsUnavailableWithoutFabricatingRawBytes",
+        "oversizedResponseIsCapturedBeforeTheOutputBudgetFailure",
+        "capturePastEightMiBIsMarkedTruncatedAndNeverClaimedComplete"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyReadingProjectionIntegrityTest",
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "projectsOnlySelectedXmlAndIncludeClosureWithMissingAndExternalGaps",
+        "registersWholeBodiesAndDeterministicallyRelatesEveryMaterialToItsOwnerUse",
+        "fingerprintsSpecificMethodFragmentsAndCanonicalizesAllProfileSets",
+        "aliasesFrontendPageUnitsByPathAndRangeWhilePreservingObservations",
+        "preservesEntryRouteHandlerAndExplicitMethodConditionMetadata",
+        "keepsSchemaTaskRefConstantAndDoesNotSerializeWholeSchemaInInstructions",
+        "projectsAbsoluteJavaRangesToRelativeExactMaterialLocations"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyReadingProjectorT03T04T05Test",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "duplicateFrontendBodyHasDistinctMaterialsUsesAndCandidateState",
+        "XMLResourcesRetainRawSourceDynamicSelectionsAndExplicitDependencyGaps",
+        "EveryProjectedLocationReconstructsAValidSubstringOfItsProvidedBody",
+        "completeJavaTextAndBodylessStatusAreModelledWhilePrivateDetailStaysInSourceMap"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestBudgetAndFingerprintT03T04T05Test",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "pairInputUsesTheExplicitJsonValidationApiAndKeepsTaskSideIdentity",
+        "inputCapacityFailureHappensBeforeAnyTruncationAndOutputReserveIsIndependent",
+        "fingerprintChangesForMaterialPromptSchemaProfileAndFirstRoundResultChanges"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactoryT03T04T05Test",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "singletonRequestContainsCompleteFrontendAndSupportingBodiesAndNeutralInstructions",
+        "requestByteMeasurementsUseCanonicalPayloadsExactlyOnceAndReserveOutputDirectly",
+        "finalRequestKeepsFrontendCallbackBodyAndSupportingBodyWithoutCustomerSpecificPromptText",
+        "pairRequestCarriesExactlyTwoFullRawResultsAndTheirCompleteValidationStatuses"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestPresentationTest",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "visibleRequestBytesMatchThePromptAndSchemaActuallySentToCodex"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyResponseContractTest",
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "strictParserRejectsWrongTaskMissingOrExtraNestedOntologyCategory",
+        "scopeAssessmentRequiresSummaryLimitationsAndAllowedConclusion",
+        "toJsonIsDefensive",
+        "strictParserRejectsDuplicateTrailingMissingAndExtraRootJson",
+        "generatedSchemaFreezesTaskAndInputReferenceEnums",
+        "parserRejectsOutOfCatalogReferencesAndMalformedFactRecords",
+        "emptyResponseIsClosedAndCanonicalRoundTripIsStable"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyResultStoreAndConfigurationTest",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "rawCaptureIsStoredAsRawCaptureAndCanBeReopenedWithoutCanonicalizingIt",
+        "legacyEightArgumentConfigurationRemainsValidButOntologyRoutesRequireAProfile",
+        "ontologyJournalFilesAreImmutableAndSeparatedFromReviewedProcessResults"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologySelectionProjectionTest",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "ambiguousQuotedSelectionIsRejectedWithoutAResolvedSelection",
+        "uniqueQuotedSelectionProjectsProgramOwnedOffsetsAndRemainsCandidateUnreviewed",
+        "derivedQuantityLocationsUseOnlyReviewedQuantityMembershipAndDeclaredEffects"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologySingleEntryExecutorTest",
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "aStartedJobCannotBeReplayed",
+        "completedBatchCanBeReusedExactlyButChangedInputMustInvokeTheProvider",
+        "executesEachPreparedRequestExactlyOnceAndReturnsCompleteOutcomes",
+        "sharedAuthenticationFailureStopsNewDispatches",
+        "localProviderFailureBecomesOneOutcomeAndDoesNotStopOtherTasks",
+        "runtimeIdentityMismatchIsFatalBeforeTheResultIsAccepted",
+        "invalidContractIsLocalAndTheRemainingRequestStillRuns"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyT06ValidationTest",
+      "tests": 16,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "duplicateJsonKeysAreRejectedBeforeSemanticAcceptance",
+        "retainedAndCorrectedAttributeCandidatesReferenceProperties",
+        "mergedCandidatesCannotSelfCycleAndSpecificCandidatesCannotUseGenericEndpoints",
+        "processTransitionsCannotUseValueStageIdsOrUndeclaredStages",
+        "validWholeSourceResponseIsContractCompleteButUnreviewed",
+        "sameLocalIdWithWrongTaskOrCategorySideIsNotAccepted",
+        "quoteMustBeContiguousAndLocationCoverageIsExactlyOnce",
+        "mergedCandidatesRequireSameAsExistingAndTheTerminalDefinition",
+        "crossCategoryReferencesUseTheRuledNamespaces",
+        "requestSchemaIsClosedAndContainsEveryDeclaredRootArray",
+        "schemaExtrasAndTypedInputReferencesAreRejected",
+        "candidateCoverageAndCategoryMappingAreClosed",
+        "oneCandidateCanPreserveMultipleUsesWithoutMergingTheirIdentity",
+        "conditionsRequireTypedChildrenAndOperatorArity",
+        "retainedCandidateDefinitionsRequireReciprocalCandidateRefs",
+        "unknownFactReferencesAndDuplicateCategoryIdsAreRejected"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyT07ValidationTest",
+      "tests": 14,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "ProposedComparisonMetricsMustExistAndUseMatchingOrderedMeasures",
+        "QuantityComparisonsUseMeasuresAndClosedProposedMetrics",
+        "BranchAlternativesCannotAlsoPromoteAnUnconditionalSequence",
+        "CrossContextCyclesAreNotProvedByAnAcyclicLocalGraph",
+        "LoopCarriedClaimsRequireAnIterationBoundary",
+        "DistinctFormAndLocalBindingsMayShareTheSameExpressionText",
+        "AsyncSchedulingDoesNotProveCallbackCompletionOrder",
+        "StageIdsAreClosedAndStageOwnerUsesMatch",
+        "GuardReferencesAndSameContextOrderingMustBeSupported",
+        "ExpressionOperandsMustMatchExplicitInputBindings",
+        "sourceBindingReferencesAndSelfInputsAreDisjoint",
+        "UnsupportedNavigationProducesAControlSupportDiagnosticInsteadOfComplete",
+        "EveryMeasureHasExactlyOneValueSummary",
+        "expressionArityAndOrderedInputsAreValidated"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyT11ContractTest",
+      "tests": 6,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "ontologyRequestQueuesAsV7AndReopensTheWholeFrozenDto",
+        "legacyMaterialOutputStillRoundTripsWithoutAnOntologyField",
+        "persistedV7RequestRejectsAnUnknownTopLevelKey",
+        "ontologyExecutionRequestsUseOnlyTheTwoNewIntentsAndNoMaterialId",
+        "ontologyOutputPersistsAsV11WithoutHistoricalOutputFields",
+        "ontologyInputsFreezeTheManifestProfileAndCheckpointOperation"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyTaskPlannerTest",
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "tableOnlyCommonalityAndDisjointEntriesDoNotCreatePairs",
+        "pairsAreSortedUnorderedAndNeverTransitive",
+        "sameControllerNameInDifferentEntriesHasDistinctSingletonTasks",
+        "plansSingletonsCanonicalPairsAndSpecificFeatures",
+        "invalidProfilesRejectZeroDivisionAndInvalidBounds",
+        "serviceMapperRoleAndConfiguredPathsMakeMethodsSpecific",
+        "exclusionsApplyToNumeratorsDenominatorsAndSpecificFeatures",
+        "allSpecificFeatureKindsRespectFrequencyTwentyBoundary",
+        "usesCountOrEitherSideRatioAndKeepsExactFivePercentBoundary"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyTransitiveConflictTest",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "conditionalDifferenceWithUnknownScopeDoesNotContradictAnUnconditionalSame",
+        "unconditionalTransitiveConflictKeepsEveryDefinitionSeparateAndQuarantinesTheConflict",
+        "positiveUnconditionalTransitiveEquivalenceProducesOneCatalogId",
+        "zeroPairDiscoveryAcceptsAnEmptySelectionAndProducesAProviderFreeLocalCatalog"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyValueNavigationContractTest",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "ignoresCommentsStringsAndTextBlocksAndRecordsUnsupportedLanguages",
+        "keepsSameBodyOwnersAndScopesSeparateWithoutDuplicatingBodyText",
+        "findsExplicitJavaAndJavascriptNumericCandidatesWithoutRuntimeClaims",
+        "projectorAddsValueNavigationAtFinalInputConstruction"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.artifact.OntologyConfiguredEntryTest",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "configuredInspectFlushesBufferedOutputWithoutTestFlush",
+        "validStartQueuesFromTheRealEntryPublicationAndPersistsV7RequestAndPrivateConfigFingerprint",
+        "apiProviderAndOldConfigurationVersionAreRejectedByTheNewConfiguredBranch",
+        "profileAndModelMutationUseTheSamePreflightFailureBeforeMissingProviderAuth"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.artifact.OntologyT10CanonicalStoreContractTest",
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "admissionDecisionUsesClosedDecisionsAndDoesNotAutoApproveDifferentResponses",
+        "rejectsWrongSourceBasisAndMissingCheckpointPayloads",
+        "rejectsHistoricalWrongKindAgainstTheStep05PublisherModuleReference",
+        "installsAllFiveCatalogFilesAndRuntimeReaderUsesTheClosedOntologyKey",
+        "catalogCodecIsCanonicalAndUsesTheConsolidatorRecordStructure",
+        "publishesThreeCanonicalSingleCheckpointFilesAndReopensFreshly",
+        "rendererIsDeterministicEscapedAndKeepsSemanticStatesAndProvenanceVisible",
+        "preservesOriginalRoundFailuresWhileReopeningCandidateResults"
+      ]
+    },
+    {
+      "class": "org.sourceanalysis.app.artifact.OntologyWorkflowIntegrationTest",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "cases": [
+        "reportsIncompletePairScopeWhenOnlyOnePairIsSelectedFromTheFrozenManifest",
+        "queuesBeforeConfigurationAndUsesRealPromptsSchemasAndPairAnswers",
+        "acceptsEmptyPairSelectionAndPublishesAFormalRetainedCatalog",
+        "rejectsWrongQueuedManifestBeforeConfigurationOrProviderAndDoesNotRetry",
+        "executesSingleThenCatalogAndReopensThePersistedOntologyCheckpoints"
+      ]
+    }
+  ]
+}

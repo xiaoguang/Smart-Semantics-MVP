@@ -1,0 +1,371 @@
+{
+  "主题": "请购单录入：第一次阅读识别出了什么",
+  "说明": "从真实第一次阅读回答整理，业务解释与方法、参数、字段、SQL及原答证据一起保留。原答问题继续保留，没有重新采用业务结论。",
+  "本体": [
+    {
+      "名称": "请购单",
+      "角色": "当前处理的业务对象",
+      "含义": "记录一次商品请购业务及其明细。",
+      "属性": [
+        "单据编号",
+        "业务类型",
+        "状态"
+      ],
+      "明细": "请购单明细",
+      "源码判别": {
+        "页面": "PurchaseApplyModal.vue",
+        "类型赋值": [
+          "billMain.type = \"其它\"",
+          "billMain.subType = \"请购单\""
+        ],
+        "表单载荷": "info=JSON.stringify(billMain)，rows=JSON.stringify(detailArr)",
+        "原文位置": "jshERP-web/src/views/bill/modules/PurchaseApplyModal.vue:1-296",
+        "材料区别": "这份完整页面是第一次阅读时已补齐的材料，不能说原入口证据本来就含全部请购表单。"
+      }
+    },
+    {
+      "名称": "请购单明细",
+      "角色": "原答单列的明细对象候选，尚不代表最终应独立成为本体",
+      "归属": "请购单",
+      "含义": "记录请购单中某个商品及其请求数量的一行明细。",
+      "属性": [
+        "单位"
+      ],
+      "相关基础量": [
+        "请购数量"
+      ]
+    },
+    {
+      "名称": "商品",
+      "角色": "被请购的对象",
+      "含义": "提供商品名称、规格、型号等商品特征。",
+      "属性": [
+        "条码"
+      ]
+    },
+    {
+      "名称": "仓库",
+      "角色": "共享库存查询中的关联对象",
+      "含义": "限定库存数量所属的仓储范围。",
+      "说明": "这份回答没有证明请购单保存一定会改变仓库库存。"
+    }
+  ],
+  "关系": [
+    {
+      "起点": "请购单",
+      "关系": "包含",
+      "终点": "请购单明细",
+      "说明": "明细保存所属单据的标识，从而与请购单主记录关联。",
+      "连接字段": {
+        "明细字段": "DepotItem.headerId / jsh_depot_item.header_id",
+        "主单字段": "DepotHead.id",
+        "实参": "saveDetials(rows,headId,\"add\",null,request)",
+        "写入": "depotItem.setHeaderId(headerId) → DepotItemMapperEx.batchInsert"
+      }
+    },
+    {
+      "起点": "请购单明细",
+      "关系": "引用",
+      "终点": "商品",
+      "说明": "明细保存商品及商品扩展记录的标识，说明这一行请购的是什么商品。",
+      "连接字段": {
+        "输入": "rowObj.barCode",
+        "调用": "materialExtendService.getInfoByBarCode(barCode)",
+        "写入": [
+          "MaterialExtend.materialId → DepotItem.materialId → material_id",
+          "MaterialExtend.id → DepotItem.materialExtendId → material_extend_id"
+        ]
+      }
+    }
+  ],
+  "基础量": [
+    {
+      "名称": "请购数量",
+      "归属": "请购单明细",
+      "含义": "这一行商品申请请购多少。",
+      "粒度": "每行请购明细",
+      "单位": "取自明细的商品单位，本回答未确定具体单位。",
+      "边界": "不是已订购数量，也不是已入库数量。",
+      "源码字段": {
+        "页面": "operNumber、unit",
+        "Service": "rowObj.operNumber → DepotItem.operNumber；unit → materialUnit",
+        "数据库": "oper_number、material_unit",
+        "换算": "basicNumber另按基本/副单位比例生成，不能与operNumber混写。"
+      }
+    },
+    {
+      "名称": "基础库存数量",
+      "关联本体": [
+        "商品",
+        "仓库"
+      ],
+      "含义": "指定商品在指定仓库范围内的库存数量。",
+      "范围": "共享库存代码中的候选量，不归入请购单主线。"
+    }
+  ],
+  "指标": [
+    {
+      "名称": "库存数量计算",
+      "关联本体": [
+        "商品",
+        "仓库"
+      ],
+      "业务问题": "指定商品在指定仓库范围内还有多少库存？",
+      "计算说明": "初始库存，加盘点复盘数量变动，加各类入库，减各类出库。",
+      "适用范围": "库存统计，不是请购进度。",
+      "边界": "原答未完整确定单位及换算边界，不能据此判断请购单会产生库存变动。",
+      "源码调用": {
+        "方法": "DepotItemService.getStockByParamWithDepotList(depotList,mId,beginTime,endTime)",
+        "调用": [
+          "materialService.getInitStockByMidAndDepotList(depotList,mId)",
+          "depotItemMapperEx.getStockCheckSumByDepotList(depotList,mId,forceFlag,beginTime,endTime)",
+          "depotItemMapperEx.getStockByParamWithDepotList(depotList,mId,forceFlag,inOutManageFlag,beginTime,endTime)"
+        ],
+        "XML": "共享附件的DepotItemMapperEx.xml保留上述库存语句原文。",
+        "范围": "这是共享库存查询，不据此证明请购保存会改变库存。"
+      }
+    }
+  ],
+  "维度": [
+    {
+      "名称": "请购内容观察",
+      "归属": "请购单明细",
+      "用途": "原答提出按商品条码、商品属性和数量观察请购内容；数量另在基础量中说明。"
+    },
+    {
+      "名称": "仓库范围",
+      "归属": "仓库",
+      "用途": "按当前用户有权限的仓库筛选库存查询范围。"
+    }
+  ],
+  "规则": [
+    {
+      "名称": "单据需要有明细",
+      "归属": "请购单",
+      "原答判断": "至少有一条明细才能继续处理；无明细时拒绝处理。",
+      "源码条件": "rowArr != null 且 rowArr.size()>0",
+      "原答引用": [
+        {
+          "原句": "throw new BusinessRunTimeException(ExceptionConstants.DEPOT_HEAD_ROW_FAILED_CODE,",
+          "源文件": "jshERP-boot/src/main/java/com/jsh/erp/service/DepotItemService.java"
+        }
+      ]
+    },
+    {
+      "名称": "两种来源编号不能同时填写",
+      "归属": "请购单",
+      "原答判断": "关联请购单号与关联订单号不能同时填写；同时填写时拒绝保存。",
+      "边界": "未填写这两种编号，不触发这一项检查；不代表其他保存条件已经满足。",
+      "源码条件": "不得同时存在linkNumber和linkApply",
+      "原答引用": [
+        {
+          "原句": "throw new BusinessRunTimeException(ExceptionConstants.DEPOT_ITEM_EXIST_REPEAT_NO_FAILED_CODE,",
+          "源文件": "jshERP-boot/src/main/java/com/jsh/erp/service/DepotHeadService.java"
+        }
+      ]
+    },
+    {
+      "名称": "商品条码需要有效",
+      "归属": "请购单明细",
+      "原答判断": "条码需要对应未删除的商品扩展记录；查不到时拒绝当前明细处理。",
+      "源码条件": "barCode匹配且deleteFlag不是已删除",
+      "原答引用": [
+        {
+          "原句": "if(materialExtend == null) {\n                    throw new BusinessRunTimeException(ExceptionConstants.MATERIAL_BARCODE_IS_NOT_EXIST_CODE,",
+          "源文件": "jshERP-boot/src/main/java/com/jsh/erp/service/DepotItemService.java"
+        }
+      ]
+    }
+  ],
+  "动作": [
+    {
+      "名称": "保存请购单及明细",
+      "归属": "请购单",
+      "输入": [
+        "单据日期",
+        "单据编号",
+        "商品条码",
+        "数量",
+        "备注",
+        "附件",
+        "明细行"
+      ],
+      "结果": [
+        "请购单记录",
+        "请购单明细记录"
+      ],
+      "边界": "原答还提到共享库存和价格处理，但没有证明它们全部适用于当前请购用途。"
+    }
+  ],
+  "原答问题": [
+    "一条来源关系的起点和终点都指向请购单自身，不能用它说明准确的来源对象，因此没有放入上面的正常关系。",
+    "存在引文、记录引用和数量说明的检查问题；以上内容是初版回答的通俗转述，不表示每条都已通过业务核对。"
+  ],
+  "调用链": [
+    {
+      "阶段": "前端表单校验",
+      "方法": "JEditableTableMixin.handleOk()",
+      "调用": [
+        "getAllTable()",
+        "validateFormAndTables(this.form,tables)",
+        "classifyIntoFormData(allValues)",
+        "request(formData)"
+      ],
+      "位置": "JEditableTableMixin.js:129-149"
+    },
+    {
+      "阶段": "前端组装和发送",
+      "方法": "classifyIntoFormData → JEditableTableMixin.request(formData)",
+      "载荷": "{info: JSON.stringify(billMain), rows: JSON.stringify(detailArr)}",
+      "调用": "httpAction(url,formData,method) → axios({url,method,data:parameter})",
+      "条件": "无model.id用this.url.add和post；有id改用this.url.edit和put。本例后端入口为新增。",
+      "位置": "JEditableTableMixin.js:95-113；manage.js:25-31",
+      "边界": "最终基地址由运行时配置决定，跨端HTTP对应仍为候选；包装函数及其参数是真实已保存内容。"
+    },
+    {
+      "阶段": "Controller接收",
+      "接口": "POST /depotHead/addDepotHeadAndDetail",
+      "方法": "DepotHeadController.addDepotHeadAndDetail(body,request)",
+      "参数": [
+        "body.getInfo() → beanJson",
+        "body.getRows() → rows"
+      ],
+      "调用": "depotHeadService.addDepotHeadAndDetail(beanJson,rows,request)",
+      "位置": "DepotHeadController.java:606-621"
+    },
+    {
+      "阶段": "主单Service",
+      "方法": "DepotHeadService.addDepotHeadAndDetail(beanJson,rows,request)",
+      "解析": "JSONObject.parseObject(beanJson,DepotHead.class) → depotHead",
+      "调用": [
+        "checkExistByRedis(userInfo,depotHead)",
+        "checkIsBillNumberExist(0L,depotHead.getNumber())",
+        "depotHeadMapper.insertSelective(depotHead)",
+        "depotHeadMapper.selectByExample(dhExample)",
+        "depotItemService.saveDetials(rows,headId,\"add\",null,request)"
+      ],
+      "条件": "dhExample按单号且排除已删除主单；查回首条id作为headId。插入前还有来源互斥、账户、金额等条件。",
+      "位置": "DepotHeadService.java:1204-1312",
+      "事务": "方法声明@Transactional；未执行数据库事务验证。"
+    },
+    {
+      "阶段": "明细Service",
+      "方法": "DepotItemService.saveDetials(rows,headerId,actionType,preDepotHead,request)",
+      "本入口参数": "rows,headId,\"add\",null,request",
+      "调用": [
+        "depotHeadMapper.selectByPrimaryKey(headerId)",
+        "deleteOrCancelSerialNumber(actionType,depotHead,headerId)",
+        "deleteDepotItemHeadId(headerId)",
+        "materialExtendService.getInfoByBarCode(barCode)",
+        "depotItemMapperEx.batchInsert(depotItemList)"
+      ],
+      "字段": [
+        "headerId → DepotItem.headerId",
+        "barCode → 查询MaterialExtend → materialId、materialExtendId",
+        "operNumber和unit → operNumber、materialUnit、basicNumber",
+        "linkId → DepotItem.linkId"
+      ],
+      "位置": "DepotItemService.java:380-738"
+    },
+    {
+      "阶段": "MyBatis与SQL",
+      "主表": "DepotHeadMapper.insertSelective(DepotHead record) → DepotHeadMapper.xml#insertSelective → insert into jsh_depot_head",
+      "明细": "DepotItemMapperEx.batchInsert(List<DepotItem> depotItemList) → DepotItemMapperEx.xml#batchInsert → insert into jsh_depot_item",
+      "条件": "主表属性非null才生成列和值；明细foreach collection=\"list\"逐行生成值。",
+      "边界": "Mapper到XML是按命名空间和方法名匹配的候选；没有运行时参数分派或数据库执行。"
+    },
+    {
+      "阶段": "后续处理",
+      "调用": [
+        "updateCurrentStock(depotItem)",
+        "updateCurrentUnitPrice(depotItem)",
+        "updateMaterialExtendPrice(materialExtendId,subType,billType,unitPrice)",
+        "getBillStatusByParam(depotHead,来源编号,\"normal\"或\"apply\")",
+        "changeBillStatus(来源编号,billStatus)",
+        "updateLastDebtByBillId(depotHead.getDebt(),headId)",
+        "updateLastDepositByNumber(depotHead.getLinkNumber())"
+      ],
+      "条件": "各自受单据类型、操作方式、来源和配置控制，不能说所有单据全部执行。",
+      "边界": "部分算法未展开，保留调用及实参，不补写下游SQL。"
+    }
+  ],
+  "源码附件": {
+    "文件": "采购示例-调用与源码.json",
+    "链接": "file:///Users/yexiaoguang/Documents/ErpMock/ontology-from-source/docs/handouts/%E9%87%87%E8%B4%AD%E7%A4%BA%E4%BE%8B-%E8%B0%83%E7%94%A8%E4%B8%8E%E6%BA%90%E7%A0%81.json",
+    "内容": "完整选中源码、方法实参、调用条件及7份完整Mapper XML；正文集中存一份。"
+  },
+  "属性与源码对应": [
+    {
+      "属性": "请购单业务类型",
+      "归属": "请购单",
+      "源码字段": "subType",
+      "数据类型": "String",
+      "证据": [
+        {
+          "源文件": "jshERP-web/src/views/bill/modules/PurchaseApplyModal.vue",
+          "原答引用": "billMain.subType = '请购单'"
+        }
+      ]
+    },
+    {
+      "属性": "请购单状态",
+      "归属": "请购单",
+      "源码字段": "status",
+      "数据类型": "String",
+      "证据": [
+        {
+          "源文件": "jshERP-web/src/views/bill/modules/PurchaseApplyModal.vue",
+          "原答引用": "this.billStatus = '0'"
+        },
+        {
+          "源文件": "jshERP-boot/src/main/java/com/jsh/erp/service/DepotHeadService.java",
+          "原答引用": "if(StringUtil.isEmpty(depotHead.getStatus())) {\n            depotHead.setStatus(BusinessConstants.BILLS_STATUS_UN_AUDIT);\n        }"
+        }
+      ]
+    },
+    {
+      "属性": "商品条码",
+      "归属": "商品",
+      "源码字段": "barCode",
+      "数据类型": "String",
+      "证据": [
+        {
+          "源文件": "jshERP-web/src/views/bill/modules/PurchaseApplyModal.vue",
+          "原答引用": "{ title: '条码', key: 'barCode', width: '12%', type: FormTypes.popupJsh, kind: 'material', multi: true,"
+        },
+        {
+          "源文件": "jshERP-boot/src/main/java/com/jsh/erp/service/MaterialExtendService.java",
+          "原答引用": "example.createCriteria().andBarCodeEqualTo(barCode)"
+        }
+      ]
+    },
+    {
+      "属性": "明细单位",
+      "归属": "请购单明细",
+      "源码字段": "materialUnit",
+      "数据类型": "String",
+      "证据": [
+        {
+          "源文件": "jshERP-boot/src/main/java/com/jsh/erp/service/DepotItemService.java",
+          "原答引用": "depotItem.setMaterialUnit(rowObj.getString(\"unit\"));"
+        },
+        {
+          "源文件": "jshERP-boot/src/main/java/com/jsh/erp/service/DepotItemService.java",
+          "原答引用": "String basicUnit = unitInfo.getBasicUnit();"
+        }
+      ]
+    },
+    {
+      "属性": "请购单编号",
+      "归属": "请购单",
+      "源码字段": "number",
+      "数据类型": "String",
+      "证据": [
+        {
+          "源文件": "jshERP-web/src/views/bill/modules/PurchaseApplyModal.vue",
+          "原答引用": "<a-input placeholder=\"请输入单据编号\" v-decorator.trim=\"[ 'number', validatorRules.number ]\" />"
+        }
+      ]
+    }
+  ]
+}

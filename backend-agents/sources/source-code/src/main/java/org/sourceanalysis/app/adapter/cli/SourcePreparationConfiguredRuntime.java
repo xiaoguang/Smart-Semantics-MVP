@@ -69,6 +69,7 @@ import org.sourceanalysis.app.runtime.SelectedSourceBasisProjector;
 final class SourcePreparationConfiguredRuntime {
 
   private static final String CONFIG_SCHEMA = "source-preparation-config-v1";
+  private static final String SEMANTIC_CONFIG_SCHEMA = "source-preparation-config-with-readiness-and-exclusions";
   private static final String COMMAND_SCHEMA = "source-preparation-command-result-v1";
   private static final String SAVED = "SAVED";
   private static final int PREPARATION_EXIT_WITH_GAPS = 3;
@@ -82,7 +83,7 @@ final class SourcePreparationConfiguredRuntime {
       ObjectNode configuration =
           SourceAnalysisExecution.readConfiguration(configurationPath, new CanonicalJsonCodec());
       JsonNode schema = configuration.get("schemaVersion");
-      return schema != null && schema.isTextual() && CONFIG_SCHEMA.equals(schema.textValue());
+      return schema != null && schema.isTextual() && Set.of(CONFIG_SCHEMA, SEMANTIC_CONFIG_SCHEMA).contains(schema.textValue());
     } catch (RuntimeException ignored) {
       return false;
     }
@@ -133,7 +134,7 @@ final class SourcePreparationConfiguredRuntime {
               configuration.preparationWorkspace().resolve("prepared-source-archive"));
       SourcePreparationReader reader = new SourcePreparationReader(modules, steps, archive);
       SourcePreparationPublisher publisher =
-          new SourcePreparationPublisher(modules, steps, archive, policies);
+          new SourcePreparationPublisher(modules, steps, archive, policies, configuration.publicationFormat());
       SourcePreparationService service =
           SourcePreparationService.production(
               configuration.preparationWorkspace(),
@@ -557,7 +558,8 @@ final class SourcePreparationConfiguredRuntime {
       Path preparationWorkspace,
       Path runStore,
       Path policyRegistry,
-      Path trustedGitExecutable) {
+      Path trustedGitExecutable,
+      SourcePreparationPublisher.PublicationFormat publicationFormat) {
 
     private static Configuration load(Path configurationPath) {
       ObjectNode document =
@@ -565,7 +567,12 @@ final class SourcePreparationConfiguredRuntime {
       requireFields(
           document,
           Set.of("schemaVersion", "source", "exclusions", "limits", "paths", "policyRegistry"));
-      requireText(document, "schemaVersion", CONFIG_SCHEMA);
+      String schema = requiredText(document, "schemaVersion");
+      if (!Set.of(CONFIG_SCHEMA, SEMANTIC_CONFIG_SCHEMA).contains(schema))
+        throw new IllegalArgumentException("source preparation configuration is invalid");
+      var format = SEMANTIC_CONFIG_SCHEMA.equals(schema)
+          ? SourcePreparationPublisher.PublicationFormat.VERIFIED_SOURCE_WITH_READINESS_AND_EXCLUSIONS
+          : SourcePreparationPublisher.PublicationFormat.LEGACY_PREPARED_SOURCE;
       SourceOrigin origin = origin(object(document, "source"));
       List<SourcePreparationTarget> exclusions = targets(array(document, "exclusions"));
       ObjectNode limits = object(document, "limits");
@@ -595,7 +602,8 @@ final class SourcePreparationConfiguredRuntime {
           policyRegistry,
           origin instanceof GitCommitSourceOrigin
               ? gitExecutable(object(document, "source"))
-              : null);
+              : null,
+          format);
     }
 
     private static SourceOrigin origin(ObjectNode source) {

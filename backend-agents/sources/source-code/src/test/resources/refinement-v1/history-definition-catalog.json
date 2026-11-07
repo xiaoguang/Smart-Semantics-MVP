@@ -1,0 +1,98 @@
+{
+  "schemaVersion": "cross-group-experiment-v1",
+  "definitions": [
+    {
+      "key": "d-order",
+      "id": "type-other-2::purchase_order",
+      "kind": "OBJECT_TYPE",
+      "name": "采购订单",
+      "definition": "type='其它'且subType='采购订单'的采购订单主记录，承载供应商、编号、来源关联、金额、结算和状态。",
+      "facts": [
+        {
+          "aspect": "业务类型",
+          "recordKeys": ["ontology-use-local-history-order|entities|/ontology/entities/0"],
+          "scope": "PurchaseOrderModal",
+          "sourceKeys": ["type-other-2::s67"],
+          "statement": "页面将type设置为“其它”、subType设置为“采购订单”。",
+          "rawSourceKeys": ["s67"],
+          "rawRecordKeys": ["r113", "r114", "r115", "r117", "r119"],
+          "unresolvedRecordKeys": []
+        }
+      ],
+      "members": ["ontology-use-local-history-order|entities|/ontology/entities/0"],
+      "memberRefs": [
+        {
+          "recordId": "ontology-use-local-history-order|entities|/ontology/entities/0",
+          "recordKey": "r113",
+          "originalRef": {
+            "taskRef": "ontology-use-local-history-order",
+            "category": "entities",
+            "path": "/ontology/entities/0"
+          }
+        }
+      ]
+    },
+    {
+      "key": "d-receipt",
+      "id": "type-other-2::purchase_receipt",
+      "kind": "OBJECT_TYPE",
+      "name": "采购入库单",
+      "definition": "type='入库'且subType='采购'的采购入库业务主记录，承载供应商、商品、金额、付款、仓库和审核状态。",
+      "facts": [
+        {
+          "aspect": "业务类型",
+          "recordKeys": ["ontology-use-local-history-receipt|entities|/ontology/entities/0"],
+          "scope": "采购入库业务",
+          "sourceKeys": ["type-other-2::s191", "type-other-2::s330"],
+          "statement": "采购入库页面固定设置type为“入库”、subType为“采购”。",
+          "rawSourceKeys": ["s191", "s330"],
+          "rawRecordKeys": ["r98", "r99", "r100", "r101", "r102", "r103", "r104"],
+          "unresolvedRecordKeys": []
+        }
+      ],
+      "members": ["ontology-use-local-history-receipt|entities|/ontology/entities/0"],
+      "memberRefs": [
+        {
+          "recordId": "ontology-use-local-history-receipt|entities|/ontology/entities/0",
+          "recordKey": "r98",
+          "originalRef": {
+            "taskRef": "ontology-use-local-history-receipt",
+            "category": "entities",
+            "path": "/ontology/entities/0"
+          }
+        }
+      ]
+    },
+    {
+      "key": "d-line",
+      "id": "type-other-2::purchase_order_item",
+      "kind": "OBJECT_TYPE",
+      "name": "采购订单明细",
+      "definition": "采购订单下的商品明细行，通过headerId归属订单，承载数量、价格、税费和来源明细。",
+      "facts": [
+        {
+          "aspect": "订单归属",
+          "recordKeys": ["ontology-use-local-history-line|entities|/ontology/entities/0"],
+          "scope": "采购订单明细",
+          "sourceKeys": ["type-other-2::s67", "type-other-2::s69", "type-other-2::s70"],
+          "statement": "明细通过headerId归属采购订单并批量写入jsh_depot_item。",
+          "rawSourceKeys": ["s67", "s69", "s70"],
+          "rawRecordKeys": ["r120", "r121", "r122", "r123", "r124"],
+          "unresolvedRecordKeys": []
+        }
+      ],
+      "members": ["ontology-use-local-history-line|entities|/ontology/entities/0"],
+      "memberRefs": [
+        {
+          "recordId": "ontology-use-local-history-line|entities|/ontology/entities/0",
+          "recordKey": "r120",
+          "originalRef": {
+            "taskRef": "ontology-use-local-history-line",
+            "category": "entities",
+            "path": "/ontology/entities/0"
+          }
+        }
+      ]
+    }
+  ]
+}

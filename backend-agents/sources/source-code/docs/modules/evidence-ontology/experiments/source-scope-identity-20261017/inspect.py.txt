@@ -1,0 +1,70 @@
+"""Experiment-only projection and bounded checks; semantic source review remains separate."""
+import collections,copy,importlib.util,json,sys
+from pathlib import Path
+B=Path(__file__).resolve().parent;stage=sys.argv[1]
+def read(p):return json.loads(p.read_text())
+def write(p,v):p.write_text(json.dumps(v,ensure_ascii=False,indent=2))
+def load(n,p):
+ s=importlib.util.spec_from_file_location(n,p);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+owned=load('scope_inspect_owned',B.parent/'source-owned-facts-20261017/owned_adapter.py');out=B/'business'/stage
+packet=read(out/'logical-reading-packet.json');schema=read(out/'response-schema.json');answer=owned.FLOW.V5.parse_response((out/'response.txt').read_text())
+write(out/'response-parsed.json',answer)
+if stage=='A':
+ local=load('scope_inspect_a',B.parent/'local-subject-ontology-20261017/local_adapter.py');v=local.validate_stage_a(packet,answer,schema)
+ report={'contractValid':v['valid'],'errors':v['errors'],'scopeCount':len(answer.get('scopeObservations',{})),'readingReviewCount':len(answer.get('readingReviews',{})),'subjectCount':sum(len(r['subjects']) for r in answer.get('scopeObservations',{}).values()),'semanticAdmission':'REQUIRES_SOURCE_REVIEW'}
+else:
+ errors=owned.FLOW.V5.V4.BASE._ajv_validate(schema,answer);issues=[];scopes={x['scopeRef']:x for x in packet['sourceDistinctionScopes']};results=answer.get('scopeResults',{});a=packet['observationStageResult'];definitions={};aliases={}
+ for k,r in results.items():
+  if r['decision']=='DEFINE':
+   name=a['scopeObservations'][k]['subjects'][0]['businessLabel'] if r['nameDecision']=='RETAIN' else r['proposedName']
+   definitions[k]={'name':name,**copy.deepcopy(r['definitionBody'])}
+  elif r['decision']=='SAME_ENTITY':aliases[k]=r['representativeScopeRef']
+ for r in answer.get('additionalEntities',[]):
+  if r['localId'] in scopes or r['localId'] in definitions:issues.append({'kind':'DUPLICATE_ENTITY','ref':r['localId']})
+  definitions[r['localId']]=copy.deepcopy(r['definition'])
+ for k,v in aliases.items():
+  if k==v or v in aliases or v not in definitions:issues.append({'kind':'INVALID_SAME_ENTITY','scope':k,'target':v})
+ def resolve(k):return aliases.get(k,k)
+ for k,r in results.items():
+  subjects=a['scopeObservations'][k]['subjects'];d=definitions.get(resolve(k))
+  if any(s['scopeLevel']=='BUSINESS_TYPE' for s in subjects) and d and d.get('modelingKind')=='GENERAL':issues.append({'kind':'SPECIFIC_TO_GENERAL','scope':k})
+ records=[{'sourceScope':copy.deepcopy(s),'interpretationRef':'/scopeResults/'+k,'decision':results[k]['decision'],'entityRef':resolve(k) if resolve(k) in definitions else None} for k,s in scopes.items()]
+ members={k:[r['sourceScope']['scopeRef'] for r in records if r['entityRef']==k] for k in definitions}
+ uses={x['useRef']:x for x in packet['uses']};bindings=[];stages=[]
+ for r in answer.get('sourceBindings',[]):
+  u=uses.get(r['useRef']);bindings.append({**r,'materialRef':u['materialRef'] if u else None})
+ for r in answer.get('valueStages',[]):
+  u=uses.get(r['useRef']);stages.append({**r,'executionContext':u['executionContext'] if u else None})
+ handoffs=[]
+ for task in packet['handoffTasks']:
+  r=answer['handoffResults'][task['sourceScopeRef']]
+  if r['decision'] not in ['ESTABLISHED','SELECTION_ONLY']:continue
+  current=resolve(task['currentScopeRef']);source=resolve(task['sourceScopeRef'])
+  if current not in definitions or source not in definitions:issues.append({'kind':'HANDOFF_ENDPOINT_MISSING','scope':task['sourceScopeRef']})
+  reverse=r['relation']['direction']=='SOURCE_TO_CURRENT'
+  handoffs.append({'localId':'handoff:'+task['sourceScopeRef'],'sourceScopes':task,'decision':r['decision'],'fromEntityRef':source if reverse else current,'toEntityRef':current if reverse else source,**r['relation']})
+ # Inspect explicitly named references; no claim of arbitrary semantic validation.
+ tables={k:{r['localId'] for r in rows} for k,rows in answer['ontology'].items()};tables.update({k:{r['localId'] for r in answer.get(k,[])} for k in ['conditions','sourceBindings','valueStages','quantityComparisons']})
+ targets={'measureRef':'measures','measureRefs':'measures','leftQuantityRef':'measures','rightQuantityRef':'measures','quantityRef':'measures','metricRef':'metrics','dimensionRefs':'dimensions','comparisonRefs':'quantityComparisons','conditionRefs':'conditions','filterConditionRefs':'conditions','applicableConditionRefs':'conditions','childConditionRefs':'conditions','typeDiscriminatorConditionRefs':'conditions','propertyRefs':'properties','actionRefs':'actions','ruleRefs':'rules','stageRefs':'valueStages','sourceBindingRefs':'sourceBindings','selfBindingRefs':'sourceBindings','directInputBindings':'sourceBindings','bindingRef':'sourceBindings'}
+ entity_fields={'baseObjectRef','objectRef','ownerObjectRef','fromEntityRef','toEntityRef','observedObjectRef'};entity_lists={'objectRefs','participantObjectRefs'}
+ def walk(v,path=''):
+  if isinstance(v,dict):
+   for k,x in v.items():
+    where=path+'/'+k
+    if k in targets and x is not None:
+     for n in x if isinstance(x,list) else [x]:
+      if n not in tables.get(targets[k],set()):issues.append({'kind':'UNDEFINED_TYPED_REF','path':where,'ref':n,'category':targets[k]})
+    if k in entity_fields or k in entity_lists:
+     for n in x if isinstance(x,list) else [] if x is None else [x]:
+      if resolve(n) not in definitions:issues.append({'kind':'UNDEFINED_ENTITY_REF','path':where,'ref':n})
+    if (k=='factIndices' or k.endswith('FactIndices')) and isinstance(x,list):
+     if any(not isinstance(n,int) or not 0<=n<len(packet['sourceFacts']) for n in x):issues.append({'kind':'FACT_INDEX_RANGE','path':where})
+    walk(x,where)
+  elif isinstance(v,list):
+   for i,x in enumerate(v):walk(x,path+'/'+str(i))
+ walk(answer)
+ assert [r['sourceScope'] for r in records]==packet['sourceDistinctionScopes']
+ projection={'sourceScopeRecords':records,'definitions':definitions,'memberScopes':members,'handoffRelations':handoffs,'derivedSourceBindings':bindings,'derivedValueStages':stages,'ontology':answer['ontology'],'semanticAdmission':'NOT_ADMITTED_PENDING_SOURCE_REVIEW'}
+ write(out/'program-derived.json',projection)
+ report={'contractValid':not errors,'schemaErrors':errors,'scopeResults':len(results),'decisions':dict(collections.Counter(r['decision'] for r in results.values())),'nameDecisions':dict(collections.Counter(r.get('nameDecision') for r in results.values() if r['decision']=='DEFINE')),'actualDefinitions':len(definitions),'aliases':len(aliases),'handoffCounts':dict(collections.Counter(r['decision'] for r in answer['handoffResults'].values())),'ontologyCounts':{k:len(v) for k,v in answer['ontology'].items()},'explicitIssues':issues,'immutableSourceScopesPreserved':True,'semanticAdmission':'REQUIRES_SOURCE_REVIEW','inspectionLimits':'Named reference families only; no automatic proof of meaning, formula units or branch correctness'}
+write(out/'inspection.json',report);print(json.dumps(report,ensure_ascii=False,indent=2))

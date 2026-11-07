@@ -50,9 +50,12 @@ public record AnalysisStepModuleAddress(
               4,
               "code-reading-materials"),
           AnalysisStepKey.FLOW_INTERPRETATION,
-          Map.of(10, "business-material-builder", 11, "activity-explainer"),
+          Map.of(
+              10, "business-material-builder",
+              11, "activity-explainer",
+              12, "ontology-single-recognizer"),
           AnalysisStepKey.REPOSITORY_KNOWLEDGE,
-          Map.of(1, "business-process-publisher"),
+          Map.of(1, "business-process-publisher", 6, "ontology-catalog-publisher"),
           AnalysisStepKey.NINE_SECTION_DOCUMENT,
           Map.of(1, "business-report-publisher"));
 

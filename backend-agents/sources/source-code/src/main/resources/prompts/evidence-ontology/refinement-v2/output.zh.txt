@@ -1,0 +1,1 @@
+只返回符合 outputJsonSchema 的一个 JSON 对象，不输出未定义字段或解释。逐字引用支持原文；readRequests 和 issues 只描述当前材料中的具体缺口。保留连接顺序和条件的 operationScope；无法确定时使用 UNRESOLVED。

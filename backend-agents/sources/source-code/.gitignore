@@ -2,3 +2,19 @@
 /target/
 .jqwik-database
 .mvn/toolchains.local.xml
+
+# Standalone source checkout: local/generated material stays private.
+**/target/
+**/node_modules/
+**/__pycache__/
+*.class
+*.pyc
+*.log
+.DS_Store
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+*.pfx

@@ -1,0 +1,44 @@
+"""Copy exact experiment artifacts and all frozen dependencies, not credentials."""
+import hashlib
+import json
+from pathlib import Path
+import experiment as e
+
+archive = e.ROOT / 'docs/modules/evidence-ontology/experiments/entity-use-two-stage-20261018'
+archive.mkdir(parents=True, exist_ok=False)
+artifacts = {}
+
+
+def save(source, name, role):
+    source = Path(source)
+    data = source.read_bytes()
+    target = archive / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    artifacts[name] = {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'sourcePath': str(source.resolve()), 'role': role}
+
+
+p = e.HERE / 'business/A'
+for name in ['request.txt', 'input-canonical.json', 'response-schema.json', 'instructions.txt', 'source-text.txt', 'source-coverage.json',
+             'freeze.json', 'preflight.json', 'measurements.json', 'run.json', 'response.txt', 'response-parsed.json', 'inspection.json', 'events.jsonl', 'stderr.txt', 'login-status.txt']:
+    save(p / name, 'A/' + name, 'actual sent task or unmodified answer/diagnostic')
+for name in ['experiment.py', 'run.py', 'test_experiment.py', 'neutral_contract_probe.py', 'archive.py']:
+    save(e.HERE / name, 'scripts/' + name + '.txt', 'exact private experiment implementation; no production migration')
+for name in ['design-frozen.md', 'prompts-frozen.md', 'tests-red.txt', 'tests-green.txt', 'neutral-contract-fixture.json', 'neutral-contract-report.json', 'B-blocked.json', 'semantic-acceptance.json']:
+    save(e.HERE / name, name, 'frozen design, contract-only fixture, or actual assessment; not model input unless stated')
+save(e.HERE / 'provider-preflight/A.json', 'A/provider-preflight.json', 'local state capability and logged-in ChatGPT binding; no credential contents')
+for index, (path, digest) in enumerate(e.read(p / 'freeze.json')['files'].items()):
+    assert e.sha(path) == digest, ('Frozen dependency drift', path)
+    save(path, 'frozen-dependencies/%02d-%s' % (index, Path(path).name), 'exact actual frozen dependency')
+previous = e.ROOT / 'docs/modules/evidence-ontology/experiments/static-semantics-thin-20261018'
+prior = e.read(previous / 'manifest.json')
+for name, item in prior['artifacts'].items():
+    assert e.sha(previous / name) == item['sha256'], ('Previous archive changed', name)
+manifest = {'schemaVersion': 'entity-use-two-stage-experiment-archive-v1', 'status': 'FAILED_A_BLOCKED_B',
+            'sourceWorkspace': str(e.HERE), 'actualBusinessModelTasks': 1, 'BProviderCalls': 0,
+            'old40ArchiveUnchanged': True, 'artifacts': artifacts}
+e.write(archive / 'manifest.json', manifest)
+for name, item in artifacts.items():
+    assert e.sha(archive / name) == item['sha256']
+print(json.dumps({'artifacts': len(artifacts), 'frozenDependencies': len(e.read(p / 'freeze.json')['files']),
+                  'previousArchiveArtifacts': len(prior['artifacts']), 'allHashesMatch': True}, ensure_ascii=False))

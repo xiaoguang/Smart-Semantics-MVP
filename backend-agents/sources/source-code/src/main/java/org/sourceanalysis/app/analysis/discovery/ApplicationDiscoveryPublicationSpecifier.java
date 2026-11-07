@@ -102,16 +102,16 @@ public final class ApplicationDiscoveryPublicationSpecifier {
    */
   public ApplicationDiscoveryReference publishTechnical(
       ApplicationDiscoveryPublicationRequest request,
-      ArtifactReference r0SourceInventory,
-      ArtifactReference r0VerifiedSnapshot) {
-    return publish(request, true, r0SourceInventory, r0VerifiedSnapshot);
+      ArtifactReference preparedSourceInventory,
+      ArtifactReference preparedSourceSnapshot) {
+    return publish(request, true, preparedSourceInventory, preparedSourceSnapshot);
   }
 
   private ApplicationDiscoveryReference publish(
       ApplicationDiscoveryPublicationRequest request,
       boolean technical,
-      ArtifactReference r0SourceInventory,
-      ArtifactReference r0VerifiedSnapshot) {
+      ArtifactReference preparedSourceInventory,
+      ArtifactReference preparedSourceSnapshot) {
     try {
       requireDestination(request.destination());
       ReopenedModulePublication profile =
@@ -144,7 +144,7 @@ public final class ApplicationDiscoveryPublicationSpecifier {
       String applicationProfileId = text(profileBody, "applicationProfileId");
       requireSameApplicationProfile(applicationProfileId, entryBody, mapperBody);
       requireInventoryClosure(
-          request, profile, entries, mapper, technical, r0SourceInventory, r0VerifiedSnapshot);
+          request, profile, entries, mapper, technical, preparedSourceInventory, preparedSourceSnapshot);
       if (technical
           && request
               .destination()
@@ -410,11 +410,11 @@ public final class ApplicationDiscoveryPublicationSpecifier {
       ReopenedModulePublication entries,
       ReopenedModulePublication mapper,
       boolean technical,
-      ArtifactReference r0SourceInventory,
-      ArtifactReference r0VerifiedSnapshot) {
+      ArtifactReference preparedSourceInventory,
+      ArtifactReference preparedSourceSnapshot) {
     if (technical) {
       requireTechnicalInventoryClosure(
-          request, profile, entries, mapper, r0SourceInventory, r0VerifiedSnapshot);
+          request, profile, entries, mapper, preparedSourceInventory, preparedSourceSnapshot);
       return;
     }
     ArtifactReference inventory =
@@ -454,10 +454,10 @@ public final class ApplicationDiscoveryPublicationSpecifier {
       ReopenedModulePublication profile,
       ReopenedModulePublication entries,
       ReopenedModulePublication mapper,
-      ArtifactReference r0SourceInventory,
-      ArtifactReference r0VerifiedSnapshot) {
-    if (r0SourceInventory == null
-        || r0VerifiedSnapshot == null
+      ArtifactReference preparedSourceInventory,
+      ArtifactReference preparedSourceSnapshot) {
+    if (preparedSourceInventory == null
+        || preparedSourceSnapshot == null
         || request.verifiedSourceInventory().publication().address().analysisStepKey()
             != AnalysisStepKey.VERIFIED_SOURCE_INVENTORY) {
       throw new ApplicationDiscoveryException("APPLICATION_DISCOVERY_UPSTREAM_INVALID");
@@ -469,20 +469,22 @@ public final class ApplicationDiscoveryPublicationSpecifier {
             source,
             "source-inventory.jsonl",
             "SOURCE_PREPARATION_INVENTORY",
-            "source-preparation-inventory-v1");
+            org.sourceanalysis.app.analysis.inventory.SourcePreparationPublisher.schemaForPublishedReport(
+                source, "SOURCE_PREPARATION_INVENTORY"));
     ArtifactReference expectedSnapshot =
         exactPayloadReference(
             source,
             "source-preparation-result.json",
             "SOURCE_PREPARATION_RESULT",
-            "source-preparation-result-v1");
-    if (!expectedInventory.equals(r0SourceInventory)
-        || !expectedSnapshot.equals(r0VerifiedSnapshot)) {
+            org.sourceanalysis.app.analysis.inventory.SourcePreparationPublisher.schemaForPublishedReport(
+                source, "SOURCE_PREPARATION_RESULT"));
+    if (!expectedInventory.equals(preparedSourceInventory)
+        || !expectedSnapshot.equals(preparedSourceSnapshot)) {
       throw new ApplicationDiscoveryException("APPLICATION_DISCOVERY_UPSTREAM_INVALID");
     }
     for (ReopenedModulePublication publication : List.of(profile, entries, mapper)) {
-      if (!publication.receipt().upstreamArtifacts().contains(r0SourceInventory)
-          || !publication.receipt().upstreamArtifacts().contains(r0VerifiedSnapshot)) {
+      if (!publication.receipt().upstreamArtifacts().contains(preparedSourceInventory)
+          || !publication.receipt().upstreamArtifacts().contains(preparedSourceSnapshot)) {
         throw new ApplicationDiscoveryException("APPLICATION_DISCOVERY_UPSTREAM_INVALID");
       }
     }

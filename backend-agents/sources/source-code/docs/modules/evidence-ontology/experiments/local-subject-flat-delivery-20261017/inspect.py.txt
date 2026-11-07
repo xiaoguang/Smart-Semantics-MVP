@@ -1,0 +1,43 @@
+"""Read-only post-experiment observations, not a production admission validator."""
+import collections, importlib.util, json
+from pathlib import Path
+B=Path(__file__).resolve().parent
+def read(p):return json.loads(p.read_text())
+p=B.parent/'source-owned-facts-20261017/owned_adapter.py';s=importlib.util.spec_from_file_location('flat_read_only_inspection',p);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+raw=(B/'business/response.txt').read_text();answer=m.FLOW.V5.parse_response(raw)
+schema=read(B/'business/response-schema.json');packet=read(B/'prepared/logical-reading-packet.json')
+errors=m.FLOW.V5.V4.BASE._ajv_validate(schema,answer)
+decisions=answer.get('candidateDecisions',{});kinds=collections.Counter(x.get('candidateDisposition') for x in decisions.values())
+entities={k:v['definition'] for k,v in decisions.items() if isinstance(v.get('definition'),dict)}
+extra=answer.get('additionalEntities',[]);issues=[]
+for row in extra:
+ if row['localId'] in entities:issues.append({'kind':'DUPLICATE_ENTITY_ID','ref':row['localId']})
+ entities[row['localId']]=row['definition']
+aliases={k:v.get('representativeCandidateRef') for k,v in decisions.items() if v.get('candidateDisposition')=='MERGED'}
+for k,v in aliases.items():
+ if v==k or v not in entities or v in aliases:issues.append({'kind':'INVALID_MERGE','candidate':k,'representative':v})
+def exists(v):return v in entities or v in aliases and aliases[v] in entities
+object_fields={'baseObjectRef','objectRef','ownerObjectRef','fromEntityRef','toEntityRef','observedObjectRef'}
+object_lists={'objectRefs','participantObjectRefs'}
+fact_issues=[];fact_sizes=[]
+def visit(x,path=''):
+ if isinstance(x,dict):
+  for k,v in x.items():
+   where=path+'/'+k
+   if k in object_fields and v is not None and not exists(v):issues.append({'kind':'UNDEFINED_ENTITY_REF','path':where,'ref':v})
+   if k in object_lists:
+    for i,ref in enumerate(v):
+     if not exists(ref):issues.append({'kind':'UNDEFINED_ENTITY_REF','path':where+'/'+str(i),'ref':ref})
+   if k=='factIndices' or k.endswith('FactIndices'):
+    fact_sizes.append(len(v))
+    for i,n in enumerate(v):
+     if not isinstance(n,int) or not 0<=n<len(packet['sourceFacts']):fact_issues.append({'path':where+'/'+str(i),'index':n})
+   visit(v,where)
+ elif isinstance(x,list):
+  for i,v in enumerate(x):visit(v,path+'/'+str(i))
+visit(answer)
+ontology=answer.get('ontology',{})
+report={'schemaErrors':errors,'candidateCount':len(decisions),'dispositions':dict(kinds),'actualDefinitions':len(entities),'definitionsById':{k:{n:v.get(n) for n in ['name','modelingKind','meaning','factIndices']} for k,v in entities.items()},'ontologyCounts':{k:len(v) for k,v in ontology.items()},'otherCounts':{k:len(answer.get(k,[])) for k in ['conditions','sourceBindings','valueStages','quantityComparisons','valueSummaries','orderingClaims','unknowns']},'explicitEntityReferenceIssues':issues,'referenceInspectionScope':'Only listed entity fields and merge representatives; other references require review, not all-reference acceptance','outOfRangeFactIssues':fact_issues,'maximumFactIndexArrayLength':max(fact_sizes,default=0),'semanticAdmission':'REQUIRES_SOURCE_REVIEW','oldFormalValidatorCompatibility':'NOT_CLAIMED'}
+(B/'business/response-parsed.json').write_text(json.dumps(answer,ensure_ascii=False,sort_keys=True,separators=(',',':')))
+(B/'inspection.json').write_text(json.dumps(report,ensure_ascii=False,indent=2))
+print(json.dumps({k:v for k,v in report.items() if k!='definitionsById'},ensure_ascii=False,indent=2))

@@ -1,0 +1,72 @@
+{
+  "schemaVersion": "ontology-refinement-catalog-v1",
+  "fixtureKind": "SYNTHETIC_REFINED_EFFECTIVE_CATALOG",
+  "objects": [
+    {
+      "key": "object-document",
+      "kind": "DOCUMENT",
+      "name": "Synthetic stock document",
+      "sourceFacets": [
+        {
+          "facetId": "facet-document",
+          "sourceRecordRef": "synthetic-private-record-document",
+          "definition": {
+            "name": "Synthetic document definition",
+            "meaning": "A synthetic document retained by the refined catalog"
+          },
+          "facts": ["synthetic private raw fact"],
+          "conditions": ["synthetic condition"],
+          "basisRefs": ["synthetic-private-raw"]
+        }
+      ],
+      "detailLineRefs": ["detail-line-1"]
+    },
+    {
+      "key": "object-item",
+      "kind": "OBJECT",
+      "name": "Synthetic stock item",
+      "sourceFacets": [
+        {
+          "facetId": "facet-item",
+          "sourceRecordRef": "synthetic-private-record-item",
+          "definition": {
+            "name": "Synthetic item definition",
+            "meaning": "A synthetic item facet retained through publication"
+          },
+          "facts": ["synthetic item fact"],
+          "conditions": [],
+          "basisRefs": ["synthetic-private-raw"]
+        }
+      ]
+    }
+  ],
+  "detailLines": [
+    {
+      "key": "detail-line-1",
+      "documentRef": "object-document",
+      "kind": "DETAIL_LINE",
+      "name": "Synthetic document line",
+      "quantity": "2"
+    }
+  ],
+  "relations": [
+    {
+      "key": "relation-document-item",
+      "from": "detail-line-1",
+      "to": "object-item",
+      "lineRef": "detail-line-1",
+      "role": "contains",
+      "meaning": "Synthetic document contains the retained item"
+    }
+  ],
+  "issues": [],
+  "isolated": [],
+  "quarantined": [],
+  "rawArtifacts": [
+    {
+      "taskRef": "ontology-use-local-canonical-l",
+      "diagnostic": "SYNTHETIC_PRIVATE_RAW_RETAINED",
+      "rawBytes": "SYNTHETIC_PRIVATE_RAW_BYTES"
+    }
+  ]
+}

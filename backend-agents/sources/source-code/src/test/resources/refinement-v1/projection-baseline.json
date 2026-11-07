@@ -1,0 +1,198 @@
+{
+  "schemaVersion": "ontology-refinement-catalog-v1",
+  "fixtureKind": "SYNTHETIC",
+  "sourceBasis": {
+    "kind": "SYNTHETIC_FIXTURE",
+    "snapshotId": "snapshot:projection-baseline",
+    "sha256": "synthetic-projection-baseline"
+  },
+  "objects": [
+    {
+      "key": "doc-order-001",
+      "kind": "DOCUMENT",
+      "name": "订单",
+      "detailLineRefs": ["line-order-east", "line-order-west"]
+    },
+    {
+      "key": "doc-transfer-001",
+      "kind": "DOCUMENT",
+      "name": "调拨单",
+      "detailLineRefs": ["line-transfer-001"]
+    },
+    {
+      "key": "product-apple",
+      "kind": "PRODUCT",
+      "name": "苹果",
+      "attributes": [
+        {"key": "materialCode", "value": "APPLE-001"},
+        {"key": "unit", "value": "箱"}
+      ]
+    },
+    {
+      "key": "product-apple-copy",
+      "kind": "PRODUCT",
+      "name": "苹果",
+      "attributes": [
+        {"key": "materialCode", "value": "APPLE-001-COPY"},
+        {"key": "unit", "value": "箱"}
+      ]
+    },
+    {"key": "warehouse-east", "kind": "WAREHOUSE", "name": "东仓"},
+    {"key": "warehouse-west", "kind": "WAREHOUSE", "name": "西仓"},
+    {
+      "key": "source-line-east",
+      "kind": "SOURCE_LINE",
+      "name": "来源行A",
+      "sourceRecordRef": "source-record-east"
+    },
+    {
+      "key": "source-line-west",
+      "kind": "SOURCE_LINE",
+      "name": "来源行B",
+      "sourceRecordRef": "source-record-west"
+    },
+    {"key": "quantity-east", "kind": "QUANTITY", "name": "数量A", "value": 3},
+    {"key": "quantity-west", "kind": "QUANTITY", "name": "数量B", "value": 7},
+    {"key": "quantity-transfer", "kind": "QUANTITY", "name": "调拨数量", "value": 2},
+    {
+      "key": "object-roleless",
+      "kind": "UNRESOLVED",
+      "name": "待核对象"
+    }
+  ],
+  "detailLines": [
+    {
+      "key": "line-order-east",
+      "documentRef": "doc-order-001",
+      "productRef": "product-apple",
+      "warehouseRef": "warehouse-east",
+      "sourceLineRef": "source-line-east",
+      "quantityRef": "quantity-east"
+    },
+    {
+      "key": "line-order-west",
+      "documentRef": "doc-order-001",
+      "productRef": "product-apple",
+      "warehouseRef": "warehouse-west",
+      "sourceLineRef": "source-line-west",
+      "quantityRef": "quantity-west"
+    },
+    {
+      "key": "line-transfer-001",
+      "documentRef": "doc-transfer-001",
+      "productRef": "product-apple",
+      "sourceWarehouseRef": "warehouse-east",
+      "targetWarehouseRef": "warehouse-west",
+      "sourceLineRef": "source-line-east",
+      "quantityRef": "quantity-transfer"
+    }
+  ],
+  "relations": [
+    {
+      "key": "rel-order-east-product",
+      "from": "line-order-east",
+      "to": "product-apple",
+      "lineRef": "line-order-east",
+      "role": "PRODUCT",
+      "businessMeaning": "订单明细指向本行商品",
+      "connectionFields": [{"field": "productId"}, {"field": "lineId"}],
+      "constraints": [{"text": "仅对当前订单明细生效"}],
+      "conditions": [{"text": "明细状态为有效"}],
+      "actions": [{"text": "保存订单时保留商品引用"}],
+      "results": [{"text": "订单可按商品追溯"}]
+    },
+    {
+      "key": "rel-order-east-warehouse",
+      "from": "line-order-east",
+      "to": "warehouse-east",
+      "lineRef": "line-order-east",
+      "role": "WAREHOUSE"
+    },
+    {
+      "key": "rel-order-east-source",
+      "from": "line-order-east",
+      "to": "source-line-east",
+      "lineRef": "line-order-east",
+      "role": "SOURCE_LINE"
+    },
+    {
+      "key": "rel-order-east-quantity",
+      "from": "line-order-east",
+      "to": "quantity-east",
+      "lineRef": "line-order-east",
+      "role": "QUANTITY"
+    },
+    {
+      "key": "rel-order-west-product",
+      "from": "line-order-west",
+      "to": "product-apple",
+      "lineRef": "line-order-west",
+      "role": "PRODUCT"
+    },
+    {
+      "key": "rel-order-west-warehouse",
+      "from": "line-order-west",
+      "to": "warehouse-west",
+      "lineRef": "line-order-west",
+      "role": "WAREHOUSE"
+    },
+    {
+      "key": "rel-order-west-source",
+      "from": "line-order-west",
+      "to": "source-line-west",
+      "lineRef": "line-order-west",
+      "role": "SOURCE_LINE"
+    },
+    {
+      "key": "rel-order-west-quantity",
+      "from": "line-order-west",
+      "to": "quantity-west",
+      "lineRef": "line-order-west",
+      "role": "QUANTITY"
+    },
+    {
+      "key": "rel-transfer-source",
+      "from": "line-transfer-001",
+      "to": "warehouse-east",
+      "lineRef": "line-transfer-001",
+      "role": "SOURCE_WAREHOUSE"
+    },
+    {
+      "key": "rel-transfer-target",
+      "from": "line-transfer-001",
+      "to": "warehouse-west",
+      "lineRef": "line-transfer-001",
+      "role": "TARGET_WAREHOUSE"
+    },
+    {
+      "key": "rel-missing-role",
+      "from": "doc-order-001",
+      "to": "object-roleless",
+      "state": "ISOLATED",
+      "missingRole": "WAREHOUSE"
+    }
+  ],
+  "issues": [
+    {
+      "key": "issue-missing-role",
+      "caseId": "issue-missing-role",
+      "category": "BUSINESS",
+      "assessment": "NEEDS_REVIEW",
+      "targetKey": "rel-missing-role",
+      "explanation": "仓库角色缺少可核实的端点"
+    }
+  ],
+  "isolated": [
+    {
+      "key": "rel-missing-role",
+      "kind": "RELATION",
+      "reason": "MISSING_ROLE",
+      "issueRef": "issue-missing-role",
+      "original": {
+        "from": "doc-order-001",
+        "to": "object-roleless",
+        "missingRole": "WAREHOUSE"
+      }
+    }
+  ]
+}

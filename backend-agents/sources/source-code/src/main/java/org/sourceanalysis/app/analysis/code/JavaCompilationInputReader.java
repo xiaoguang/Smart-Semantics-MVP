@@ -109,9 +109,9 @@ final class JavaCompilationInputReader {
       return blocked(problems);
     }
 
-    List<V2ParsedModule> modules = new ArrayList<>();
+    List<MavenBoundModule> modules = new ArrayList<>();
     for (JavaReadinessPreparation.ModuleInput module : compilationInput.modules()) {
-      parseV2Module(module, compilationInput.projectDirectory(), sourceTexts, problems)
+      parseMavenBoundModule(module, compilationInput.projectDirectory(), sourceTexts, problems)
           .ifPresent(modules::add);
     }
     if (!problems.isEmpty()) {
@@ -316,7 +316,7 @@ final class JavaCompilationInputReader {
     }
   }
 
-  private static java.util.Optional<V2ParsedModule> parseV2Module(
+  private static java.util.Optional<MavenBoundModule> parseMavenBoundModule(
       JavaReadinessPreparation.ModuleInput configuredModule,
       Path projectDirectory,
       VerifiedSourceTextSet sourceTexts,
@@ -326,13 +326,13 @@ final class JavaCompilationInputReader {
       modulePath = snapshotRelativePath(configuredModule.modulePath());
       Path moduleProjectDirectory = moduleProjectDirectory(projectDirectory, modulePath);
       byte[] projectPom = verifiedProjectPom(moduleProjectDirectory, modulePath, sourceTexts);
-      byte[] effectivePom = readV2EffectivePom(configuredModule.effectivePomFile());
+      byte[] effectivePom = readEffectivePomEvidence(configuredModule.effectivePomFile());
       Model projectPomModel = mavenModel(projectPom, "project POM");
       Model effectivePomModel = mavenModel(effectivePom, "effective POM");
       requireSameProjectIdentity(projectPomModel, effectivePomModel);
       List<String> sourceRoots =
           List.of(evaluatedSourceRoot(effectivePomModel, moduleProjectDirectory, modulePath));
-      JavaCompilationTarget target = evaluatedV2CompilerTarget(effectivePomModel);
+      JavaCompilationTarget target = evaluatedMavenCompilerTarget(effectivePomModel);
       ClasspathExport classpath =
           classpath(
               configuredModule.classpathFile(),
@@ -345,7 +345,7 @@ final class JavaCompilationInputReader {
         return java.util.Optional.empty();
       }
       return java.util.Optional.of(
-          new V2ParsedModule(
+          new MavenBoundModule(
               modulePath,
               sourceRoots,
               classpath,
@@ -378,7 +378,7 @@ final class JavaCompilationInputReader {
   private static byte[] verifiedProjectPom(
       Path moduleProjectDirectory, String modulePath, VerifiedSourceTextSet sourceTexts)
       throws IOException {
-    byte[] projectPom = readV2ProjectPom(moduleProjectDirectory.resolve("pom.xml"));
+    byte[] projectPom = readProjectPomEvidence(moduleProjectDirectory.resolve("pom.xml"));
     VerifiedSourceTextDocument verifiedPom =
         sourceTexts.documents().stream()
             .filter(document -> modulePomPath(modulePath).equals(document.path()))
@@ -394,23 +394,23 @@ final class JavaCompilationInputReader {
     return projectPom;
   }
 
-  private static byte[] readV2ProjectPom(Path projectPom) throws IOException {
-    return readV2MavenProjectSettingsFile(projectPom, "project POM");
+  private static byte[] readProjectPomEvidence(Path projectPom) throws IOException {
+    return readMavenProjectSettingsEvidence(projectPom, "project POM");
   }
 
-  private static byte[] readV2EffectivePom(Path effectivePom) throws IOException {
-    return readV2MavenProjectSettingsFile(effectivePom, "effective POM");
+  private static byte[] readEffectivePomEvidence(Path effectivePom) throws IOException {
+    return readMavenProjectSettingsEvidence(effectivePom, "effective POM");
   }
 
-  private static byte[] readV2MavenProjectSettingsFile(Path file, String label) throws IOException {
+  private static byte[] readMavenProjectSettingsEvidence(Path file, String label) throws IOException {
     if (!Files.isRegularFile(file)) {
-      throw new IllegalArgumentException("the named Maven " + label + " is unavailable: " + file);
+      throw new IllegalArgumentException("the named Maven " + label + " is unavailable");
     }
     try {
       return Files.readAllBytes(file);
     } catch (IOException unavailable) {
       throw new IllegalArgumentException(
-          "the named Maven " + label + " cannot be read: " + file, unavailable);
+          "the named Maven " + label + " cannot be read", unavailable);
     }
   }
 
@@ -428,13 +428,13 @@ final class JavaCompilationInputReader {
     }
     try {
       Path projectDirectory = absoluteDirectory(text(module, "mavenProjectDirectory"));
-      byte[] projectPom = readRegularFile(projectDirectory.resolve("pom.xml"), "project POM");
+      byte[] projectPom = readRegularFile(projectDirectory.resolve("pom.xml"));
       if (!buildFile.sha256().equals(sha256(projectPom))) {
         throw new IllegalArgumentException("the Maven project POM is not the named R0 build file");
       }
 
       Path effectivePomFile = absolutePath(text(module, "effectivePomFile"));
-      byte[] effectivePom = readRegularFile(effectivePomFile, "effective POM");
+      byte[] effectivePom = readRegularFile(effectivePomFile);
       if (!text(module, "effectivePomSha256").equals(sha256(effectivePom))) {
         throw new IllegalArgumentException("the Maven effective POM digest does not match");
       }
@@ -579,18 +579,18 @@ final class JavaCompilationInputReader {
   }
 
   private static List<JavaCompilationInputModule> deriveSourceModuleDependencies(
-      List<V2ParsedModule> modules, List<JavaCompilationEnvironmentProblem> problems) {
-    Map<MavenCoordinates, List<V2ParsedModule>> modulesByCoordinates = new LinkedHashMap<>();
-    for (V2ParsedModule module : modules) {
+      List<MavenBoundModule> modules, List<JavaCompilationEnvironmentProblem> problems) {
+    Map<MavenCoordinates, List<MavenBoundModule>> modulesByCoordinates = new LinkedHashMap<>();
+    for (MavenBoundModule module : modules) {
       modulesByCoordinates
           .computeIfAbsent(module.mavenSettings().coordinates(), ignored -> new ArrayList<>())
           .add(module);
     }
-    Map<MavenCoordinates, V2ParsedModule> selectedByCoordinates = new LinkedHashMap<>();
-    for (Map.Entry<MavenCoordinates, List<V2ParsedModule>> entry :
+    Map<MavenCoordinates, MavenBoundModule> selectedByCoordinates = new LinkedHashMap<>();
+    for (Map.Entry<MavenCoordinates, List<MavenBoundModule>> entry :
         modulesByCoordinates.entrySet()) {
       if (entry.getValue().size() != 1) {
-        for (V2ParsedModule module : entry.getValue()) {
+        for (MavenBoundModule module : entry.getValue()) {
           projectSettingsProblem(
               module.modulePath(),
               problems,
@@ -607,11 +607,11 @@ final class JavaCompilationInputReader {
     }
 
     List<JavaCompilationInputModule> derived = new ArrayList<>();
-    for (V2ParsedModule module : modules) {
+    for (MavenBoundModule module : modules) {
       List<SourceModuleDependency> edges = new ArrayList<>();
       Set<String> targets = new LinkedHashSet<>();
       for (MavenDirectDependency dependency : module.mavenSettings().directDependencies()) {
-        V2ParsedModule target = selectedByCoordinates.get(dependency.coordinates());
+        MavenBoundModule target = selectedByCoordinates.get(dependency.coordinates());
         if (target == null) {
           continue;
         }
@@ -703,9 +703,9 @@ final class JavaCompilationInputReader {
     return directory;
   }
 
-  private static byte[] readRegularFile(Path file, String label) throws IOException {
+  private static byte[] readRegularFile(Path file) throws IOException {
     if (!Files.isRegularFile(file)) {
-      throw new IllegalArgumentException("the named Maven " + label + " is unavailable: " + file);
+      throw new IllegalArgumentException("a required Maven project-settings file is unavailable");
     }
     return Files.readAllBytes(file);
   }
@@ -771,7 +771,7 @@ final class JavaCompilationInputReader {
     return evaluatedCompilerTarget(effectivePom, false);
   }
 
-  private static JavaCompilationTarget evaluatedV2CompilerTarget(Model effectivePom) {
+  private static JavaCompilationTarget evaluatedMavenCompilerTarget(Model effectivePom) {
     return evaluatedCompilerTarget(effectivePom, true);
   }
 
@@ -1141,7 +1141,7 @@ final class JavaCompilationInputReader {
   private record ParsedModule(
       JavaCompilationInputModule module, MavenProjectSettings mavenSettings) {}
 
-  private record V2ParsedModule(
+  private record MavenBoundModule(
       String modulePath,
       List<String> sourceRoots,
       ClasspathExport classpath,
@@ -1149,7 +1149,7 @@ final class JavaCompilationInputReader {
       JavaCompilationTarget compilationTarget,
       MavenProjectSettings mavenSettings) {
 
-    private V2ParsedModule {
+    private MavenBoundModule {
       modulePath = Objects.requireNonNull(modulePath, "Maven module path");
       sourceRoots = List.copyOf(Objects.requireNonNull(sourceRoots, "Maven source roots"));
       classpath = Objects.requireNonNull(classpath, "Maven classpath export");

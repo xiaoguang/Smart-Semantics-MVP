@@ -51,7 +51,7 @@ class CrossObjectProcessExecutionConfigurationTest {
     String focusQuestion = "原样问题：核对采购入库后的库存回写";
     ModelJobsConfiguration modelJobs = modelJobs();
     RepositoryRunConfiguration configuration = configuration(modelJobs);
-    RepositoryRunStateV3.SavedState materials = savedMaterials(sourceRun);
+    LegacyFlowMaterialRunStateCodec.SavedState materials = savedMaterials(sourceRun);
     ModulePublicationReference activityCheckpoint = activityCheckpoint(sourceRun);
     ProcessDiscoveryRequest readingRequest =
         readingRequest(outputRun, sourceRun, catalogRun, focusQuestion, activityCheckpoint);
@@ -264,8 +264,8 @@ class CrossObjectProcessExecutionConfigurationTest {
         focusQuestion);
   }
 
-  private static RepositoryRunStateV3.SavedState savedMaterials(AnalysisRunId sourceRun) {
-    return new RepositoryRunStateV3.SavedState(
+  private static LegacyFlowMaterialRunStateCodec.SavedState savedMaterials(AnalysisRunId sourceRun) {
+    return new LegacyFlowMaterialRunStateCodec.SavedState(
         sourceRun, null, materialsCheckpoint(sourceRun), null, "v1", "a".repeat(64));
   }
 

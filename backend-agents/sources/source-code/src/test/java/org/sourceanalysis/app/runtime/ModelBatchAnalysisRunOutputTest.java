@@ -320,7 +320,7 @@ class ModelBatchAnalysisRunOutputTest {
       AnalysisRunReference batch = runningRun(store);
       batchId = batch.runId();
       AnalysisRunOutput partial =
-          AnalysisRunOutput.step05Activities(
+          AnalysisRunOutput.codeReadingActivities(
               sourceRun.runId(),
               materialPublication(sourceRun.runId(), AnalysisStepKey.BUSINESS_FLOWS, 'a'),
               modulePublication(batchId, AnalysisStepKey.FLOW_INTERPRETATION, 11, 'b'),
@@ -351,7 +351,7 @@ class ModelBatchAnalysisRunOutputTest {
       AnalysisRunReference processRun = runningRun(store);
       processRunId = processRun.runId();
       expected =
-          AnalysisRunOutput.step05Processes(
+          AnalysisRunOutput.codeReadingProcesses(
               sourceRun.runId(),
               materialPublication(sourceRun.runId(), AnalysisStepKey.BUSINESS_FLOWS, 'a'),
               modulePublication(activityRun.runId(), AnalysisStepKey.FLOW_INTERPRETATION, 11, 'b'),
@@ -393,7 +393,7 @@ class ModelBatchAnalysisRunOutputTest {
       RepositoryAnalysisRunCoordinator coordinator =
           RepositoryAnalysisRunCoordinator.configured(
               request ->
-                  AnalysisRunOutput.step05Activities(
+                  AnalysisRunOutput.codeReadingActivities(
                       sourceRun.runId(),
                       material,
                       modulePublication(

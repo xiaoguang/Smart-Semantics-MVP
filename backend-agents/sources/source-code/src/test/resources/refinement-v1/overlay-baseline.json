@@ -1,0 +1,471 @@
+{
+  "schemaVersion": "ontology-refinement-catalog-v1",
+  "fixtureKind": "SYNTHETIC_OVERLAY_TYPED_PROJECTION",
+  "verifiedSourceReceipts": [
+    {
+      "basisRef": "evidence:add-object",
+      "sourceRef": "synthetic://overlay/object",
+      "quote": "SYNTHETIC raw object receipt",
+      "path": "fixtures/SYNTHETIC/object.java",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "startOffsetUtf16": 0,
+      "lengthUtf16": 28,
+      "verification": "CONTINUOUS_RAW_MATCH",
+      "sourceBasisKey": "SYNTHETIC_SOURCE_BASIS"
+    },
+    {
+      "basisRef": "evidence:add-property",
+      "sourceRef": "synthetic://overlay/property",
+      "quote": "SYNTHETIC raw property receipt",
+      "path": "fixtures/SYNTHETIC/property.java",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "startOffsetUtf16": 0,
+      "lengthUtf16": 30,
+      "verification": "CONTINUOUS_RAW_MATCH",
+      "sourceBasisKey": "SYNTHETIC_SOURCE_BASIS"
+    },
+    {
+      "basisRef": "evidence:add-measure",
+      "sourceRef": "synthetic://overlay/measure",
+      "quote": "SYNTHETIC raw measure receipt",
+      "path": "fixtures/SYNTHETIC/measure.java",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "startOffsetUtf16": 0,
+      "lengthUtf16": 29,
+      "verification": "CONTINUOUS_RAW_MATCH",
+      "sourceBasisKey": "SYNTHETIC_SOURCE_BASIS"
+    },
+    {
+      "basisRef": "evidence:add-independent",
+      "sourceRef": "synthetic://overlay/independent",
+      "quote": "SYNTHETIC raw independent receipt",
+      "path": "fixtures/SYNTHETIC/independent.java",
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "startOffsetUtf16": 0,
+      "lengthUtf16": 33,
+      "verification": "CONTINUOUS_RAW_MATCH",
+      "sourceBasisKey": "SYNTHETIC_SOURCE_BASIS"
+    }
+  ],
+  "objects": [
+    {
+      "key": "obj-alpha",
+      "name": "同名业务对象",
+      "meaning": "alpha meaning mentions obj-beta only as free text",
+      "notes": "文字中的 obj-beta 不是 typed ref",
+      "originalSnapshot": {
+        "kind": "SYNTHETIC",
+        "text": "SYNTHETIC original snapshot mentions obj-beta"
+      },
+      "properties": [
+        {
+          "key": "nested-alpha-property",
+          "name": "alpha nested property",
+          "meaning": "SYNTHETIC alpha nested property",
+          "valueType": "TEXT",
+          "sourceFacets": [
+            {
+              "facetId": "facet-nested-alpha-property",
+              "sourceRecordRef": "source-record-nested-alpha-property",
+              "definition": {
+                "name": "Nested alpha property",
+                "meaning": "SYNTHETIC nested alpha definition"
+              },
+              "facts": ["nested alpha fact"],
+              "conditions": ["nested alpha condition"],
+              "basisRefs": ["evidence:nested-alpha-property"]
+            }
+          ]
+        }
+      ],
+      "sourceFacets": [
+        {
+          "facetId": "facet-alpha-1",
+          "sourceRecordRef": "source-record-alpha-1",
+          "definition": {
+            "name": "Alpha facet",
+            "meaning": "alpha original definition"
+          },
+          "facts": ["alpha fact"],
+          "conditions": ["alpha condition"],
+          "basisRefs": ["evidence:alpha-1"]
+        },
+        {
+          "facetId": "facet-alpha-2",
+          "sourceRecordRef": "source-record-alpha-2",
+          "definition": {
+            "name": "Alpha second facet",
+            "meaning": "alpha second definition"
+          },
+          "facts": ["alpha second fact"],
+          "conditions": ["alpha second condition"],
+          "basisRefs": ["evidence:alpha-2"]
+        }
+      ]
+    },
+    {
+      "key": "obj-beta",
+      "name": "同名业务对象",
+      "meaning": "beta original meaning",
+      "originalSnapshot": {
+        "kind": "SYNTHETIC",
+        "text": "SYNTHETIC beta original snapshot mentions obj-beta"
+      },
+      "properties": [
+        {
+          "key": "nested-beta-property",
+          "name": "beta nested property",
+          "meaning": "SYNTHETIC nested property mentions obj-beta",
+          "valueType": "TEXT",
+          "sourceFacets": [
+            {
+              "facetId": "facet-nested-beta-property",
+              "sourceRecordRef": "source-record-nested-beta-property",
+              "definition": {
+                "name": "Nested beta property",
+                "meaning": "SYNTHETIC nested beta definition"
+              },
+              "facts": ["nested beta fact"],
+              "conditions": ["nested beta condition"],
+              "basisRefs": ["evidence:nested-beta-property"]
+            }
+          ]
+        }
+      ],
+      "sourceFacets": [
+        {
+          "facetId": "facet-beta-1",
+          "sourceRecordRef": "source-record-beta-1",
+          "definition": {
+            "name": "Beta facet",
+            "meaning": "beta original definition"
+          },
+          "facts": ["beta fact"],
+          "conditions": ["beta condition"],
+          "basisRefs": ["evidence:beta-1"]
+        }
+      ]
+    },
+    {
+      "key": "obj-gamma",
+      "name": "独立外围对象",
+      "meaning": "gamma meaning",
+      "sourceFacets": [
+        {
+          "facetId": "facet-gamma-1",
+          "sourceRecordRef": "source-record-gamma-1",
+          "definition": {
+            "name": "Gamma facet",
+            "meaning": "gamma original definition"
+          },
+          "facts": ["gamma fact"],
+          "conditions": ["gamma condition"],
+          "basisRefs": ["evidence:gamma-1"]
+        }
+      ]
+    }
+  ],
+  "properties": [
+    {
+      "key": "prop-total",
+      "name": "总额",
+      "meaning": "原总额",
+      "ownerRef": "obj-alpha",
+      "valueType": "MONEY",
+      "sourceFacets": [
+        {
+          "facetId": "facet-prop-total",
+          "sourceRecordRef": "source-record-prop-total",
+          "definition": {
+            "name": "Total property",
+            "meaning": "original total property"
+          },
+          "facts": ["total fact"],
+          "conditions": ["total condition"],
+          "basisRefs": ["evidence:prop-total"]
+        }
+      ]
+    },
+    {
+      "key": "prop-good",
+      "name": "正确字段",
+      "meaning": "independent correct property",
+      "ownerRef": "obj-alpha",
+      "valueType": "TEXT",
+      "sourceFacets": [
+        {
+          "facetId": "facet-prop-good",
+          "sourceRecordRef": "source-record-prop-good",
+          "definition": {
+            "name": "Good property",
+            "meaning": "independent property"
+          },
+          "facts": ["good fact"],
+          "conditions": ["good condition"],
+          "basisRefs": ["evidence:prop-good"]
+        }
+      ]
+    },
+    {
+      "key": "prop-bad",
+      "name": "坏字段",
+      "meaning": "bad property",
+      "ownerRef": "obj-alpha",
+      "valueType": "TEXT",
+      "sourceFacets": [
+        {
+          "facetId": "facet-prop-bad",
+          "sourceRecordRef": "source-record-prop-bad",
+          "definition": {
+            "name": "Bad property",
+            "meaning": "property with contradictory source"
+          },
+          "facts": ["bad fact"],
+          "conditions": ["bad condition"],
+          "basisRefs": ["evidence:prop-bad"]
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "key": "link-to-beta",
+      "from": "obj-gamma",
+      "to": "obj-beta",
+      "meaning": "typed relation",
+      "propertyRefs": [],
+      "sourceFacets": [
+        {
+          "facetId": "facet-link-to-beta",
+          "sourceRecordRef": "source-record-link-to-beta",
+          "definition": {
+            "name": "Beta relation",
+            "meaning": "typed relation to beta"
+          },
+          "facts": ["relation fact"],
+          "conditions": ["relation condition"],
+          "basisRefs": ["evidence:link-to-beta"]
+        }
+      ]
+    },
+    {
+      "key": "link-good",
+      "from": "obj-alpha",
+      "to": "obj-gamma",
+      "meaning": "independent sibling link",
+      "propertyRefs": [],
+      "sourceFacets": [
+        {
+          "facetId": "facet-link-good",
+          "sourceRecordRef": "source-record-link-good",
+          "definition": {
+            "name": "Good relation",
+            "meaning": "independent sibling relation"
+          },
+          "facts": ["good link fact"],
+          "conditions": ["good link condition"],
+          "basisRefs": ["evidence:link-good"]
+        }
+      ]
+    },
+    {
+      "key": "link-dependent-bad",
+      "from": "obj-alpha",
+      "to": "obj-gamma",
+      "meaning": "depends on bad property",
+      "propertyRefs": ["prop-bad"],
+      "sourceFacets": [
+        {
+          "facetId": "facet-link-dependent-bad",
+          "sourceRecordRef": "source-record-link-dependent-bad",
+          "definition": {
+            "name": "Dependent relation",
+            "meaning": "relation dependent on bad property"
+          },
+          "facts": ["dependent fact"],
+          "conditions": ["dependent condition"],
+          "basisRefs": ["evidence:link-dependent-bad"]
+        }
+      ]
+    }
+  ],
+  "measures": [
+    {
+      "key": "measure-net",
+      "name": "净额",
+      "meaning": "net measure",
+      "ownerRef": "obj-alpha",
+      "quantityKind": "MONETARY_AMOUNT",
+      "sourceFacets": [
+        {
+          "facetId": "facet-measure-net",
+          "sourceRecordRef": "source-record-measure-net",
+          "definition": {
+            "name": "Net measure",
+            "meaning": "net amount"
+          },
+          "facts": ["net fact"],
+          "conditions": ["net condition"],
+          "basisRefs": ["evidence:measure-net"]
+        }
+      ]
+    },
+    {
+      "key": "measure-tax",
+      "name": "税额",
+      "meaning": "tax measure",
+      "ownerRef": "obj-alpha",
+      "quantityKind": "MONETARY_AMOUNT",
+      "sourceFacets": [
+        {
+          "facetId": "facet-measure-tax",
+          "sourceRecordRef": "source-record-measure-tax",
+          "definition": {
+            "name": "Tax measure",
+            "meaning": "tax amount"
+          },
+          "facts": ["tax fact"],
+          "conditions": ["tax condition"],
+          "basisRefs": ["evidence:measure-tax"]
+        }
+      ]
+    },
+    {
+      "key": "measure-owners",
+      "name": "SYNTHETIC 多归属量",
+      "meaning": "SYNTHETIC measure with plural owners",
+      "arbitraryRef": "obj-beta",
+      "owners": ["obj-beta", "obj-gamma"],
+      "quantityKind": "MONETARY_AMOUNT",
+      "sourceFacets": [
+        {
+          "facetId": "facet-measure-owners",
+          "sourceRecordRef": "source-record-measure-owners",
+          "definition": {
+            "name": "Synthetic owners measure",
+            "meaning": "SYNTHETIC original measure definition"
+          },
+          "facts": ["synthetic owners fact"],
+          "conditions": ["synthetic owners condition"],
+          "basisRefs": ["evidence:measure-owners"]
+        }
+      ]
+    }
+  ],
+  "metrics": [
+    {
+      "key": "metric-net",
+      "name": "净额指标",
+      "meaning": "ordered subtraction",
+      "ownerRef": "obj-alpha",
+      "operator": "SUBTRACT",
+      "operands": ["measure-net", "measure-tax"],
+      "operandKinds": ["measures", "measures"],
+      "sourceFacets": [
+        {
+          "facetId": "facet-metric-net",
+          "sourceRecordRef": "source-record-metric-net",
+          "definition": {
+            "name": "Net metric",
+            "meaning": "ordered net calculation"
+          },
+          "facts": ["metric fact"],
+          "conditions": ["metric condition"],
+          "basisRefs": ["evidence:metric-net"]
+        }
+      ]
+    },
+    {
+      "key": "metric-owners",
+      "name": "SYNTHETIC 多归属指标",
+      "meaning": "SYNTHETIC metric with plural owners",
+      "arbitraryRef": "obj-beta",
+      "owners": ["obj-gamma", "obj-beta"],
+      "operator": "SUBTRACT",
+      "operands": ["measure-tax", "measure-net"],
+      "operandKinds": ["measures", "measures"],
+      "sourceFacets": [
+        {
+          "facetId": "facet-metric-owners",
+          "sourceRecordRef": "source-record-metric-owners",
+          "definition": {
+            "name": "Synthetic owners metric",
+            "meaning": "SYNTHETIC original metric definition"
+          },
+          "facts": ["synthetic metric fact"],
+          "conditions": ["synthetic metric condition"],
+          "basisRefs": ["evidence:metric-owners"]
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "key": "action-owners",
+      "name": "SYNTHETIC 多归属动作",
+      "meaning": "SYNTHETIC action with plural owners",
+      "arbitraryRef": "obj-beta",
+      "owners": ["obj-beta", "obj-gamma"],
+      "sourceFacets": [
+        {
+          "facetId": "facet-action-owners",
+          "sourceRecordRef": "source-record-action-owners",
+          "definition": {
+            "name": "Synthetic owners action",
+            "meaning": "SYNTHETIC original action definition"
+          },
+          "facts": ["synthetic action fact"],
+          "conditions": ["synthetic action condition"],
+          "basisRefs": ["evidence:action-owners"]
+        }
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "key": "rule-applies",
+      "name": "SYNTHETIC 多适用规则",
+      "meaning": "SYNTHETIC rule with appliesTo array",
+      "arbitraryRef": "obj-beta",
+      "appliesTo": ["obj-gamma", "obj-beta"],
+      "sourceFacets": [
+        {
+          "facetId": "facet-rule-applies",
+          "sourceRecordRef": "source-record-rule-applies",
+          "definition": {
+            "name": "Synthetic appliesTo rule",
+            "meaning": "SYNTHETIC original rule definition"
+          },
+          "facts": ["synthetic rule fact"],
+          "conditions": ["synthetic rule condition"],
+          "basisRefs": ["evidence:rule-applies"]
+        }
+      ]
+    }
+  ],
+  "effects": [
+    {
+      "key": "effect-targets",
+      "name": "SYNTHETIC 多目标效果",
+      "meaning": "SYNTHETIC effect with targets array",
+      "arbitraryRef": "obj-beta",
+      "targets": ["obj-beta", "obj-gamma"],
+      "sourceFacets": [
+        {
+          "facetId": "facet-effect-targets",
+          "sourceRecordRef": "source-record-effect-targets",
+          "definition": {
+            "name": "Synthetic targets effect",
+            "meaning": "SYNTHETIC original effect definition"
+          },
+          "facts": ["synthetic effect fact"],
+          "conditions": ["synthetic effect condition"],
+          "basisRefs": ["evidence:effect-targets"]
+        }
+      ]
+    }
+  ],
+  "quarantined": [],
+  "issues": [],
+  "counts": {}
+}

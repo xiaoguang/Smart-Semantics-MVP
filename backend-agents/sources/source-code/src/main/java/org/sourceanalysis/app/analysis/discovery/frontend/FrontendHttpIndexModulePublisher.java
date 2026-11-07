@@ -48,9 +48,7 @@ public final class FrontendHttpIndexModulePublisher {
   public static final String FILE_NAME = "frontend-http-index.jsonl";
   public static final String ARTIFACT_TYPE = "APPLICATION_DISCOVERY_FRONTEND_HTTP_INDEX";
   public static final String SCHEMA_VERSION = "frontend-http-index-v1";
-  public static final String V2_SCHEMA_VERSION = "frontend-http-index-v2";
   private static final String MODULE_VERSION = "v1";
-  private static final String V2_MODULE_VERSION = "v2";
   private static final Set<String> RECORD_TYPES =
       Set.of(
           "HEADER",
@@ -74,69 +72,30 @@ public final class FrontendHttpIndexModulePublisher {
 
   /** Installs one complete module-6 index owned by R1 while retaining its exact R0 basis. */
   public ModulePublicationReference publish(
-      AnalysisStepModuleAddress module6R1,
-      SelectedSourceBasis r0Basis,
-      ArtifactControls r1Controls,
+      AnalysisStepModuleAddress frontendIndexAddress,
+      SelectedSourceBasis sourceBasis,
+      ArtifactControls collectionControls,
       FrontendHttpIndex index) {
-    return publish(
-        module6R1, r0Basis, r1Controls, index, SCHEMA_VERSION, MODULE_VERSION, true, false);
-  }
-
-  /** Installs the independent R1 index without v1's backend-derived {@code ENTRY_LINK} records. */
-  public ModulePublicationReference publishV2(
-      AnalysisStepModuleAddress module6R1,
-      SelectedSourceBasis r0Basis,
-      ArtifactControls r1Controls,
-      FrontendHttpIndex index) {
-    return publish(
-        module6R1, r0Basis, r1Controls, index, V2_SCHEMA_VERSION, V2_MODULE_VERSION, false, true);
-  }
-
-  private ModulePublicationReference publish(
-      AnalysisStepModuleAddress module6R1,
-      SelectedSourceBasis r0Basis,
-      ArtifactControls r1Controls,
-      FrontendHttpIndex index,
-      String schemaVersion,
-      String moduleVersion,
-      boolean includeEntryLinks,
-      boolean includeSupportingSourceUnits) {
     try {
-      requireDestination(module6R1);
-      Objects.requireNonNull(r0Basis, "R0 source basis");
-      Objects.requireNonNull(r1Controls, "R1 artifact controls");
+      requireDestination(frontendIndexAddress);
+      Objects.requireNonNull(sourceBasis, "R0 source basis");
+      Objects.requireNonNull(collectionControls, "R1 artifact controls");
       Objects.requireNonNull(index, "frontend HTTP index");
-      CanonicalModulePayload payload =
-          payload(
-              module6R1,
-              r0Basis,
-              r1Controls,
-              index,
-              schemaVersion,
-              includeEntryLinks,
-              includeSupportingSourceUnits);
-      if (!parse(
-              payload.canonicalUtf8(),
-              module6R1,
-              r0Basis,
-              r1Controls,
-              schemaVersion,
-              includeEntryLinks,
-              includeSupportingSourceUnits)
-          .equals(includeEntryLinks ? index : withoutEntryLinks(index))) {
+      CanonicalModulePayload payload = payload(frontendIndexAddress, sourceBasis, collectionControls, index);
+      if (!parse(payload.canonicalUtf8(), frontendIndexAddress, sourceBasis, collectionControls).equals(index)) {
         throw invalid();
       }
       var installed =
           modules.install(
               new ModuleInstallRequest(
-                  module6R1,
-                  moduleVersion,
-                  upstream(r0Basis, r1Controls),
-                  r1Controls,
+                  frontendIndexAddress,
+                  MODULE_VERSION,
+                  upstream(sourceBasis, collectionControls),
+                  collectionControls,
                   ModuleCompletionStatus.SUCCEEDED,
                   List.of(),
                   List.of(payload)));
-      if (!installed.reference().address().equals(module6R1)) {
+      if (!installed.reference().address().equals(frontendIndexAddress)) {
         throw invalid();
       }
       return installed.reference();
@@ -150,80 +109,36 @@ public final class FrontendHttpIndexModulePublisher {
   /** Fresh-reopens a module-6 index after proving its R1 owner, R0 source basis, and controls. */
   public FrontendHttpIndex reopen(
       ModulePublicationReference reference,
-      AnalysisRunId expectedR1,
-      SelectedSourceBasis expectedR0Basis,
-      ArtifactControls expectedR1Controls) {
-    return reopen(
-        reference,
-        expectedR1,
-        expectedR0Basis,
-        expectedR1Controls,
-        SCHEMA_VERSION,
-        MODULE_VERSION,
-        true,
-        false);
-  }
-
-  /** Reopens only the independent v2 index; it never synthesizes historical entry links. */
-  public FrontendHttpIndex reopenV2(
-      ModulePublicationReference reference,
-      AnalysisRunId expectedR1,
-      SelectedSourceBasis expectedR0Basis,
-      ArtifactControls expectedR1Controls) {
-    return reopen(
-        reference,
-        expectedR1,
-        expectedR0Basis,
-        expectedR1Controls,
-        V2_SCHEMA_VERSION,
-        V2_MODULE_VERSION,
-        false,
-        true);
-  }
-
-  private FrontendHttpIndex reopen(
-      ModulePublicationReference reference,
-      AnalysisRunId expectedR1,
-      SelectedSourceBasis expectedR0Basis,
-      ArtifactControls expectedR1Controls,
-      String schemaVersion,
-      String moduleVersion,
-      boolean includeEntryLinks,
-      boolean includeSupportingSourceUnits) {
+      AnalysisRunId expectedCollectionRun,
+      SelectedSourceBasis expectedSourceBasis,
+      ArtifactControls expectedCollectionControls) {
     try {
       Objects.requireNonNull(reference, "frontend HTTP index publication");
-      Objects.requireNonNull(expectedR1, "expected R1 run");
-      Objects.requireNonNull(expectedR0Basis, "expected R0 source basis");
-      Objects.requireNonNull(expectedR1Controls, "expected R1 artifact controls");
+      Objects.requireNonNull(expectedCollectionRun, "expected R1 run");
+      Objects.requireNonNull(expectedSourceBasis, "expected R0 source basis");
+      Objects.requireNonNull(expectedCollectionControls, "expected R1 artifact controls");
       if (!(reference.address() instanceof AnalysisStepModuleAddress address)) {
         throw invalid();
       }
       requireDestination(address);
-      if (!address.runId().equals(expectedR1)) {
+      if (!address.runId().equals(expectedCollectionRun)) {
         throw invalid();
       }
       ReopenedModulePublication reopened = modules.reopen(reference);
       if (!reopened.reference().equals(reference)
           || !reopened.receipt().address().equals(address)
-          || !moduleVersion.equals(reopened.receipt().moduleVersion())
-          || !reopened.receipt().controls().equals(expectedR1Controls)
+          || !MODULE_VERSION.equals(reopened.receipt().moduleVersion())
+          || !reopened.receipt().controls().equals(expectedCollectionControls)
           || reopened.receipt().status() != ModuleCompletionStatus.SUCCEEDED
           || !reopened.receipt().gapRefs().isEmpty()
           || !reopened
               .receipt()
               .upstreamArtifacts()
-              .equals(upstream(expectedR0Basis, expectedR1Controls))) {
+              .equals(upstream(expectedSourceBasis, expectedCollectionControls))) {
         throw invalid();
       }
-      VerifiedCanonicalPayload payload = onlyPayload(reopened, schemaVersion);
-      return parse(
-          payload.canonicalUtf8(),
-          address,
-          expectedR0Basis,
-          expectedR1Controls,
-          schemaVersion,
-          includeEntryLinks,
-          includeSupportingSourceUnits);
+      VerifiedCanonicalPayload payload = onlyPayload(reopened);
+      return parse(payload.canonicalUtf8(), address, expectedSourceBasis, expectedCollectionControls);
     } catch (FrontendHttpDiscoveryException failure) {
       throw failure;
     } catch (RuntimeException failure) {
@@ -235,15 +150,11 @@ public final class FrontendHttpIndexModulePublisher {
       AnalysisStepModuleAddress address,
       SelectedSourceBasis basis,
       ArtifactControls controls,
-      FrontendHttpIndex index,
-      String schemaVersion,
-      boolean includeEntryLinks,
-      boolean includeSupportingSourceUnits) {
+      FrontendHttpIndex index) {
     StringBuilder content = new StringBuilder();
-    for (RecordLine record :
-        records(address, basis, controls, index, includeEntryLinks, includeSupportingSourceUnits)) {
+    for (RecordLine record : records(address, basis, controls, index)) {
       ObjectNode line = MAPPER.createObjectNode();
-      line.put("schemaVersion", schemaVersion);
+      line.put("schemaVersion", SCHEMA_VERSION);
       line.put("recordType", record.type());
       line.put("key", record.key());
       line.set("payload", record.payload());
@@ -256,7 +167,7 @@ public final class FrontendHttpIndexModulePublisher {
         ImmutableBytes.copyOf(content.toString().getBytes(StandardCharsets.UTF_8));
     String prefix =
         modules
-            .resolveArtifactPolicy(new ArtifactPolicyKey(ARTIFACT_TYPE, schemaVersion))
+            .resolveArtifactPolicy(new ArtifactPolicyKey(ARTIFACT_TYPE, SCHEMA_VERSION))
             .artifactIdPrefix();
     ArtifactId id =
         ArtifactId.parse(
@@ -265,13 +176,13 @@ public final class FrontendHttpIndexModulePublisher {
                 + sha256(
                     concatenate(
                         frame("canonical-jsonl-artifact-id-v1"),
-                        frame(schemaVersion),
+                        frame(SCHEMA_VERSION),
                         frame(ARTIFACT_TYPE),
                         frame(bytes.copyToByteArray()))));
     return new CanonicalModulePayload(
         FILE_NAME,
         ARTIFACT_TYPE,
-        schemaVersion,
+        SCHEMA_VERSION,
         id,
         CanonicalMediaType.APPLICATION_X_NDJSON,
         bytes);
@@ -281,10 +192,8 @@ public final class FrontendHttpIndexModulePublisher {
       AnalysisStepModuleAddress address,
       SelectedSourceBasis basis,
       ArtifactControls controls,
-      FrontendHttpIndex index,
-      boolean includeEntryLinks,
-      boolean includeSupportingSourceUnits) {
-    validateIndex(index, includeEntryLinks, includeSupportingSourceUnits);
+      FrontendHttpIndex index) {
+    validateIndex(index);
     List<RecordLine> records = new ArrayList<>();
     ObjectNode header = MAPPER.createObjectNode();
     header.set("moduleAddress", addressNode(address));
@@ -299,7 +208,7 @@ public final class FrontendHttpIndexModulePublisher {
     for (FrontendConfigurationFileRecord file : index.configurationFiles()) {
       records.add(new RecordLine("CONFIGURATION_FILE", file.path(), MAPPER.valueToTree(file)));
     }
-    for (SourceUnit unit : sourceUnits(index, includeSupportingSourceUnits)) {
+    for (SourceUnit unit : sourceUnits(index)) {
       records.add(new RecordLine("SOURCE_UNIT", unit.key(), unit.node()));
     }
     for (ComponentUse use : componentUses(index)) {
@@ -308,10 +217,8 @@ public final class FrontendHttpIndexModulePublisher {
     for (FrontendHttpRequestRecord request : index.requests()) {
       records.add(new RecordLine("HTTP_REQUEST", request.requestId(), MAPPER.valueToTree(request)));
     }
-    if (includeEntryLinks) {
-      for (FrontendEntryLinkRecord link : index.entryLinks()) {
-        records.add(new RecordLine("ENTRY_LINK", link.requestId(), MAPPER.valueToTree(link)));
-      }
+    for (FrontendEntryLinkRecord link : index.entryLinks()) {
+      records.add(new RecordLine("ENTRY_LINK", link.requestId(), MAPPER.valueToTree(link)));
     }
     for (int indexPosition = 0; indexPosition < index.diagnostics().size(); indexPosition++) {
       records.add(
@@ -327,11 +234,8 @@ public final class FrontendHttpIndexModulePublisher {
       ImmutableBytes bytes,
       AnalysisStepModuleAddress expectedAddress,
       SelectedSourceBasis expectedBasis,
-      ArtifactControls expectedControls,
-      String schemaVersion,
-      boolean includeEntryLinks,
-      boolean includeSupportingSourceUnits) {
-    List<RecordLine> lines = lines(bytes, schemaVersion, includeEntryLinks);
+      ArtifactControls expectedControls) {
+    List<RecordLine> lines = lines(bytes);
     RecordLine header = only(lines, "HEADER");
     requireHeader(header.payload(), expectedAddress, expectedBasis, expectedControls);
     List<FrontendSourceFileDisposition> files =
@@ -340,28 +244,18 @@ public final class FrontendHttpIndexModulePublisher {
         typed(lines, "CONFIGURATION_FILE", FrontendConfigurationFileRecord.class);
     List<FrontendHttpRequestRecord> requests =
         typed(lines, "HTTP_REQUEST", FrontendHttpRequestRecord.class);
-    List<FrontendEntryLinkRecord> links =
-        includeEntryLinks ? typed(lines, "ENTRY_LINK", FrontendEntryLinkRecord.class) : List.of();
+    List<FrontendEntryLinkRecord> links = typed(lines, "ENTRY_LINK", FrontendEntryLinkRecord.class);
     List<FrontendDiagnosticRecord> diagnostics =
         typed(lines, "DIAGNOSTIC", FrontendDiagnosticRecord.class);
-    List<FrontendSupportingSourceUnit> supportingSourceUnits =
-        supportingSourceUnits(lines, requests, includeSupportingSourceUnits);
     FrontendHttpIndex result =
         new FrontendHttpIndex(
-            files,
-            requests,
-            links,
-            diagnostics,
-            status(header.payload()),
-            configurationFiles,
-            supportingSourceUnits);
-    validateIndex(result, includeEntryLinks, includeSupportingSourceUnits);
-    requireDerivedRecords(lines, result, includeSupportingSourceUnits);
+            files, requests, links, diagnostics, status(header.payload()), configurationFiles);
+    validateIndex(result);
+    requireDerivedRecords(lines, result);
     return result;
   }
 
-  private List<RecordLine> lines(
-      ImmutableBytes bytes, String schemaVersion, boolean includeEntryLinks) {
+  private List<RecordLine> lines(ImmutableBytes bytes) {
     String content = strictUtf8(bytes.copyToByteArray());
     if (content.isEmpty() || !content.endsWith("\n")) {
       throw invalid();
@@ -382,8 +276,8 @@ public final class FrontendHttpIndexModulePublisher {
       requireFields(line, Set.of("schemaVersion", "recordType", "key", "payload"));
       String type = text(line, "recordType");
       String key = text(line, "key");
-      if (!schemaVersion.equals(text(line, "schemaVersion"))
-          || !recordTypes(includeEntryLinks).contains(type)
+      if (!SCHEMA_VERSION.equals(text(line, "schemaVersion"))
+          || !RECORD_TYPES.contains(type)
           || !(line.get("payload") instanceof ObjectNode payload)
           || !identities.add(type + "\u0000" + key)) {
         throw invalid();
@@ -414,12 +308,11 @@ public final class FrontendHttpIndexModulePublisher {
     }
   }
 
-  private static void requireDerivedRecords(
-      List<RecordLine> lines, FrontendHttpIndex index, boolean includeSupportingSourceUnits) {
+  private static void requireDerivedRecords(List<RecordLine> lines, FrontendHttpIndex index) {
     List<RecordLine> actualUnits =
         lines.stream().filter(line -> line.type().equals("SOURCE_UNIT")).toList();
     List<RecordLine> expectedUnits =
-        sourceUnits(index, includeSupportingSourceUnits).stream()
+        sourceUnits(index).stream()
             .map(unit -> new RecordLine("SOURCE_UNIT", unit.key(), unit.node()))
             .toList();
     List<RecordLine> actualUses =
@@ -433,8 +326,7 @@ public final class FrontendHttpIndexModulePublisher {
     }
   }
 
-  private static void validateIndex(
-      FrontendHttpIndex index, boolean includeEntryLinks, boolean includeSupportingSourceUnits) {
+  private static void validateIndex(FrontendHttpIndex index) {
     Map<String, String> files = new HashMap<>();
     for (FrontendSourceFileDisposition file : index.files()) {
       if (files.put(file.path(), file.sourceSha256()) != null) {
@@ -471,23 +363,8 @@ public final class FrontendHttpIndexModulePublisher {
         throw invalid();
       }
     }
-    if ((includeEntryLinks && !linkRequestIds.equals(requestIds))
-        || (!includeEntryLinks && !linkRequestIds.isEmpty())) {
+    if (!linkRequestIds.equals(requestIds)) {
       throw invalid();
-    }
-    if (!includeSupportingSourceUnits && !index.supportingSourceUnits().isEmpty()) {
-      throw invalid();
-    }
-    Map<String, SourceUnit> wrapperUnits = sourceUnitMap(index.requests());
-    Set<String> supportingUnitKeys = new HashSet<>();
-    for (FrontendSupportingSourceUnit supportingUnit : index.supportingSourceUnits()) {
-      if (!supportingUnit.sourceSha256().equals(files.get(supportingUnit.sourcePath()))) {
-        throw invalid();
-      }
-      SourceUnit sourceUnit = SourceUnit.from(supportingUnit);
-      if (!supportingUnitKeys.add(sourceUnit.key()) || wrapperUnits.containsKey(sourceUnit.key())) {
-        throw invalid();
-      }
     }
     for (FrontendDiagnosticRecord diagnostic : index.diagnostics()) {
       if (!diagnostic.sourceSha256().equals(sources.get(diagnostic.sourcePath()))
@@ -497,24 +374,9 @@ public final class FrontendHttpIndexModulePublisher {
     }
   }
 
-  private static List<SourceUnit> sourceUnits(
-      FrontendHttpIndex index, boolean includeSupportingSourceUnits) {
-    Map<String, SourceUnit> units = sourceUnitMap(index.requests());
-    if (includeSupportingSourceUnits) {
-      for (FrontendSupportingSourceUnit supportingUnit : index.supportingSourceUnits()) {
-        SourceUnit unit = SourceUnit.from(supportingUnit);
-        SourceUnit previous = units.putIfAbsent(unit.key(), unit);
-        if (previous != null && !previous.equals(unit)) {
-          throw invalid();
-        }
-      }
-    }
-    return List.copyOf(units.values());
-  }
-
-  private static Map<String, SourceUnit> sourceUnitMap(List<FrontendHttpRequestRecord> requests) {
+  private static List<SourceUnit> sourceUnits(FrontendHttpIndex index) {
     Map<String, SourceUnit> units = new LinkedHashMap<>();
-    for (FrontendHttpRequestRecord request : requests) {
+    for (FrontendHttpRequestRecord request : index.requests()) {
       for (FrontendWrapperCall wrapper : request.wrapperPath()) {
         SourceUnit unit = SourceUnit.from(wrapper);
         SourceUnit previous = units.putIfAbsent(unit.key(), unit);
@@ -523,53 +385,7 @@ public final class FrontendHttpIndexModulePublisher {
         }
       }
     }
-    return units;
-  }
-
-  private static List<FrontendSupportingSourceUnit> supportingSourceUnits(
-      List<RecordLine> lines,
-      List<FrontendHttpRequestRecord> requests,
-      boolean includeSupportingSourceUnits) {
-    Map<String, SourceUnit> wrapperUnits = sourceUnitMap(requests);
-    Map<String, FrontendSupportingSourceUnit> supportingUnits = new LinkedHashMap<>();
-    for (RecordLine line : lines) {
-      if (!line.type().equals("SOURCE_UNIT")) {
-        continue;
-      }
-      FrontendSupportingSourceUnit supportingUnit = readSupportingSourceUnit(line.payload());
-      SourceUnit sourceUnit = SourceUnit.from(supportingUnit);
-      if (!line.key().equals(sourceUnit.key())) {
-        throw invalid();
-      }
-      SourceUnit wrapper = wrapperUnits.get(sourceUnit.key());
-      if (wrapper != null) {
-        if (!wrapper.equals(sourceUnit)) {
-          throw invalid();
-        }
-        continue;
-      }
-      if (!includeSupportingSourceUnits
-          || supportingUnits.putIfAbsent(sourceUnit.key(), supportingUnit) != null) {
-        throw invalid();
-      }
-    }
-    return List.copyOf(supportingUnits.values());
-  }
-
-  private static FrontendSupportingSourceUnit readSupportingSourceUnit(ObjectNode payload) {
-    requireFields(
-        payload, Set.of("sourcePath", "sourceSha256", "sourceUnitRange", "sourceUnitKind"));
-    FrontendWrapperCall.SourceUnitKind kind;
-    try {
-      kind = FrontendWrapperCall.SourceUnitKind.valueOf(text(payload, "sourceUnitKind"));
-    } catch (IllegalArgumentException invalidKind) {
-      throw invalid();
-    }
-    return new FrontendSupportingSourceUnit(
-        text(payload, "sourcePath"),
-        text(payload, "sourceSha256"),
-        convert(payload.get("sourceUnitRange"), SourceRange.class),
-        kind);
+    return List.copyOf(units.values());
   }
 
   private static List<ComponentUse> componentUses(FrontendHttpIndex index) {
@@ -583,10 +399,10 @@ public final class FrontendHttpIndexModulePublisher {
   }
 
   private static List<ArtifactReference> upstream(
-      SelectedSourceBasis r0Basis, ArtifactControls r1Controls) {
+      SelectedSourceBasis sourceBasis, ArtifactControls collectionControls) {
     Map<String, ArtifactReference> references = new LinkedHashMap<>();
-    if (r0Basis.kind() == SelectedSourceBasis.Kind.PREPARED_V1) {
-      PreparedSourceReference prepared = r0Basis.preparedSource();
+    if (sourceBasis.kind() == SelectedSourceBasis.Kind.PREPARED_V1) {
+      PreparedSourceReference prepared = sourceBasis.preparedSource();
       putReference(references, prepared.schemaBundleRef());
       putReference(
           references,
@@ -594,15 +410,15 @@ public final class FrontendHttpIndexModulePublisher {
               prepared.artifactPolicyRegistryRef().artifactId(),
               prepared.artifactPolicyRegistryRef().sha256()));
     } else {
-      SourceRegistrationReference legacy = r0Basis.legacyCapture();
+      SourceRegistrationReference legacy = sourceBasis.legacyCapture();
       putReference(references, legacy.snapshotManifestRef());
       putReference(references, legacy.captureReceiptRef());
     }
     putReference(
         references,
         new ArtifactReference(
-            r1Controls.artifactPolicyRegistryRef().artifactId(),
-            r1Controls.artifactPolicyRegistryRef().sha256()));
+            collectionControls.artifactPolicyRegistryRef().artifactId(),
+            collectionControls.artifactPolicyRegistryRef().sha256()));
     return references.values().stream()
         .sorted(
             java.util.Comparator.comparing(
@@ -619,15 +435,14 @@ public final class FrontendHttpIndexModulePublisher {
     }
   }
 
-  private static VerifiedCanonicalPayload onlyPayload(
-      ReopenedModulePublication reopened, String schemaVersion) {
+  private static VerifiedCanonicalPayload onlyPayload(ReopenedModulePublication reopened) {
     if (reopened.payloads().size() != 1) {
       throw invalid();
     }
     VerifiedCanonicalPayload payload = reopened.payloads().get(0);
     if (!FILE_NAME.equals(payload.descriptor().fileName())
         || !ARTIFACT_TYPE.equals(payload.descriptor().artifactType())
-        || !schemaVersion.equals(payload.descriptor().schemaVersion())
+        || !SCHEMA_VERSION.equals(payload.descriptor().schemaVersion())
         || payload.descriptor().mediaType() != CanonicalMediaType.APPLICATION_X_NDJSON) {
       throw invalid();
     }
@@ -752,26 +567,6 @@ public final class FrontendHttpIndexModulePublisher {
     }
   }
 
-  private static Set<String> recordTypes(boolean includeEntryLinks) {
-    if (includeEntryLinks) {
-      return RECORD_TYPES;
-    }
-    Set<String> types = new HashSet<>(RECORD_TYPES);
-    types.remove("ENTRY_LINK");
-    return Set.copyOf(types);
-  }
-
-  private static FrontendHttpIndex withoutEntryLinks(FrontendHttpIndex index) {
-    return new FrontendHttpIndex(
-        index.files(),
-        index.requests(),
-        List.of(),
-        index.diagnostics(),
-        index.status(),
-        index.configurationFiles(),
-        index.supportingSourceUnits());
-  }
-
   private static void requireFields(ObjectNode node, Set<String> expected) {
     Set<String> actual = new HashSet<>();
     node.fieldNames().forEachRemaining(actual::add);
@@ -862,26 +657,6 @@ public final class FrontendHttpIndexModulePublisher {
               + range.lengthUtf16()
               + ":"
               + wrapper.sourceUnitKind().name();
-      return new SourceUnit(key, payload);
-    }
-
-    private static SourceUnit from(FrontendSupportingSourceUnit supportingUnit) {
-      ObjectNode payload = MAPPER.createObjectNode();
-      payload.put("sourcePath", supportingUnit.sourcePath());
-      payload.put("sourceSha256", supportingUnit.sourceSha256());
-      payload.set("sourceUnitRange", MAPPER.valueToTree(supportingUnit.sourceUnitRange()));
-      payload.put("sourceUnitKind", supportingUnit.sourceUnitKind().name());
-      SourceRange range = supportingUnit.sourceUnitRange();
-      String key =
-          supportingUnit.sourcePath()
-              + "@"
-              + supportingUnit.sourceSha256()
-              + ":"
-              + range.startOffsetUtf16()
-              + ":"
-              + range.lengthUtf16()
-              + ":"
-              + supportingUnit.sourceUnitKind().name();
       return new SourceUnit(key, payload);
     }
   }

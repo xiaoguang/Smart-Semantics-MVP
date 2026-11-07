@@ -1,0 +1,22 @@
+import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';import {spawnSync,spawn} from 'node:child_process';import {fileURLToPath} from 'node:url';import {createRequire} from 'node:module';import assert from 'node:assert/strict';
+const E=path.dirname(fileURLToPath(import.meta.url)),R=path.resolve(E,'../..'),M=process.env.RETAINED_MODULE_ROOT;if(!M)throw Error('RETAINED_MODULE_ROOT required');
+const read=p=>JSON.parse(fs.readFileSync(p)),sha=b=>crypto.createHash('sha256').update(b).digest('hex'),write=(p,v)=>fs.writeFileSync(path.join(E,p),JSON.stringify(v,null,2)+'\n',{flag:'wx'}),c=createRequire(import.meta.url)('./contract.cjs');
+const W=path.join(M,'.workspace/ontology-object-boundary-reading-experiment-20261102'),cfgPath=path.join(W,'preflight/budget-config.json'),cfg=read(cfgPath),grant=read(path.join(E,'supplemental-grant.json')),history=read(path.join(E,'old-history.json'));
+c.checkGrant(grant,cfg.targets.inventory.stableIdentity,sha(fs.readFileSync(path.join(E,'old-history.json'))),fs.existsSync(path.join(E,'supplemental-reserved.json')));
+for(const h of history.starts)for(const [file,key]of [['response.json','responseSha256'],['actual-request.json','requestSha256'],['terminal-receipt.json','terminalSha256']]){const p=path.join(W,'calls',h.taskRef,file);assert.equal(fs.existsSync(p)?sha(fs.readFileSync(p)):null,h[key]);}
+const impl=read(path.join(R,'.workspace/inventory-membership-zero-model-20261103/implementation-before.json'));for(const[p,h]of Object.entries(impl))assert.equal(sha(fs.readFileSync(path.join(R,p))),h,'PRODUCTION_DRIFT:'+p);
+const protect=read(path.join(M,'.workspace/ontology-composition-production-handoff-20261102/protected-before.json')).files;const hashes=Object.fromEntries(Object.keys(protect).map(p=>[p,sha(fs.readFileSync(path.isAbsolute(p)?p:path.join(M,p)))]));write('protected-current-before.json',hashes);
+const reqPath=path.join(E,'request.json'),req=read(reqPath),selection=read(path.join(E,'selection-receipt.json'));assert.equal(sha(fs.readFileSync(reqPath)),selection.requestSha256);assert.equal(req.model,'gpt-5.6-luna');assert.equal(req.reasoningEffort,'low');
+const launcher=fs.readFileSync(req.launcher,'utf8');assert.ok(launcher.includes('service_tier="fast"')&&launcher.includes('fast_mode'));
+const java='/Library/Java/JavaVirtualMachines/openjdk-17.jdk/Contents/Home/bin/java',cp=path.join(E,'classes')+':'+fs.readFileSync(path.join(M,'.workspace/ontology-codeup-checkin-20261102/export-runtime-classpath.txt'),'utf8').trim();
+function sync(cls,args){const r=spawnSync(java,['-Xmx128m','-cp',cp,cls,...args],{encoding:'utf8',maxBuffer:1000000});if(r.status!==0)throw Error('BUDGET_FAILURE:'+r.stderr);}
+sync('SupplementalBudgetBridge',[E,cfgPath]);
+const out=path.join(E,'call');fs.mkdirSync(out);const fd=fs.openSync(path.join(out,'process.log'),'wx'),env={...process.env};for(const k of ['OPENAI_API_KEY','OPENAI_ADMIN_KEY','OPENAI_BASE_URL','OPENAI_ORG_ID','OPENAI_PROJECT_ID'])delete env[k];
+console.log('START_ONE_SUPPLEMENT old=3 extraMax=1 model='+req.model+' effort=low fast=true requestBytes='+fs.statSync(reqPath).size);
+const child=spawn(java,['-Xmx256m','-cp',cp,'ThinModelCall',reqPath,out],{cwd:E,env,stdio:['ignore',fd,fd]});write('launched.json',{pid:child.pid,startedAt:new Date().toISOString(),stableIdentity:grant.stableIdentity,originalUsed:3,additionalLaunched:1,requestSha256:selection.requestSha256});
+const result=await new Promise(resolve=>{child.on('error',e=>resolve({error:e.message}));child.on('exit',(code,signal)=>resolve({code,signal}));});fs.closeSync(fd);write('process-result.json',result);
+const terminalPath=path.join(out,'terminal-receipt.json');if(!fs.existsSync(terminalPath))throw Error('UNKNOWN_STARTED_NO_RESEND');const terminal=read(terminalPath);
+const event={scopeRef:'inventory',stableIdentity:grant.stableIdentity,taskKey:req.taskId,inputFingerprint:selection.requestSha256,terminalPath};write('budget-event.json',event);
+if(terminal.requestStarted){sync('BudgetBridge',['observe',cfgPath,path.join(E,'budget-event.json'),path.join(E,'budget-observed.json')]);if(terminal.requestEnded)sync('BudgetBridge',['finish',cfgPath,path.join(E,'budget-event.json'),path.join(E,'budget-finished.json')]);}
+write('supplemental-terminal.json',{stableIdentity:grant.stableIdentity,originalUsed:3,additionalUsed:1,additionalRemaining:0,terminal,originalHistorySha256:grant.oldHistorySha256});
+console.log('END_ONE_SUPPLEMENT',terminal.state,terminal.elapsedMillis,'NO_AUTOMATIC_RETRY');

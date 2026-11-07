@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "artifact-policy-registry-policy-set-v1",
+  "policies": [
+    {
+      "artifactIdPrefix": "source-preparation-input",
+      "artifactType": "SOURCE_PREPARATION_INPUT",
+      "emptyJsonlAllowed": false,
+      "envelopeKind": "STANDALONE_JSON",
+      "mediaType": "application/json",
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8",
+      "schemaVersion": "prepared-source-input"
+    },
+    {
+      "artifactIdPrefix": "source-preparation-inventory",
+      "artifactType": "SOURCE_PREPARATION_INVENTORY",
+      "emptyJsonlAllowed": true,
+      "envelopeKind": "CANONICAL_JSONL",
+      "mediaType": "application/x-ndjson",
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8",
+      "schemaVersion": "prepared-source-inventory"
+    },
+    {
+      "artifactIdPrefix": "source-preparation-issues",
+      "artifactType": "SOURCE_PREPARATION_ISSUES",
+      "emptyJsonlAllowed": true,
+      "envelopeKind": "CANONICAL_JSONL",
+      "mediaType": "application/x-ndjson",
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8",
+      "schemaVersion": "prepared-source-issues"
+    },
+    {
+      "artifactIdPrefix": "source-preparation-result",
+      "artifactType": "SOURCE_PREPARATION_RESULT",
+      "emptyJsonlAllowed": false,
+      "envelopeKind": "STANDALONE_JSON",
+      "mediaType": "application/json",
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8",
+      "schemaVersion": "prepared-source-readiness"
+    },
+    {
+      "artifactIdPrefix": "source-request",
+      "artifactType": "VERIFIED_SOURCE_INVENTORY_ADMITTED_SOURCE_REQUEST",
+      "emptyJsonlAllowed": false,
+      "envelopeKind": "MODULE_ARTIFACT_JSON",
+      "mediaType": "application/json",
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8",
+      "schemaVersion": "admitted-prepared-source-request"
+    },
+    {
+      "artifactIdPrefix": "source-index",
+      "artifactType": "VERIFIED_SOURCE_INVENTORY_VERIFIED_SOURCE_INDEX",
+      "emptyJsonlAllowed": false,
+      "envelopeKind": "MODULE_ARTIFACT_JSON",
+      "mediaType": "application/json",
+      "publicContentExposure": "PATH_FREE_COMPLETE_UTF8",
+      "schemaVersion": "verified-prepared-source-index"
+    }
+  ]
+}

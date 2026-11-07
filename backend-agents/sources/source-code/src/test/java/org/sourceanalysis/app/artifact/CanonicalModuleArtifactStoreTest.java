@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -23,6 +24,93 @@ import org.junit.jupiter.api.io.TempDir;
 class CanonicalModuleArtifactStoreTest {
 
   @TempDir Path emptyTemporaryDirectory;
+
+  @Test
+  void installsAndFreshStoresReopenBothSeparatedStep07FamiliesForCatalogByteVerification()
+      throws Exception {
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(canonicalJson);
+    List<SeparatedProducerFixture> producers =
+        List.of(
+            new SeparatedProducerFixture("v11", "ontology-semantic-handoff"),
+            new SeparatedProducerFixture("v12", "ontology-current-business-view"));
+    List<String> expectedFiles =
+        List.of(
+            "ontology-admission.json",
+            "ontology-catalog.json",
+            "ontology-coverage.json",
+            "ontology-refinement.jsonl",
+            "ontology-source-map.jsonl");
+
+    for (SeparatedProducerFixture producer : producers) {
+      ModuleInstallRequest request =
+          separatedBusinessViewInstallRequest(
+              canonicalJson, policies, producer.moduleVersion(), producer.schemaFamily());
+      Path runStoreRoot = emptyTemporaryDirectory.resolve(producer.moduleVersion());
+      ModulePublicationReference reference =
+          installSeparatedBusinessViewModule(runStoreRoot, canonicalJson, policies, request);
+
+      try (RunStoreHandle handle = RunStoreBootstrap.open(runStoreRoot)) {
+        CanonicalModuleArtifactStore freshStore =
+            separatedBusinessViewStore(handle, canonicalJson, policies);
+        ReopenedModulePublication reopened = freshStore.reopen(reference);
+
+        assertThat(reopened.payloads())
+            .extracting(payload -> payload.descriptor().fileName())
+            .containsExactlyElementsOf(expectedFiles);
+        assertThat(reopened.payloads())
+            .extracting(payload -> payload.descriptor().schemaVersion())
+            .containsExactlyElementsOf(
+                separatedBusinessViewSchemas(producer.schemaFamily()));
+
+        CanonicalModuleArtifactStore.PublicationBytesVerification byteVerification =
+            freshStore.verifyPublicationBytes(reference, Set.of("ontology-catalog.json"));
+        assertThat(byteVerification.receipt().moduleReceiptId())
+            .isEqualTo(reference.moduleReceiptId());
+        assertThat(byteVerification.checkedPayloads())
+            .containsExactly(reopened.payloads().get(1).descriptor());
+      }
+    }
+  }
+
+  @Test
+  void rejectsMixedSchemaFamilyMissingFifthArtifactAndWrongSeparatedProducer() throws Exception {
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(canonicalJson);
+    ModuleInstallRequest semanticHandoff =
+        separatedBusinessViewInstallRequest(
+            canonicalJson, policies, "v11", "ontology-semantic-handoff");
+    ModuleInstallRequest currentBusinessView =
+        separatedBusinessViewInstallRequest(
+            canonicalJson, policies, "v12", "ontology-current-business-view");
+
+    ModuleInstallRequest mixedSchemaFamily =
+        moduleInstallRequest(
+            semanticHandoff,
+            semanticHandoff.moduleVersion(),
+            List.of(
+                semanticHandoff.payloads().get(0),
+                currentBusinessView.payloads().get(1),
+                semanticHandoff.payloads().get(2),
+                semanticHandoff.payloads().get(3),
+                semanticHandoff.payloads().get(4)));
+    assertSeparatedBusinessViewInstallRejected(
+        "mixed-schema-family", canonicalJson, policies, mixedSchemaFamily);
+
+    ModuleInstallRequest missingFifthArtifact =
+        moduleInstallRequest(
+            semanticHandoff,
+            semanticHandoff.moduleVersion(),
+            semanticHandoff.payloads().subList(0, 4));
+    assertSeparatedBusinessViewInstallRejected(
+        "missing-fifth-artifact", canonicalJson, policies, missingFifthArtifact);
+
+    ModuleInstallRequest wrongProducer =
+        moduleInstallRequest(
+            semanticHandoff, currentBusinessView.moduleVersion(), semanticHandoff.payloads());
+    assertSeparatedBusinessViewInstallRejected(
+        "wrong-producer", canonicalJson, policies, wrongProducer);
+  }
 
   @Test
   void exposesThePathFreeModuleStoreAndItsFixedFilesystemConstructionSeam() {
@@ -413,6 +501,436 @@ class CanonicalModuleArtifactStoreTest {
     }
   }
 
+  @Test
+  void verifiesTheReceiptWithoutReadingAnInvalidUnselectedPayloadWhenSelectionIsEmpty()
+      throws Exception {
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(canonicalJson);
+    ModuleInstallRequest request = sourcePublicationInstallRequest(canonicalJson, policies);
+
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(emptyTemporaryDirectory)) {
+      CanonicalModuleArtifactStore store =
+          sourcePublicationStore(handle, canonicalJson, policies);
+      InstalledModulePublication installed = store.install(request);
+      Path unselectedPayload =
+          sourcePublicationDirectory(emptyTemporaryDirectory).resolve("source-inventory.jsonl");
+      byte[] invalidUtf8 = Files.readAllBytes(unselectedPayload);
+      invalidUtf8[0] = (byte) 0xff;
+      Files.write(unselectedPayload, invalidUtf8);
+
+      CanonicalModuleArtifactStore.PublicationBytesVerification verification =
+          store.verifyPublicationBytes(installed.reference(), Set.of());
+
+      assertThat(verification.receipt().moduleReceiptId())
+          .isEqualTo(installed.reference().moduleReceiptId());
+      assertThat(verification.receipt().payloadArtifacts())
+          .containsExactlyElementsOf(installed.artifactDescriptors());
+      assertThat(verification.checkedPayloads()).isEmpty();
+    }
+  }
+
+  @Test
+  void returnsOnlyTheExactSelectedPayloadDescriptorsAndVerifiedReceipt() throws Exception {
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(canonicalJson);
+    ModuleInstallRequest request = sourcePublicationInstallRequest(canonicalJson, policies);
+    Set<String> selected = Set.of("source-input.json", "source-inventory.jsonl");
+
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(emptyTemporaryDirectory)) {
+      CanonicalModuleArtifactStore store =
+          sourcePublicationStore(handle, canonicalJson, policies);
+      InstalledModulePublication installed = store.install(request);
+
+      CanonicalModuleArtifactStore.PublicationBytesVerification verification =
+          store.verifyPublicationBytes(installed.reference(), selected);
+
+      assertThat(verification.receipt().moduleArtifactRoot())
+          .isEqualTo(installed.reference().moduleArtifactRoot());
+      assertThat(verification.receipt().moduleReceiptId())
+          .isEqualTo(installed.reference().moduleReceiptId());
+      Path directory = sourcePublicationDirectory(emptyTemporaryDirectory);
+      assertThat(verification.checkedPayloads())
+          .containsExactly(
+              descriptorWithActualFileBytes(installed.artifactDescriptors().get(0), directory),
+              descriptorWithActualFileBytes(installed.artifactDescriptors().get(1), directory));
+      assertThatCode(() -> verification.checkedPayloads().clear())
+          .isInstanceOf(UnsupportedOperationException.class);
+    }
+  }
+
+  @Test
+  void freshByteVerificationRejectsAChangedSelectedPayloadHash() throws Exception {
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(canonicalJson);
+    ModuleInstallRequest request = sourcePublicationInstallRequest(canonicalJson, policies);
+
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(emptyTemporaryDirectory)) {
+      CanonicalModuleArtifactStore store =
+          sourcePublicationStore(handle, canonicalJson, policies);
+      InstalledModulePublication installed = store.install(request);
+      Path selectedPayload =
+          sourcePublicationDirectory(emptyTemporaryDirectory).resolve("source-input.json");
+      Set<String> selected = Set.of("source-input.json");
+
+      assertThat(store.verifyPublicationBytes(installed.reference(), selected).checkedPayloads())
+          .hasSize(1);
+
+      byte[] changedBytes = Files.readAllBytes(selectedPayload);
+      String canonicalInput = new String(changedBytes, StandardCharsets.UTF_8);
+      int valueStart = canonicalInput.indexOf("\"sourceRegistrationId\":\"")
+          + "\"sourceRegistrationId\":\"".length();
+      assertThat(valueStart).isGreaterThan(0);
+      changedBytes[valueStart] = changedBytes[valueStart] == 's' ? (byte) 'S' : (byte) 's';
+      assertThatCode(
+              () -> canonicalJson.parseCanonical(ImmutableBytes.copyOf(changedBytes)))
+          .doesNotThrowAnyException();
+      Files.write(selectedPayload, changedBytes);
+
+      assertThatThrownBy(() -> store.verifyPublicationBytes(installed.reference(), selected))
+          .isInstanceOf(ArtifactStoreException.class);
+    }
+  }
+
+  @Test
+  void rejectsAnUnknownPayloadFileNameDuringByteVerification() {
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(canonicalJson);
+    ModuleInstallRequest request = sourcePublicationInstallRequest(canonicalJson, policies);
+
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(emptyTemporaryDirectory)) {
+      CanonicalModuleArtifactStore store =
+          sourcePublicationStore(handle, canonicalJson, policies);
+      InstalledModulePublication installed = store.install(request);
+
+      assertThatThrownBy(
+              () ->
+                  store.verifyPublicationBytes(
+                      installed.reference(), Set.of("not-registered.json")))
+          .isInstanceOf(ArtifactStoreException.class);
+    }
+  }
+
+  @Test
+  void rejectsAReferenceWithTheWrongReceiptShaDuringByteVerification() {
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(canonicalJson);
+    ModuleInstallRequest request = sourcePublicationInstallRequest(canonicalJson, policies);
+
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(emptyTemporaryDirectory)) {
+      CanonicalModuleArtifactStore store =
+          sourcePublicationStore(handle, canonicalJson, policies);
+      InstalledModulePublication installed = store.install(request);
+      String receiptSha = installed.reference().moduleReceiptSha256().value();
+      String firstDigit = receiptSha.charAt(0) == '0' ? "1" : "0";
+      ModulePublicationReference incorrectReference =
+          new ModulePublicationReference(
+              installed.reference().address(),
+              installed.reference().moduleArtifactRoot(),
+              installed.reference().moduleReceiptId(),
+              new Sha256Digest(firstDigit + receiptSha.substring(1)));
+
+      assertThatThrownBy(
+              () -> store.verifyPublicationBytes(incorrectReference, Set.of("source-input.json")))
+          .isInstanceOf(ArtifactStoreException.class);
+    }
+  }
+
+  @Test
+  void rejectsASelectedPayloadThatIsASymbolicLinkDuringByteVerification() throws Exception {
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(canonicalJson);
+    ModuleInstallRequest request = sourcePublicationInstallRequest(canonicalJson, policies);
+
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(emptyTemporaryDirectory)) {
+      CanonicalModuleArtifactStore store =
+          sourcePublicationStore(handle, canonicalJson, policies);
+      InstalledModulePublication installed = store.install(request);
+      Path directory = sourcePublicationDirectory(emptyTemporaryDirectory);
+      Path selectedPayload = directory.resolve("source-input.json");
+      Path externalPayload = emptyTemporaryDirectory.resolve("external-payload.json");
+      Files.copy(selectedPayload, externalPayload);
+      Files.delete(selectedPayload);
+      Files.createSymbolicLink(selectedPayload, externalPayload);
+
+      assertThatThrownBy(
+              () -> store.verifyPublicationBytes(installed.reference(), Set.of("source-input.json")))
+          .isInstanceOf(ArtifactStoreException.class);
+    }
+  }
+
+  @Test
+  void defaultByteVerificationFailsClosedWithoutCallingFullReopen() {
+    CanonicalModuleArtifactStore unsupportedStore =
+        new CanonicalModuleArtifactStore() {
+          @Override
+          public InstalledModulePublication install(ModuleInstallRequest request) {
+            throw new AssertionError("install must not be called");
+          }
+
+          @Override
+          public CanonicalArtifactPolicy resolveArtifactPolicy(ArtifactPolicyKey key) {
+            throw new AssertionError("policy resolution must not be called");
+          }
+
+          @Override
+          public ReopenedModulePublication reopen(ModulePublicationReference reference) {
+            throw new AssertionError("byte verification must not fall back to full reopen");
+          }
+        };
+    ModulePublicationReference reference =
+        new ModulePublicationReference(
+            new AnalysisStepModuleAddress(
+                AnalysisRunId.parse("analysis-run:" + "1".repeat(64)),
+                AnalysisStepKey.VERIFIED_SOURCE_INVENTORY,
+                3,
+                "publish"),
+            ModuleArtifactRoot.parse("module-root:" + "2".repeat(64)),
+            ModuleReceiptId.parse("module-receipt:" + "3".repeat(64)),
+            digest('4'));
+
+    assertThatThrownBy(
+            () -> unsupportedStore.verifyPublicationBytes(reference, Set.of("source-input.json")))
+        .isInstanceOf(ArtifactStoreException.class);
+    assertThatThrownBy(() -> readSelectedBytes(unsupportedStore, reference, Set.of("source-input.json")))
+        .isInstanceOf(ArtifactStoreException.class);
+  }
+
+  @Test
+  void readsOnlyVerifiedSelectedBytesAndRejectsTamperingWithoutFullReopen() throws Exception {
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(canonicalJson);
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(emptyTemporaryDirectory)) {
+      CanonicalModuleArtifactStore store = sourcePublicationStore(handle, canonicalJson, policies);
+      InstalledModulePublication installed = store.install(sourcePublicationInstallRequest(canonicalJson, policies));
+      Path directory = sourcePublicationDirectory(emptyTemporaryDirectory);
+      Path selected = directory.resolve("source-input.json");
+      byte[] expected = Files.readAllBytes(selected);
+      Path unselected = directory.resolve("source-inventory.jsonl");
+      byte[] invalid = Files.readAllBytes(unselected); invalid[0] = (byte) 0xff; Files.write(unselected, invalid);
+      Object result = readSelectedBytes(store, installed.reference(), Set.of("source-input.json"));
+      assertThat(result.getClass().getMethod("receipt").invoke(result)).isEqualTo(store.verifyPublicationBytes(installed.reference(), Set.of()).receipt());
+      List<?> payloads = (List<?>) result.getClass().getMethod("payloads").invoke(result);
+      assertThat(payloads).hasSize(1);
+      assertThat(result.getClass().getMethod("verifiedBytes").invoke(result)).isEqualTo((long) expected.length);
+      assertThat(result.getClass().getMethod("capturedBytes").invoke(result)).isEqualTo((long) expected.length);
+      ImmutableBytes bytes = (ImmutableBytes) payloads.get(0).getClass().getMethod("bytes").invoke(payloads.get(0));
+      assertThat(bytes.openStream().readAllBytes()).isEqualTo(expected);
+      assertThatThrownBy(() -> store.reopen(installed.reference())).isInstanceOf(ArtifactStoreException.class);
+      expected[0] ^= 1; Files.write(selected, expected);
+      assertThatThrownBy(() -> readSelectedBytes(store, installed.reference(), Set.of("source-input.json")))
+          .isInstanceOf(ArtifactStoreException.class);
+      assertThatThrownBy(() -> readSelectedBytes(store, installed.reference(), Set.of("unknown.json")))
+          .isInstanceOf(ArtifactStoreException.class);
+    }
+  }
+
+  @Test
+  void selectedByteReaderRejectsSymbolicLinks() throws Exception {
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(canonicalJson);
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(emptyTemporaryDirectory)) {
+      CanonicalModuleArtifactStore store = sourcePublicationStore(handle, canonicalJson, policies);
+      InstalledModulePublication installed = store.install(sourcePublicationInstallRequest(canonicalJson, policies));
+      Path selected = sourcePublicationDirectory(emptyTemporaryDirectory).resolve("source-input.json");
+      Path external = emptyTemporaryDirectory.resolve("selected-external.json");
+      Files.copy(selected, external); Files.delete(selected); Files.createSymbolicLink(selected, external);
+      assertThatThrownBy(() -> readSelectedBytes(store, installed.reference(), Set.of("source-input.json")))
+          .isInstanceOf(ArtifactStoreException.class);
+    }
+  }
+
+  @Test
+  void verifiedVisitorDrainsAfterEarlyReturnAndRejectsMutationDuringVisit() throws Exception {
+    CanonicalJsonCodec codec = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = publisherModulePolicyRegistry(codec);
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(emptyTemporaryDirectory)) {
+      CanonicalModuleArtifactStore store = sourcePublicationStore(handle, codec, policies);
+      InstalledModulePublication installed = store.install(sourcePublicationInstallRequest(codec, policies));
+      Path selected = sourcePublicationDirectory(emptyTemporaryDirectory).resolve("source-input.json");
+      long size = Files.size(selected);
+      Class<?> visitor = Class.forName("org.sourceanalysis.app.artifact.CanonicalModuleArtifactStore$PayloadStreamVisitor");
+      var method = CanonicalModuleArtifactStore.class.getMethod("visitVerifiedPayloads", ModulePublicationReference.class, Set.class, visitor);
+      Object early = java.lang.reflect.Proxy.newProxyInstance(visitor.getClassLoader(), new Class<?>[]{visitor},
+          (proxy, invoked, args) -> ((java.io.InputStream) args[1]).read());
+      Object result = method.invoke(store, installed.reference(), Set.of("source-input.json"), early);
+      assertThat(result.getClass().getMethod("verifiedBytes").invoke(result)).isEqualTo(size);
+      assertThat(result.getClass().getMethod("streamedBytes").invoke(result)).isEqualTo(size);
+      List<?> values = (List<?>) result.getClass().getMethod("payloads").invoke(result);
+      assertThat(values).hasSize(1);
+      assertThat(values.get(0).getClass().getMethod("value").invoke(values.get(0)))
+          .isEqualTo((int) Files.readAllBytes(selected)[0]);
+      Object mutate = java.lang.reflect.Proxy.newProxyInstance(visitor.getClassLoader(), new Class<?>[]{visitor},
+          (proxy, invoked, args) -> {
+            ((java.io.InputStream) args[1]).read();
+            byte[] changed = Files.readAllBytes(selected); changed[changed.length - 1] ^= 1;
+            Files.write(selected, changed);
+            return 1;
+          });
+      assertThatThrownBy(() -> method.invoke(store, installed.reference(), Set.of("source-input.json"), mutate))
+          .isInstanceOf(java.lang.reflect.InvocationTargetException.class)
+          .hasCauseInstanceOf(ArtifactStoreException.class);
+    }
+  }
+
+  private static Object readSelectedBytes(CanonicalModuleArtifactStore store, ModulePublicationReference ref, Set<String> files) throws Exception {
+    java.lang.reflect.Method method;
+    try { method = CanonicalModuleArtifactStore.class.getMethod("readVerifiedPublicationBytes", ModulePublicationReference.class, Set.class); }
+    catch (NoSuchMethodException missing) { throw new AssertionError("RED: selected verified byte reader is missing", missing); }
+    try { return method.invoke(store, ref, files); }
+    catch (java.lang.reflect.InvocationTargetException wrapped) {
+      if (wrapped.getCause() instanceof Exception exception) throw exception;
+      if (wrapped.getCause() instanceof Error error) throw error;
+      throw new AssertionError(wrapped.getCause());
+    }
+  }
+
+  private static ModulePublicationReference installSeparatedBusinessViewModule(
+      Path root,
+      CanonicalJsonCodec canonicalJson,
+      CanonicalArtifactPolicyRegistry policies,
+      ModuleInstallRequest request)
+      throws Exception {
+    Files.createDirectories(root);
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(root)) {
+      return separatedBusinessViewStore(handle, canonicalJson, policies)
+          .install(request)
+          .reference();
+    }
+  }
+
+  private void assertSeparatedBusinessViewInstallRejected(
+      String directoryName,
+      CanonicalJsonCodec canonicalJson,
+      CanonicalArtifactPolicyRegistry policies,
+      ModuleInstallRequest request)
+      throws Exception {
+    Path root = emptyTemporaryDirectory.resolve(directoryName);
+    Files.createDirectories(root);
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(root)) {
+      CanonicalModuleArtifactStore store =
+          separatedBusinessViewStore(handle, canonicalJson, policies);
+
+      assertThatThrownBy(() -> store.install(request))
+          .isInstanceOf(ArtifactStoreException.class);
+    }
+  }
+
+  private static CanonicalModuleArtifactStore separatedBusinessViewStore(
+      RunStoreHandle handle,
+      CanonicalJsonCodec canonicalJson,
+      CanonicalArtifactPolicyRegistry policies) {
+    return new FileSystemCanonicalModuleArtifactStore(
+        handle, canonicalJson, policies, new ArtifactStoreLimits(5, 1_000_000, 2_000_000, 8));
+  }
+
+  private static ModuleInstallRequest separatedBusinessViewInstallRequest(
+      CanonicalJsonCodec canonicalJson,
+      CanonicalArtifactPolicyRegistry policies,
+      String producerVersion,
+      String schemaFamily) {
+    AnalysisRunId runId =
+        AnalysisRunId.parse(
+            "analysis-run:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    AnalysisStepModuleAddress address =
+        new AnalysisStepModuleAddress(
+            runId,
+            AnalysisStepKey.REPOSITORY_KNOWLEDGE,
+            6,
+            "ontology-catalog-publisher");
+    ArtifactControls controls =
+        new ArtifactControls(digest('a'), digest('b'), digest('c'), null, policies.reference());
+    return new ModuleInstallRequest(
+        address,
+        producerVersion,
+        List.of(reference("separated-business-view-input", '9')),
+        controls,
+        ModuleCompletionStatus.SUCCEEDED,
+        List.of(),
+        separatedBusinessViewPayloads(canonicalJson, schemaFamily));
+  }
+
+  private static List<CanonicalModulePayload> separatedBusinessViewPayloads(
+      CanonicalJsonCodec canonicalJson, String schemaFamily) {
+    return List.of(
+        separatedStandalonePayload(
+            canonicalJson,
+            "ontology-admission.json",
+            "REPOSITORY_KNOWLEDGE_ONTOLOGY_ADMISSION",
+            schemaFamily,
+            "admission"),
+        separatedStandalonePayload(
+            canonicalJson,
+            "ontology-catalog.json",
+            "REPOSITORY_KNOWLEDGE_ONTOLOGY_CATALOG",
+            schemaFamily,
+            "catalog"),
+        separatedStandalonePayload(
+            canonicalJson,
+            "ontology-coverage.json",
+            "REPOSITORY_KNOWLEDGE_ONTOLOGY_COVERAGE",
+            schemaFamily,
+            "coverage"),
+        jsonlPayload(
+            canonicalJson,
+            "ontology-refinement.jsonl",
+            "REPOSITORY_KNOWLEDGE_ONTOLOGY_REFINEMENT",
+            schemaFamily + "-log-v1",
+            schemaFamily + "-log",
+            new ObjectMapper().createObjectNode().put("marker", "tiny-storage-fixture")),
+        jsonlPayload(
+            canonicalJson,
+            "ontology-source-map.jsonl",
+            "REPOSITORY_KNOWLEDGE_ONTOLOGY_SOURCE_MAP",
+            schemaFamily + "-source-map-v1",
+            schemaFamily + "-source-map",
+            new ObjectMapper().createObjectNode().put("marker", "tiny-storage-fixture")));
+  }
+
+  private static CanonicalModulePayload separatedStandalonePayload(
+      CanonicalJsonCodec canonicalJson,
+      String fileName,
+      String artifactType,
+      String schemaFamily,
+      String artifactSuffix) {
+    String schemaVersion = schemaFamily + "-" + artifactSuffix + "-v1";
+    ObjectNode markerEnvelope = new ObjectMapper().createObjectNode();
+    markerEnvelope.put("schemaVersion", schemaVersion);
+    markerEnvelope.put("artifactType", artifactType);
+    markerEnvelope.put("marker", "tiny-storage-fixture");
+    return standalonePayload(
+        canonicalJson,
+        fileName,
+        artifactType,
+        schemaVersion,
+        schemaFamily + "-" + artifactSuffix,
+        markerEnvelope);
+  }
+
+  private static List<String> separatedBusinessViewSchemas(String schemaFamily) {
+    return List.of(
+        schemaFamily + "-admission-v1",
+        schemaFamily + "-catalog-v1",
+        schemaFamily + "-coverage-v1",
+        schemaFamily + "-log-v1",
+        schemaFamily + "-source-map-v1");
+  }
+
+  private static ModuleInstallRequest moduleInstallRequest(
+      ModuleInstallRequest original,
+      String producerVersion,
+      List<CanonicalModulePayload> payloads) {
+    return new ModuleInstallRequest(
+        original.address(),
+        producerVersion,
+        original.upstreamArtifacts(),
+        original.controls(),
+        original.status(),
+        original.gapRefs(),
+        payloads);
+  }
+
+  private record SeparatedProducerFixture(String moduleVersion, String schemaFamily) {}
+
   private static Class<?> typeOrNull(String name) {
     try {
       return Class.forName(name);
@@ -508,6 +1026,7 @@ class CanonicalModuleArtifactStoreTest {
     ObjectNode withoutId = mapper.createObjectNode();
     withoutId.put("schemaVersion", "artifact-policy-registry-v2");
     ArrayNode policies = withoutId.putArray("policies");
+    addSeparatedBusinessViewPolicies(policies);
     addPolicy(
         policies.addObject(),
         "VERIFIED_SNAPSHOT",
@@ -542,6 +1061,109 @@ class CanonicalModuleArtifactStoreTest {
                     frame(canonicalJson.encodeCanonical(withoutId).copyToByteArray()))));
     return CanonicalArtifactPolicyRegistry.load(
         canonicalJson.encodeCanonical(document), canonicalJson);
+  }
+
+  private static void addSeparatedBusinessViewPolicies(ArrayNode policies) {
+    addSeparatedBusinessViewPolicy(
+        policies,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_ADMISSION",
+        "ontology-current-business-view-admission-v1",
+        "ontology-current-business-view-admission",
+        "application/json",
+        "STANDALONE_JSON",
+        "METADATA_ONLY");
+    addSeparatedBusinessViewPolicy(
+        policies,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_ADMISSION",
+        "ontology-semantic-handoff-admission-v1",
+        "ontology-semantic-handoff-admission",
+        "application/json",
+        "STANDALONE_JSON",
+        "METADATA_ONLY");
+    addSeparatedBusinessViewPolicy(
+        policies,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_CATALOG",
+        "ontology-current-business-view-catalog-v1",
+        "ontology-current-business-view-catalog",
+        "application/json",
+        "STANDALONE_JSON",
+        "PATH_FREE_COMPLETE_UTF8");
+    addSeparatedBusinessViewPolicy(
+        policies,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_CATALOG",
+        "ontology-semantic-handoff-catalog-v1",
+        "ontology-semantic-handoff-catalog",
+        "application/json",
+        "STANDALONE_JSON",
+        "METADATA_ONLY");
+    addSeparatedBusinessViewPolicy(
+        policies,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_COVERAGE",
+        "ontology-current-business-view-coverage-v1",
+        "ontology-current-business-view-coverage",
+        "application/json",
+        "STANDALONE_JSON",
+        "METADATA_ONLY");
+    addSeparatedBusinessViewPolicy(
+        policies,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_COVERAGE",
+        "ontology-semantic-handoff-coverage-v1",
+        "ontology-semantic-handoff-coverage",
+        "application/json",
+        "STANDALONE_JSON",
+        "METADATA_ONLY");
+    addSeparatedBusinessViewPolicy(
+        policies,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_REFINEMENT",
+        "ontology-current-business-view-log-v1",
+        "ontology-current-business-view-log",
+        "application/x-ndjson",
+        "CANONICAL_JSONL",
+        "METADATA_ONLY");
+    addSeparatedBusinessViewPolicy(
+        policies,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_REFINEMENT",
+        "ontology-semantic-handoff-log-v1",
+        "ontology-semantic-handoff-log",
+        "application/x-ndjson",
+        "CANONICAL_JSONL",
+        "METADATA_ONLY");
+    addSeparatedBusinessViewPolicy(
+        policies,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_SOURCE_MAP",
+        "ontology-current-business-view-source-map-v1",
+        "ontology-current-business-view-source-map",
+        "application/x-ndjson",
+        "CANONICAL_JSONL",
+        "METADATA_ONLY");
+    addSeparatedBusinessViewPolicy(
+        policies,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_SOURCE_MAP",
+        "ontology-semantic-handoff-source-map-v1",
+        "ontology-semantic-handoff-source-map",
+        "application/x-ndjson",
+        "CANONICAL_JSONL",
+        "METADATA_ONLY");
+  }
+
+  private static void addSeparatedBusinessViewPolicy(
+      ArrayNode policies,
+      String artifactType,
+      String schemaVersion,
+      String artifactIdPrefix,
+      String mediaType,
+      String envelopeKind,
+      String publicContentExposure) {
+    ObjectNode policy = policies.addObject();
+    addPolicy(
+        policy,
+        artifactType,
+        schemaVersion,
+        artifactIdPrefix,
+        mediaType,
+        envelopeKind,
+        false);
+    policy.put("publicContentExposure", publicContentExposure);
   }
 
   private static void addRequestAdmissionPolicy(ObjectNode policy) {
@@ -963,6 +1585,36 @@ class CanonicalModuleArtifactStoreTest {
         .resolve("01-verified-source-inventory")
         .resolve("modules")
         .resolve("01-request-admission");
+  }
+
+  private static Path sourcePublicationDirectory(Path root) {
+    return root.resolve("runs")
+        .resolve("analysis-run--0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        .resolve("steps")
+        .resolve("01-verified-source-inventory")
+        .resolve("modules")
+        .resolve("03-publish");
+  }
+
+  private static CanonicalModuleArtifactStore sourcePublicationStore(
+      RunStoreHandle handle,
+      CanonicalJsonCodec canonicalJson,
+      CanonicalArtifactPolicyRegistry policies) {
+    return new FileSystemCanonicalModuleArtifactStore(
+        handle, canonicalJson, policies, new ArtifactStoreLimits(3, 1_000_000, 2_000_000, 4));
+  }
+
+  private static ArtifactDescriptor descriptorWithActualFileBytes(
+      ArtifactDescriptor installedDescriptor, Path directory) throws Exception {
+    byte[] actualBytes = Files.readAllBytes(directory.resolve(installedDescriptor.fileName()));
+    return new ArtifactDescriptor(
+        installedDescriptor.fileName(),
+        installedDescriptor.artifactType(),
+        installedDescriptor.schemaVersion(),
+        installedDescriptor.artifactId(),
+        installedDescriptor.mediaType(),
+        actualBytes.length,
+        new Sha256Digest(sha256Hex(actualBytes)));
   }
 
   private static ModulePublicationReference rewriteReceipt(

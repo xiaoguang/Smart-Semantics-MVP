@@ -1,0 +1,47 @@
+{
+  "schemaVersion": "ontology-use-published-outcome-v1",
+  "fixtureKind": "SYNTHETIC_VERIFIED_TYPED_PROJECTION",
+  "inputOrigin": "CANONICAL_PUBLICATION",
+  "taskRef": "ontology-use-reference-joint-multi-subject",
+  "kind": "REFERENCE",
+  "status": "SUCCEEDED",
+  "recordKeys": [
+    {
+      "taskRef": "ontology-use-local-canonical-l",
+      "category": "entities",
+      "path": "/ontology/entities/0"
+    },
+    {
+      "taskRef": "ontology-use-local-canonical-customer",
+      "category": "entities",
+      "path": "/ontology/entities/0"
+    }
+  ],
+  "legacyValidation": {
+    "contractComplete": true,
+    "validReferences": true,
+    "admissionState": "WITHHELD"
+  },
+  "payload": {
+    "kind": "REFERENCE",
+    "subjects": [
+      {
+        "taskRef": "ontology-use-local-canonical-l",
+        "category": "entities",
+        "path": "/ontology/entities/0",
+        "role": "leftSubject"
+      },
+      {
+        "taskRef": "ontology-use-local-canonical-customer",
+        "category": "entities",
+        "path": "/ontology/entities/0",
+        "role": "rightSubject"
+      }
+    ],
+    "association": {
+      "relationshipKind": "FILTERS",
+      "leftRole": "筛选范围",
+      "rightRole": "销售欠款单据"
+    }
+  }
+}

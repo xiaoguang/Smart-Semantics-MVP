@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "ontology-original-response-revalidation-v1",
+  "modelCalls": 0,
+  "originalResponsesChanged": false,
+  "samples": [
+    {
+      "sample": "E316",
+      "taskRef": "ontology-single-88398e2900ab5683614e2c29bc105beeec44913a618b1c8d5e51802365686b07",
+      "rawSha256": "a169821c007d595ae02ea68cb2f767fff9f0b5e8d18b6c8c9b4896169fbc381e",
+      "actualPresentedUtf8Bytes": 219195,
+      "originalSerializedEnvelopeUtf8Bytes": 251580,
+      "originalContractComplete": false,
+      "revalidatedContractComplete": false,
+      "originalErrorCount": 99,
+      "revalidatedErrorCount": 99
+    },
+    {
+      "sample": "E225",
+      "taskRef": "ontology-single-6ad9b94ba2eb6c1a0ade890fb3847e95ef9af7978e9621b65d10b05c2a4f791d",
+      "rawSha256": "a8b970ffed9e2c6e622fc3443253139a607317a4176af635648fc2f220cf909c",
+      "actualPresentedUtf8Bytes": 308462,
+      "originalSerializedEnvelopeUtf8Bytes": 354102,
+      "originalContractComplete": false,
+      "revalidatedContractComplete": false,
+      "originalErrorCount": 340,
+      "revalidatedErrorCount": 276
+    },
+    {
+      "sample": "E194",
+      "taskRef": "ontology-single-70db8ff61c845372d5453b61a355adddb34d04e8b0e1c2548cac21ff90850b3c",
+      "rawSha256": "9895f02de34ba87c77703140a2042135602fc2d3bf5aa6f5f098bf60182a58e8",
+      "actualPresentedUtf8Bytes": 163066,
+      "originalSerializedEnvelopeUtf8Bytes": 185820,
+      "originalContractComplete": false,
+      "revalidatedContractComplete": false,
+      "originalErrorCount": 26,
+      "revalidatedErrorCount": 26
+    }
+  ]
+}

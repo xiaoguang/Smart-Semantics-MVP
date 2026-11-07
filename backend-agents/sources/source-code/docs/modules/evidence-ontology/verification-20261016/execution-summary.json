@@ -1,0 +1,37 @@
+{
+  "schemaVersion": "ontology-formal-acceptance-execution-v1",
+  "expectedSingleTasks": 5,
+  "expectedPairTasks": 2,
+  "commands": [
+    {
+      "label": "single-start",
+      "exitCode": 0,
+      "elapsedSeconds": 110.066766,
+      "stdoutFile": "single-start.stdout",
+      "stderrFile": "single-start.stderr"
+    },
+    {
+      "label": "single-execute",
+      "exitCode": 0,
+      "elapsedSeconds": 316.638928,
+      "stdoutFile": "single-execute.stdout",
+      "stderrFile": "single-execute.stderr"
+    },
+    {
+      "label": "pair-start",
+      "exitCode": 0,
+      "elapsedSeconds": 152.918943,
+      "stdoutFile": "pair-start.stdout",
+      "stderrFile": "pair-start.stderr"
+    },
+    {
+      "label": "pair-execute",
+      "exitCode": 0,
+      "elapsedSeconds": 229.313131,
+      "stdoutFile": "pair-execute.stdout",
+      "stderrFile": "pair-execute.stderr"
+    }
+  ],
+  "singleRunId": "analysis-run:1414789dcebd3d13fb6ce221366265f43e7862062570123fbe314e6dcefc867e",
+  "pairRunId": "analysis-run:844d8e1bda60879371f7f5fa2551db0a2ef9d0c00c263cd12118f727079f371b"
+}

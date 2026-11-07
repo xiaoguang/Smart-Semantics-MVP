@@ -1,0 +1,115 @@
+{
+  "schemaVersion": "business-relation-explanation-experiment-v1",
+  "baselineSHA": "3eace4a1e919874aff838fb5a49466efd9b9cebf085147c6317a800b424dc05e",
+  "history": {
+    "semanticScope": "bounded relation replay"
+  },
+  "operations": [
+    {
+      "kind": "SET_FIELDS",
+      "collection": "links",
+      "key": "relation-stock-line",
+      "before": {
+        "name": "单据关联明细",
+        "meaning": "单据与明细的初始关系描述。",
+        "conditions": ["明细必须带有显式主单引用"],
+        "relationshipSourceReviewed": false,
+        "review": {"status": "NOT_CONFIRMED", "acceptedByModel": false}
+      },
+      "after": {
+        "name": "单据保存明细",
+        "meaning": "业务单据通过显式headerId关联库存明细；该关系只在保存路径的限定范围内成立。",
+        "conditions": ["明细必须带有显式主单引用", "不把关系解释为全局外键约束"],
+        "mechanism": "源码字段流",
+        "connections": [
+          {
+            "source": "DepotItem.headerId",
+            "target": "DepotHead.id",
+            "label": "明细保存时携带主单标识",
+            "mechanism": "源码字段流",
+            "stage": "单据保存明细",
+            "sourceRefs": ["w-history-source"]
+          }
+        ],
+        "constraints": [
+          {"kind": "BUSINESS_SCOPE", "text": "仅核实保存路径中的显式主单引用。", "sourceRefs": ["w-history-source"]}
+        ],
+        "actions": [
+          {"title": "保存单据明细", "actor": "系统保存路径", "when": "明细带有headerId时", "result": "明细归属于对应主单", "stage": "单据保存明细", "sourceRefs": ["w-history-source"]}
+        ],
+        "outcomes": [
+          {"text": "明细归属于对应主单", "when": "明细带有headerId时", "stage": "单据保存明细", "sourceRefs": ["w-history-source"]}
+        ],
+        "relationshipSourceReviewed": true,
+        "review": {"status": "SOURCE_REVIEWED", "acceptedByModel": true},
+        "support": [{"quote": "setHeaderId(headerId)", "sourceKey": "w-history-source"}]
+      },
+      "absentBefore": ["mechanism", "connections", "constraints", "actions", "outcomes", "support"],
+      "basisRefs": ["w-history-source"]
+    }
+  ],
+  "cards": [
+    {
+      "relationRef": "relation-stock-line",
+      "fromRef": "object-order",
+      "toRef": "object-line",
+      "businessMeaning": "业务单据通过显式headerId关联库存明细。",
+      "readingNames": {
+        "forward": "单据保存明细",
+        "reverse": "查看所属单据"
+      },
+      "connections": [
+        {
+          "source": "DepotItem.headerId",
+          "target": "DepotHead.id",
+          "label": "明细保存时携带主单标识",
+          "mechanism": "源码字段流",
+          "stage": "单据保存明细",
+          "sourceRefs": ["w-history-source"]
+        }
+      ],
+      "constraints": [
+        {
+          "kind": "BUSINESS_SCOPE",
+          "text": "仅核实保存路径中的显式主单引用。",
+          "sourceRefs": ["w-history-source"]
+        }
+      ],
+      "actions": [
+        {
+          "title": "保存单据明细",
+          "actor": "系统保存路径",
+          "when": "明细带有headerId时",
+          "result": "明细归属于对应主单",
+          "stage": "单据保存明细",
+          "sourceRefs": ["w-history-source"]
+        }
+      ],
+      "outcomes": [
+        {
+          "text": "明细归属于对应主单",
+          "when": "明细带有headerId时",
+          "stage": "单据保存明细",
+          "sourceRefs": ["w-history-source"]
+        }
+      ],
+      "assessment": {"status": "VERIFIED"}
+    }
+  ],
+  "witnesses": [
+    {
+      "key": "w-history-source",
+      "kind": "FROZEN_SOURCE_RANGE",
+      "sourceRelativePath": "src/history/SourceWitnessFixture.java",
+      "fileSHA": "8fb33e444884410a8aeceb32a03b47b8e3b104420de26f028a691610b17f59f9",
+      "startLine": 3,
+      "endLine": 5,
+      "quote": "public String relation() {",
+      "manifestBlobRef": {
+        "artifactId": "source-blob:8fb33e444884410a8aeceb32a03b47b8e3b104420de26f028a691610b17f59f9",
+        "sha256": "8fb33e444884410a8aeceb32a03b47b8e3b104420de26f028a691610b17f59f9"
+      }
+    }
+  ],
+  "businessProviderCalls": 0
+}

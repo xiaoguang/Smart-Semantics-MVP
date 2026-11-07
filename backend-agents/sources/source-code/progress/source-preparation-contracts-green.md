@@ -123,7 +123,9 @@ configuration, JDT, model execution, customer scans, and historical rewrites are
   []] paths (task-1-fix-2-red.log); production compiled and no other test failed.
 - SourcePreparationTarget now recognizes an initial ] as a character-class member when a later ]
   closes the class. It still accepts literal[] and changes no other target, record, evaluator, or
-  version behavior. Production is frozen for root's same-target GREEN and F4-only re-review.
+  version behavior. Root's same-target GREEN passed 32 tests with zero failures and errors in
+  33.065 seconds (task-1-fix-2-green.log), and the F4-only re-review found no new defect
+  (task-1-fix-2-rereview.md). Production remains frozen.
 
 ## Concerns
 

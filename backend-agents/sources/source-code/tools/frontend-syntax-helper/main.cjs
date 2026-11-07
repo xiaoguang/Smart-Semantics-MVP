@@ -7,6 +7,9 @@ const parser = require('vue-eslint-parser')
 
 const REQUEST_SCHEMA = 'frontend-syntax-request-v1'
 const RESPONSE_SCHEMA = 'frontend-syntax-v1'
+const PROJECTION_REQUEST_SCHEMA = 'frontend-source-projection-request-v1'
+const PROJECTION_RESPONSE_SCHEMA = 'frontend-source-projection-v1'
+const PROJECTION_OPERATION = 'PROJECT_SOURCE'
 const SUPPORTED_EXTENSIONS = new Set(['.vue', '.js'])
 
 function sourceHash(sourceText) {
@@ -127,14 +130,6 @@ function methodsOf(options) {
       .map((property) => [propertyName(property), property.value])
       .filter(([name, value]) => name && value && value.body),
   )
-}
-
-function methodProperty(options, name) {
-  const methods = propertyNamed(options, 'methods')
-  if (!methods || methods.value.type !== 'ObjectExpression') return null
-  return methods.value.properties.find(
-    (property) => propertyName(property) === name && property.value && property.value.body,
-  ) || null
 }
 
 function staticDataListUrl(options) {
@@ -291,12 +286,7 @@ function mixinMethodTarget(componentFile, methodName, filesByPath) {
     const mixinFile = filesByPath.get(imported.targetPath)
     const mixinOptions = mixinFile && declaredExport(mixinFile, imported.importedName)
     const method = mixinOptions?.type === 'ObjectExpression' ? methodsOf(mixinOptions).get(methodName) : null
-    const sourceUnit = mixinOptions?.type === 'ObjectExpression'
-      ? methodProperty(mixinOptions, methodName)
-      : null
-    if (method && sourceUnit) {
-      candidates.push({ mixinFile, mixinOptions, method, sourceUnit, methodName, mixinUnitName: entry.name })
-    }
+    if (method) candidates.push({ mixinFile, method, methodName })
   }
   return candidates.length === 1 ? candidates[0] : null
 }
@@ -348,7 +338,7 @@ function axiosBaseUrl(requestFile, exportedAxiosName) {
   }
 }
 
-function getActionPipeline(mixinFile, mixinOptions, mixinMethod, filesByPath) {
+function getActionPipeline(mixinFile, mixinMethod, filesByPath) {
   const candidates = []
   for (const call of callsInFunction(mixinMethod)) {
     if (call.callee.type !== 'Identifier' || call.callee.name !== 'getAction' || call.arguments.length < 1) continue
@@ -382,7 +372,6 @@ function getActionPipeline(mixinFile, mixinOptions, mixinMethod, filesByPath) {
         base,
         httpMethod: httpMethod.toUpperCase(),
         rawUrlExpression: sourceTextAt(mixinFile, call.arguments[0]),
-        supportingQueryParamCalls: supportingQueryParamCalls(mixinOptions, mixinMethod),
       })
     }
   }
@@ -405,23 +394,6 @@ function segment(file, node, sourceUnit, sourceUnitKind, fromUnit, toUnit) {
   }
 }
 
-function supportingSourceUnit(file, sourceUnit, sourceUnitKind) {
-  return {
-    sourcePath: file.path,
-    sourceHash: file.sourceHash,
-    sourceUnitRange: sourceRange(sourceUnit),
-    sourceUnitKind,
-  }
-}
-
-function supportingQueryParamCalls(mixinOptions, mixinMethod) {
-  const targetProperty = methodProperty(mixinOptions, 'getQueryParams')
-  if (!targetProperty) return []
-  return callsInFunction(mixinMethod)
-    .filter((call) => memberPath(call.callee) === 'this.getQueryParams')
-    .map((call) => ({ call, target: targetProperty }))
-}
-
 function argumentBindings(call, parameters, sourceFile) {
   return parameters.map((parameter, parameterIndex) => {
     const argument = call.arguments[parameterIndex]
@@ -436,11 +408,11 @@ function argumentBindings(call, parameters, sourceFile) {
   })
 }
 
-function requestObservation({ page, instanceKey, pageCall, pageMethodName, pageSourceUnit, urlOwner, loadCall, loadOwner, loadMethodName, loadSourceUnit, pipeline, bindings }) {
+function requestObservation({ page, instanceKey, pageCall, pageMethodName, pageMethod, urlOwner, loadCall, loadOwner, loadMethodName, loadMethod, pipeline, bindings }) {
   const pageSegment = segment(
     page,
     pageCall,
-    pageSourceUnit,
+    pageMethod,
     'FUNCTION',
     unitId(page, pageMethodName),
     unitId(loadOwner, loadMethodName),
@@ -452,7 +424,7 @@ function requestObservation({ page, instanceKey, pageCall, pageMethodName, pageS
           segment(
             loadOwner,
             loadCall,
-            loadSourceUnit,
+            loadMethod,
             'FUNCTION',
             unitId(loadOwner, loadMethodName),
             unitId(pipeline.mixinFile, pipeline.mixinMethodName),
@@ -472,20 +444,10 @@ function requestObservation({ page, instanceKey, pageCall, pageMethodName, pageS
     wrapperPath: [
       pageSegment,
       ...loadSegment,
-      ...pipeline.supportingQueryParamCalls.map(({ call }) =>
-        segment(
-          pipeline.mixinFile,
-          call,
-          pipeline.mixinMethodSourceUnit,
-          'FUNCTION',
-          unitId(pipeline.mixinFile, pipeline.mixinMethodName),
-          `${pipeline.mixinUnitName}#getQueryParams`,
-        ),
-      ),
       segment(
         pipeline.mixinFile,
         pipeline.getActionCall,
-        pipeline.mixinMethodSourceUnit,
+        pipeline.mixinMethod,
         'FUNCTION',
         unitId(pipeline.mixinFile, pipeline.mixinMethodName),
         unitId(pipeline.manageFile, 'getAction'),
@@ -507,16 +469,12 @@ function requestObservation({ page, instanceKey, pageCall, pageMethodName, pageS
         'axios',
       ),
     ],
-    supportingSourceUnits: pipeline.supportingQueryParamCalls.map(({ target }) =>
-      supportingSourceUnit(pipeline.mixinFile, target, 'FUNCTION'),
-    ),
     argumentBindings: bindings,
   }
 }
 
 function childRequestChains(page, children, filesByPath) {
-  const pageOptions = defaultExportObject(page)
-  const pageMethods = methodsOf(pageOptions)
+  const pageMethods = methodsOf(defaultExportObject(page))
   const observations = []
   for (const childUse of children) {
     const childOptions = defaultExportObject(childUse.child)
@@ -528,36 +486,28 @@ function childRequestChains(page, children, filesByPath) {
         if (!callPath?.startsWith(prefix)) continue
         const childMethodName = callPath.slice(prefix.length)
         const childMethod = childMethods.get(childMethodName)
-        const childSourceUnit = methodProperty(childOptions, childMethodName)
-        if (!childMethod || !childSourceUnit) continue
+        if (!childMethod) continue
         for (const loadCall of callsInFunction(childMethod)) {
           const loadPath = memberPath(loadCall.callee)
           if (!loadPath?.startsWith('this.')) continue
           const loadMethodName = loadPath.slice('this.'.length)
           const mixinTarget = mixinMethodTarget(childUse.child, loadMethodName, filesByPath)
           if (!mixinTarget || !staticDataListUrl(childOptions)) continue
-          const pipeline = getActionPipeline(
-            mixinTarget.mixinFile,
-            mixinTarget.mixinOptions,
-            mixinTarget.method,
-            filesByPath,
-          )
+          const pipeline = getActionPipeline(mixinTarget.mixinFile, mixinTarget.method, filesByPath)
           if (!pipeline) continue
           pipeline.mixinMethodName = mixinTarget.methodName
-          pipeline.mixinUnitName = mixinTarget.mixinUnitName
-          pipeline.mixinMethodSourceUnit = mixinTarget.sourceUnit
           observations.push(
             requestObservation({
               page,
               instanceKey: `${page.path}#${childUse.ref}`,
               pageCall,
               pageMethodName,
-              pageSourceUnit: methodProperty(pageOptions, pageMethodName),
+              pageMethod,
               urlOwner: childUse.child,
               loadCall,
               loadOwner: childUse.child,
               loadMethodName: childMethodName,
-              loadSourceUnit: childSourceUnit,
+              loadMethod: childMethod,
               pipeline,
               bindings: argumentBindings(pageCall, childMethod.params, page),
             }),
@@ -581,28 +531,21 @@ function directPageRequestChains(page, filesByPath) {
       const mixinMethodName = methodPath.slice('this.'.length)
       const mixinTarget = mixinMethodTarget(page, mixinMethodName, filesByPath)
       if (!mixinTarget) continue
-      const pipeline = getActionPipeline(
-        mixinTarget.mixinFile,
-        mixinTarget.mixinOptions,
-        mixinTarget.method,
-        filesByPath,
-      )
+      const pipeline = getActionPipeline(mixinTarget.mixinFile, mixinTarget.method, filesByPath)
       if (!pipeline) continue
       pipeline.mixinMethodName = mixinTarget.methodName
-      pipeline.mixinUnitName = mixinTarget.mixinUnitName
-      pipeline.mixinMethodSourceUnit = mixinTarget.sourceUnit
       observations.push(
         requestObservation({
           page,
           instanceKey: `${page.path}#default`,
           pageCall,
           pageMethodName,
-          pageSourceUnit: methodProperty(options, pageMethodName),
+          pageMethod,
           urlOwner: page,
           loadCall: pageCall,
           loadOwner: page,
           loadMethodName: mixinMethodName,
-          loadSourceUnit: methodProperty(options, pageMethodName),
+          loadMethod: pageMethod,
           pipeline,
           bindings: [],
         }),
@@ -704,11 +647,618 @@ function scan(request) {
   return records
 }
 
+function projectionParserOptions(filePath) {
+  return {
+    sourceType: 'module',
+    ecmaVersion: 'latest',
+    filePath,
+    ecmaFeatures: {
+      jsx: true,
+    },
+    vueFeatures: {
+      filter: true,
+      interpolationAsNonHTML: false,
+    },
+  }
+}
+
+function parseProjectionSource(sourceText, filePath) {
+  return parser.parseForESLint(sourceText, projectionParserOptions(filePath))
+}
+
+function jsonObjectWithExactKeys(value, keys, label) {
+  if (!value || Array.isArray(value) || typeof value !== 'object') {
+    throw new Error(`${label} must be an object`)
+  }
+  const actual = Object.keys(value)
+  if (actual.length !== keys.length || !keys.every((key) => Object.hasOwn(value, key))) {
+    throw new Error(`${label} has an invalid shape`)
+  }
+}
+
+function assertProjectionJsonObjectShape(rawRequest) {
+  const parsed = parser.parseForESLint(
+    `const projectionWire = (${rawRequest})`,
+    projectionParserOptions('projection-wire.js'),
+  ).ast
+  const expression = parsed.body[0]?.declarations?.[0]?.init
+  if (!expression || expression.type !== 'ObjectExpression') {
+    throw new Error('projection request must be a JSON object')
+  }
+  assertNoDuplicateJsonObjectKeys(expression)
+}
+
+function assertNoDuplicateJsonObjectKeys(node) {
+  if (!node || typeof node !== 'object') return
+  if (node.type === 'ObjectExpression') {
+    const names = new Set()
+    for (const property of node.properties) {
+      if (
+        !property ||
+        property.type !== 'Property' ||
+        property.computed ||
+        property.kind !== 'init' ||
+        property.key?.type !== 'Literal' ||
+        typeof property.key.value !== 'string'
+      ) {
+        throw new Error('projection request must keep JSON object syntax')
+      }
+      if (names.has(property.key.value)) {
+        throw new Error('projection request contains duplicate JSON object keys')
+      }
+      names.add(property.key.value)
+      assertNoDuplicateJsonObjectKeys(property.value)
+    }
+    return
+  }
+  if (node.type === 'ArrayExpression') {
+    for (const entry of node.elements) assertNoDuplicateJsonObjectKeys(entry)
+    return
+  }
+  if (node.type !== 'Literal') {
+    throw new Error('projection request must keep JSON value syntax')
+  }
+}
+
+function validateProjectionRequest(rawRequest, request) {
+  assertProjectionJsonObjectShape(rawRequest)
+  jsonObjectWithExactKeys(request, ['schemaVersion', 'operation', 'bodies'], 'projection request')
+  if (request.schemaVersion !== PROJECTION_REQUEST_SCHEMA || request.operation !== PROJECTION_OPERATION) {
+    throw new Error('projection request operation or schema is invalid')
+  }
+  if (!Array.isArray(request.bodies)) {
+    throw new Error('projection request bodies must be an array')
+  }
+  const bodyRefs = new Set()
+  for (const body of request.bodies) {
+    jsonObjectWithExactKeys(
+      body,
+      ['bodyRef', 'language', 'exactText', 'bodyDigest'],
+      'projection request body',
+    )
+    if (
+      typeof body.bodyRef !== 'string' ||
+      body.bodyRef.trim().length === 0 ||
+      typeof body.language !== 'string' ||
+      body.language.trim().length === 0 ||
+      typeof body.exactText !== 'string' ||
+      typeof body.bodyDigest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(body.bodyDigest) ||
+      sourceHash(body.exactText) !== body.bodyDigest ||
+      bodyRefs.has(body.bodyRef)
+    ) {
+      throw new Error('projection request body is invalid')
+    }
+    bodyRefs.add(body.bodyRef)
+  }
+}
+
+function projectionSpan(sourceText, start, end, kind) {
+  if (
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end <= start ||
+    end > sourceText.length ||
+    splitsSurrogatePair(sourceText, start) ||
+    splitsSurrogatePair(sourceText, end)
+  ) {
+    throw new Error('projection parser produced an invalid UTF-16 source span')
+  }
+  return { startOffsetUtf16: start, lengthUtf16: end - start, kind }
+}
+
+function nodeProjectionSpan(sourceText, node, offset, kind) {
+  if (!node || !Array.isArray(node.range) || node.range.length !== 2) {
+    throw new Error('projection parser omitted a source range')
+  }
+  return projectionSpan(sourceText, node.range[0] - offset, node.range[1] - offset, kind)
+}
+
+function splitsSurrogatePair(sourceText, offset) {
+  if (offset <= 0 || offset >= sourceText.length) return false
+  const previous = sourceText.charCodeAt(offset - 1)
+  const next = sourceText.charCodeAt(offset)
+  return previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff
+}
+
+function projectionOwnerKey(node, offset, prefix) {
+  if (!node || !Array.isArray(node.range) || node.range.length !== 2) {
+    throw new Error('projection parser omitted a lexical owner range')
+  }
+  const start = node.range[0] - offset
+  if (!Number.isInteger(start) || start < 0) throw new Error('projection lexical owner is out of range')
+  return `${prefix}:${start}`
+}
+
+function newProjectionScope(parent, ownerKey) {
+  return { parent, ownerKey, bindings: new Map() }
+}
+
+function declareProjectionBinding(scope, name, init) {
+  if (!name) return
+  const previous = scope.bindings.get(name)
+  scope.bindings.set(name, { init, ambiguous: previous !== undefined })
+}
+
+function projectionBinding(scope, name) {
+  let current = scope
+  while (current) {
+    if (current.bindings.has(name)) return { scope: current, binding: current.bindings.get(name) }
+    current = current.parent
+  }
+  return null
+}
+
+function hasOuterProjectionBinding(scope, name) {
+  let current = scope.parent
+  while (current) {
+    if (current.bindings.has(name)) return true
+    current = current.parent
+  }
+  return false
+}
+
+function directProjectionMemberTarget(node) {
+  if (
+    !node ||
+    node.type !== 'MemberExpression' ||
+    node.computed ||
+    node.object?.type !== 'Identifier' ||
+    node.property?.type !== 'Identifier'
+  ) {
+    return null
+  }
+  return { root: node.object.name, target: `${node.object.name}.${node.property.name}` }
+}
+
+function projectionPropertyName(property) {
+  if (!property || property.type !== 'Property' || property.computed) return null
+  if (property.key?.type === 'Identifier') return property.key.name
+  if (property.key?.type === 'Literal' && typeof property.key.value === 'string') return property.key.value
+  return null
+}
+
+function projectionScalarLiteral(node) {
+  if (node?.type === 'Literal') {
+    if (typeof node.value === 'string' || typeof node.value === 'boolean' || node.value === null) {
+      return { supported: true, value: node.value }
+    }
+    if (
+      typeof node.value === 'number' &&
+      Number.isSafeInteger(node.value) &&
+      !Object.is(node.value, -0)
+    ) {
+      return { supported: true, value: node.value }
+    }
+    return { supported: false }
+  }
+  if (
+    node?.type === 'UnaryExpression' &&
+    (node.operator === '+' || node.operator === '-') &&
+    node.argument?.type === 'Literal' &&
+    typeof node.argument.value === 'number'
+  ) {
+    const value = node.operator === '-' ? -node.argument.value : node.argument.value
+    if (Number.isSafeInteger(value) && !Object.is(value, -0)) return { supported: true, value }
+  }
+  return { supported: false }
+}
+
+function addProjectionUnsupported(result, sourceText, node, offset, code, detail) {
+  result.unsupported.push({
+    code,
+    span: nodeProjectionSpan(sourceText, node, offset, 'UNSUPPORTED'),
+    detail,
+  })
+}
+
+function isProjectionObjectAssignInitializer(init, scope) {
+  return (
+    init?.type === 'CallExpression' &&
+    init.callee?.type === 'MemberExpression' &&
+    init.callee.computed === false &&
+    init.callee.object?.type === 'Identifier' &&
+    init.callee.object.name === 'Object' &&
+    init.callee.property?.type === 'Identifier' &&
+    init.callee.property.name === 'assign' &&
+    init.arguments.length > 0 &&
+    projectionBinding(scope, 'Object') === null
+  )
+}
+
+function isProjectionObjectInitializer(init, scope) {
+  return init?.type === 'ObjectExpression' || isProjectionObjectAssignInitializer(init, scope)
+}
+
+function inspectProjectionObjectInitializer(node, scope, conditional, context) {
+  if (node.id?.type !== 'Identifier' || !isProjectionObjectInitializer(node.init, scope)) return
+  if (node.init.type !== 'ObjectExpression') return
+  for (const property of node.init.properties) {
+    const name = projectionPropertyName(property)
+    const scalar = name && property.value ? projectionScalarLiteral(property.value) : { supported: false }
+    if (name && scalar.supported) {
+      context.assignments.push({
+        ownerKey: scope.ownerKey,
+        target: `${node.id.name}.${name}`,
+        value: scalar.value,
+        sourceSpan: nodeProjectionSpan(context.sourceText, property, context.offset, 'LITERAL_ASSIGNMENT'),
+        conditional,
+      })
+    } else if (property) {
+      addProjectionUnsupported(
+        context,
+        context.sourceText,
+        property,
+        context.offset,
+        'NON_LITERAL_ASSIGNMENT',
+        'Object initializer property is not a definite scalar literal.',
+      )
+    }
+  }
+}
+
+function inspectProjectionAssignment(node, scope, conditional, context) {
+  const target = directProjectionMemberTarget(node.left)
+  if (!target) {
+    if (node.left?.type === 'MemberExpression') {
+      addProjectionUnsupported(
+        context,
+        context.sourceText,
+        node,
+        context.offset,
+        'NON_LITERAL_ASSIGNMENT',
+        'Computed or indirect member assignment is not a finite literal candidate.',
+      )
+    }
+    return
+  }
+  if (node.operator !== '=') {
+    addProjectionUnsupported(
+      context,
+      context.sourceText,
+      node,
+      context.offset,
+      'NON_LITERAL_ASSIGNMENT',
+      'Only direct member assignments using = can be literal candidates.',
+    )
+    return
+  }
+  const resolved = projectionBinding(scope, target.root)
+  if (
+    !resolved ||
+    resolved.binding.ambiguous ||
+    !isProjectionObjectInitializer(resolved.binding.init, resolved.scope)
+  ) {
+    addProjectionUnsupported(
+      context,
+      context.sourceText,
+      node,
+      context.offset,
+      resolved && hasOuterProjectionBinding(resolved.scope, target.root)
+        ? 'AMBIGUOUS_LEXICAL_OWNER'
+        : 'NON_LITERAL_ASSIGNMENT',
+      'The member owner is not one definite same-owner object initializer.',
+    )
+    return
+  }
+  const scalar = projectionScalarLiteral(node.right)
+  if (!scalar.supported) {
+    addProjectionUnsupported(
+      context,
+      context.sourceText,
+      node,
+      context.offset,
+      'NON_LITERAL_ASSIGNMENT',
+      'The assignment right-hand side is not a supported scalar literal.',
+    )
+    return
+  }
+  context.assignments.push({
+    ownerKey: resolved.scope.ownerKey,
+    target: target.target,
+    value: scalar.value,
+    sourceSpan: nodeProjectionSpan(context.sourceText, node, context.offset, 'LITERAL_ASSIGNMENT'),
+    conditional,
+  })
+}
+
+function projectionChildNodes(node) {
+  const children = []
+  for (const [key, value] of Object.entries(node)) {
+    if (['parent', 'tokens', 'comments', 'loc', 'range', 'start', 'end', 'templateBody'].includes(key)) continue
+    if (Array.isArray(value)) {
+      for (const child of value) if (child && typeof child === 'object' && child.type) children.push(child)
+    } else if (value && typeof value === 'object' && value.type) {
+      children.push(value)
+    }
+  }
+  return children
+}
+
+function collectProjectionSyntax(root, sourceText, offset) {
+  const context = { sourceText, offset, assignments: [], unsupported: [], visited: new WeakSet() }
+  const programScope = newProjectionScope(null, 'program:0')
+
+  function visitFunction(node, parentScope, conditional) {
+    if (node.type === 'FunctionDeclaration' && node.id?.type === 'Identifier') {
+      declareProjectionBinding(parentScope, node.id.name, null)
+    }
+    const scope = newProjectionScope(parentScope, projectionOwnerKey(node, offset, 'function'))
+    for (const parameter of node.params ?? []) {
+      if (parameter?.type === 'Identifier') declareProjectionBinding(scope, parameter.name, null)
+    }
+    if (node.body?.type === 'BlockStatement') {
+      for (const statement of node.body.body) visit(statement, scope, conditional)
+    } else if (node.body) {
+      visit(node.body, scope, conditional)
+    }
+  }
+
+  function visit(node, scope, conditional) {
+    if (!node || typeof node !== 'object' || context.visited.has(node)) return
+    context.visited.add(node)
+    if (
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression'
+    ) {
+      visitFunction(node, scope, conditional)
+      return
+    }
+    if (node.type === 'Program') {
+      for (const statement of node.body) visit(statement, scope, conditional)
+      return
+    }
+    if (node.type === 'BlockStatement') {
+      const block = newProjectionScope(scope, projectionOwnerKey(node, offset, 'block'))
+      for (const statement of node.body) visit(statement, block, conditional)
+      return
+    }
+    if (node.type === 'VariableDeclarator') {
+      if (node.id?.type === 'Identifier') declareProjectionBinding(scope, node.id.name, node.init ?? null)
+      inspectProjectionObjectInitializer(node, scope, conditional, context)
+      if (node.init) visit(node.init, scope, conditional)
+      return
+    }
+    if (node.type === 'AssignmentExpression') {
+      inspectProjectionAssignment(node, scope, conditional, context)
+      visit(node.left, scope, conditional)
+      visit(node.right, scope, conditional)
+      return
+    }
+    if (node.type === 'IfStatement') {
+      visit(node.test, scope, conditional)
+      visit(node.consequent, scope, true)
+      visit(node.alternate, scope, true)
+      return
+    }
+    if (node.type === 'ConditionalExpression') {
+      visit(node.test, scope, conditional)
+      visit(node.consequent, scope, true)
+      visit(node.alternate, scope, true)
+      return
+    }
+    if (node.type === 'LogicalExpression') {
+      visit(node.left, scope, conditional)
+      visit(node.right, scope, true)
+      return
+    }
+    if (node.type === 'ForStatement') {
+      visit(node.init, scope, conditional)
+      visit(node.test, scope, true)
+      visit(node.update, scope, true)
+      visit(node.body, scope, true)
+      return
+    }
+    if (node.type === 'ForInStatement' || node.type === 'ForOfStatement' || node.type === 'WhileStatement') {
+      for (const child of projectionChildNodes(node)) visit(child, scope, true)
+      return
+    }
+    if (node.type === 'DoWhileStatement') {
+      visit(node.body, scope, true)
+      visit(node.test, scope, true)
+      return
+    }
+    if (node.type === 'SwitchStatement') {
+      visit(node.discriminant, scope, conditional)
+      for (const switchCase of node.cases) visit(switchCase, scope, true)
+      return
+    }
+    if (node.type === 'CatchClause') {
+      visit(node.param, scope, true)
+      visit(node.body, scope, true)
+      return
+    }
+    for (const child of projectionChildNodes(node)) visit(child, scope, conditional)
+  }
+
+  visit(root, programScope, false)
+  return { assignments: context.assignments, unsupported: context.unsupported }
+}
+
+function completeVueDocument(document) {
+  return (
+    document &&
+    document.type === 'VDocumentFragment' &&
+    Array.isArray(document.children) &&
+    document.children.some((child) => child?.type === 'VElement')
+  )
+}
+
+function projectionLayoutMoves(document, sourceText) {
+  if (!completeVueDocument(document)) return []
+  const ranges = []
+  for (const element of walkAll(document, (node) => node.type === 'VElement')) {
+    if (element.name === 'style' && element.parent?.type === 'VDocumentFragment') {
+      ranges.push({ ...nodeProjectionSpan(sourceText, element, 0, 'STYLE_BLOCK') })
+      continue
+    }
+    for (const attribute of element.startTag?.attributes ?? []) {
+      const name = attribute?.key?.name
+      if (
+        attribute?.type === 'VAttribute' &&
+        attribute.directive === false &&
+        (name === 'class' || name === 'style')
+      ) {
+        ranges.push({ ...nodeProjectionSpan(sourceText, attribute, 0, 'STATIC_DECORATION') })
+      }
+    }
+  }
+  ranges.sort(
+    (left, right) =>
+      left.startOffsetUtf16 - right.startOffsetUtf16 || right.lengthUtf16 - left.lengthUtf16,
+  )
+  const normalized = []
+  for (const range of ranges) {
+    const previous = normalized[normalized.length - 1]
+    if (!previous) {
+      normalized.push(range)
+      continue
+    }
+    const previousEnd = previous.startOffsetUtf16 + previous.lengthUtf16
+    const rangeEnd = range.startOffsetUtf16 + range.lengthUtf16
+    if (range.startOffsetUtf16 < previousEnd) {
+      if (rangeEnd <= previousEnd) continue
+      throw new Error('projection layout ranges overlap')
+    }
+    normalized.push(range)
+  }
+  return normalized
+}
+
+function projectionPartition(sourceText, movedSpans) {
+  const retainedSpans = []
+  let cursor = 0
+  for (const moved of movedSpans) {
+    if (cursor < moved.startOffsetUtf16) {
+      retainedSpans.push(projectionSpan(sourceText, cursor, moved.startOffsetUtf16, 'SOURCE'))
+    }
+    cursor = moved.startOffsetUtf16 + moved.lengthUtf16
+  }
+  if (cursor < sourceText.length) retainedSpans.push(projectionSpan(sourceText, cursor, sourceText.length, 'SOURCE'))
+  return { retainedSpans, movedSpans }
+}
+
+function parseProjectionBody(sourceText) {
+  try {
+    const vue = parseProjectionSource(sourceText, 'projection.vue')
+    const document = vue.services?.getDocumentFragment?.()
+    if (completeVueDocument(document)) return { root: vue.ast, document, offset: 0 }
+  } catch {
+    // The JavaScript parse attempt below, then the two bounded wrappers, decide whether fallback is needed.
+  }
+  try {
+    const javascript = parseProjectionSource(sourceText, 'projection.js')
+    return { root: javascript.ast, document: null, offset: 0 }
+  } catch {
+    // Method bodies require one of the fixed syntactic wrappers below; no source is executed.
+  }
+  try {
+    const prefix = '({'
+    const wrapped = parseProjectionSource(`${prefix}${sourceText}\n})`, 'projection.js').ast
+    const expression = wrapped.body[0]?.expression
+    const object = expression?.type === 'ObjectExpression' ? expression : expression?.expression
+    const root = object?.type === 'ObjectExpression' ? object.properties?.[0]?.value : null
+    if (root) return { root, document: null, offset: prefix.length }
+  } catch {
+    // An anonymous function fragment uses a different fixed wrapper.
+  }
+  const prefix = '({projectionBody'
+  const wrapped = parseProjectionSource(`${prefix}${sourceText}\n})`, 'projection.js').ast
+  const expression = wrapped.body[0]?.expression
+  const object = expression?.type === 'ObjectExpression' ? expression : expression?.expression
+  const root = object?.type === 'ObjectExpression' ? object.properties?.[0]?.value?.body : null
+  if (!root) throw new Error('projection wrapper did not produce an anonymous method body')
+  return { root, document: null, offset: prefix.length }
+}
+
+function wholeProjection(body, code, detail) {
+  const span =
+    body.exactText.length === 0
+      ? null
+      : projectionSpan(body.exactText, 0, body.exactText.length, 'SOURCE')
+  return {
+    bodyRef: body.bodyRef,
+    bodyDigest: body.bodyDigest,
+    retainedSpans: span ? [span] : [],
+    movedSpans: [],
+    assignments: [],
+    unsupported: span ? [{ code, span: { ...span, kind: 'UNSUPPORTED' }, detail }] : [],
+  }
+}
+
+function projectBody(body) {
+  if (body.exactText.length === 0) return wholeProjection(body, 'EMPTY_BODY', 'Selected body is empty.')
+  try {
+    const parsed = parseProjectionBody(body.exactText)
+    const syntax = collectProjectionSyntax(parsed.root, body.exactText, parsed.offset)
+    const movedSpans = projectionLayoutMoves(parsed.document, body.exactText)
+    const partition = projectionPartition(body.exactText, movedSpans)
+    return {
+      bodyRef: body.bodyRef,
+      bodyDigest: body.bodyDigest,
+      retainedSpans: partition.retainedSpans,
+      movedSpans: partition.movedSpans,
+      assignments: syntax.assignments,
+      unsupported: syntax.unsupported,
+    }
+  } catch {
+    return wholeProjection(
+      body,
+      'UNSUPPORTED_SOURCE_SYNTAX',
+      'Selected source could not be safely projected with the finite AST adapter.',
+    )
+  }
+}
+
+function projectSource(rawRequest, request) {
+  validateProjectionRequest(rawRequest, request)
+  return {
+    schemaVersion: PROJECTION_RESPONSE_SCHEMA,
+    bodies: request.bodies.map(projectBody),
+  }
+}
+
+function projectionAttempt(request) {
+  return (
+    request &&
+    typeof request === 'object' &&
+    !Array.isArray(request) &&
+    (Object.hasOwn(request, 'operation') || request.schemaVersion === PROJECTION_REQUEST_SCHEMA)
+  )
+}
+
 function main() {
   const input = fs.readFileSync(0, 'utf8')
   const requests = input.split(/\r?\n/).filter((line) => line.length > 0)
   for (const line of requests) {
-    const records = scan(JSON.parse(line))
+    const request = JSON.parse(line)
+    if (projectionAttempt(request)) {
+      process.stdout.write(`${JSON.stringify(projectSource(line, request))}\n`)
+      continue
+    }
+    const records = scan(request)
     for (const record of records) process.stdout.write(`${JSON.stringify(record)}\n`)
   }
 }

@@ -1,0 +1,136 @@
+{
+  "schemaVersion": "ontology-refinement-import-receipt-v1",
+  "fixtureKind": "SYNTHETIC_IMPORT_RECEIPT_PROJECTION",
+  "inputOrigin": "PRIVATE_EXPERIMENT_V2",
+  "experimentVersion": "all-evidence-v2-20261020",
+  "scopeFingerprint": "scope-395-v2",
+  "logicalTaskRef": "ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15",
+  "physicalPartCount": 5,
+  "selectedPhysicalPartIds": ["part-01", "part-02"],
+  "sourceScope": {
+    "descriptorPath": ".workspace/ontology-use-implementation-20261018/all-evidence-v2-20261020/execution-scope-selected395.json",
+    "descriptorSha256": "119fce711a5a516354468c763b3ebe02fa7ec4beba07a5d3842a1c19f5ff94ab"
+  },
+  "dependencyTaskRefs": [
+    "ontology-use-local-01fda0191e66bfa6ccdcb259349778975c4bfe07ace78a7b29711032d482f093",
+    "ontology-use-local-074c076085976f2d5a212a098944367c042c32ade00ae61268965cd201385ea3",
+    "ontology-use-local-3338442ef0e9e6ac076ac0c640772b85291e7eeb24df19e9c94b63401d6a2a60",
+    "ontology-use-local-3387bc8b7c12958248ceca510c766574f6d3423580f659ec70606076f6f1a65d",
+    "ontology-use-local-38a0a8e038b1f921679366924a0907db9b973fd4eb9b7288a09134e516fee55e",
+    "ontology-use-local-56159feb594d157fd0caf8427b28addad4cd5f1442375807353d434add160dcf",
+    "ontology-use-local-656b4e5308fbcb30a77cc1feea95b2df21f9e54678ebc0d6dcf9dbd2147edaa3",
+    "ontology-use-local-66d7a379eaf7a6bfc476b795c89e8d0db4d4f9a4d6d008b406f1276148f9db97",
+    "ontology-use-local-8ef11424087b5dad989a9f1838ed1245a672a58201486a93c2ffafe81da9747c",
+    "ontology-use-local-9c4b41907cb557a33d31749206044f01ac7f6675e4bc08962e6e1e489a3967f8",
+    "ontology-use-local-b412b04ac99a49e56ce28a772e6dd27532504b242f53750ca7e1900d8645ea7b",
+    "ontology-use-local-d7071985c049366fc241258c22a41d262e357f6dfca59dc6f784f77e676df2ff",
+    "ontology-use-local-dd9cc2a008f9682f43ec56447125ed25bad0997255c446bd02b58edeb4915f29"
+  ],
+  "parts": [
+    {
+      "partId": "part-01",
+      "logicalTaskRef": "ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15",
+      "state": "SUCCEEDED",
+      "completeAnswer": true,
+      "rawSchemaValid": true,
+      "summary": {
+        "keys": [
+          "general-link-78f69afdad528639708d550e079bf55f60ca0f801c91f61fd98ce5f3b3c7be38",
+          "general-link-d1c3cfa2e20912f702411a66caf34d237fb1b2c24f119d520da9997ce1b1f0d5",
+          "general-link-e8aef5b21560be953154f057d2c07e95b2af39502781f45158e917c8752a4eb6"
+        ],
+        "keyCount": 3
+      },
+      "rawResponseArtifact": {
+        "path": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/reference-partition-v1/parts/part-01/generation-call/response.json",
+        "bytes": 4429,
+        "sha256": "8d264166a6e9a7f897caa757f6edccd2e83085401d9570b21afdf0a08a6b4821"
+      },
+      "parentAnswerIdentity": {
+        "path": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/reference-partition-v1/parts/part-01/generation-call/actual-request.json",
+        "sha256": "f18de7a84caddd0531482c976cbdb5a3c9a8ca1ff336d8375a2c2bcd5f6c3e00"
+      },
+      "candidateArtifact": {
+        "path": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/reference-partition-v1/parts/part-01/normalized/f18de7a84caddd05/candidate.json",
+        "sha256": "8d264166a6e9a7f897caa757f6edccd2e83085401d9570b21afdf0a08a6b4821"
+      }
+    },
+    {
+      "partId": "part-02",
+      "logicalTaskRef": "ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15",
+      "state": "SUCCEEDED",
+      "completeAnswer": true,
+      "rawSchemaValid": true,
+      "summary": {
+        "keys": [
+          "general-link-11658f4c2e60bb5f6493be3cf5573a65f88dbd3ed6211bade410a2bdb0fa03e8",
+          "general-link-176d2e6390db21a1a4977c9d902c11905cc65dc6c082f98c56ccafb7c9dbef23"
+        ],
+        "keyCount": 2
+      },
+      "rawResponseArtifact": {
+        "path": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/reference-partition-v1/parts/part-02/generation-call/response.json",
+        "bytes": 5336,
+        "sha256": "31cc378845956d08b3f77d471b0c3bfe0afc25b447cdcd01d476062b35189495"
+      },
+      "parentAnswerIdentity": {
+        "path": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/reference-partition-v1/parts/part-02/generation-call/actual-request.json",
+        "sha256": "aa4d50c9360b2b5c6fa27780f48d9cb2d102ad543124517408c1de69cca2ce0b"
+      },
+      "candidateArtifact": {
+        "path": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/reference-partition-v1/parts/part-02/normalized/aa4d50c9360b2b5c/candidate.json",
+        "sha256": "1a7778d80fc80e05dd09ee8045ca7ac531ffa39e29e7d1bb3a800dd3199c8046"
+      }
+    }
+  ],
+  "composites": [
+    {
+      "taskRef": "ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15",
+      "kind": "REFERENCE",
+      "dependencyTaskRefs": [
+        "ontology-use-local-01fda0191e66bfa6ccdcb259349778975c4bfe07ace78a7b29711032d482f093",
+        "ontology-use-local-074c076085976f2d5a212a098944367c042c32ade00ae61268965cd201385ea3",
+        "ontology-use-local-3338442ef0e9e6ac076ac0c640772b85291e7eeb24df19e9c94b63401d6a2a60",
+        "ontology-use-local-3387bc8b7c12958248ceca510c766574f6d3423580f659ec70606076f6f1a65d",
+        "ontology-use-local-38a0a8e038b1f921679366924a0907db9b973fd4eb9b7288a09134e516fee55e",
+        "ontology-use-local-56159feb594d157fd0caf8427b28addad4cd5f1442375807353d434add160dcf",
+        "ontology-use-local-656b4e5308fbcb30a77cc1feea95b2df21f9e54678ebc0d6dcf9dbd2147edaa3",
+        "ontology-use-local-66d7a379eaf7a6bfc476b795c89e8d0db4d4f9a4d6d008b406f1276148f9db97",
+        "ontology-use-local-8ef11424087b5dad989a9f1838ed1245a672a58201486a93c2ffafe81da9747c",
+        "ontology-use-local-9c4b41907cb557a33d31749206044f01ac7f6675e4bc08962e6e1e489a3967f8",
+        "ontology-use-local-b412b04ac99a49e56ce28a772e6dd27532504b242f53750ca7e1900d8645ea7b",
+        "ontology-use-local-d7071985c049366fc241258c22a41d262e357f6dfca59dc6f784f77e676df2ff",
+        "ontology-use-local-dd9cc2a008f9682f43ec56447125ed25bad0997255c446bd02b58edeb4915f29"
+      ],
+      "selectedArtifacts": {
+        "requestPath": {
+          "path": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/request.json",
+          "exists": true
+        },
+        "rawResponsePath": {
+          "exists": false,
+          "state": "NOT_APPLICABLE_NO_SINGLE_LOGICAL_MODEL_RAW"
+        },
+        "responsePath": {
+          "path": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/reference-partition-v1/composite/548848ca1543cb57dd129448/candidate.json",
+          "exists": true
+        },
+        "validationPath": {
+          "path": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/reference-partition-v1/composite/548848ca1543cb57dd129448/validation.json",
+          "exists": true
+        }
+      },
+      "sourceMapPath": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/source-map.json",
+      "citationMapPath": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/reference-partition-v1/composite/548848ca1543cb57dd129448/citation-map.json",
+      "referenceMapPath": "tasks/ontology-use-reference-0405624805b315a95005a7a4e52ec3408ec0912b6418ae288bdc89130b1a8b15/reference-partition-v1/composite/548848ca1543cb57dd129448/reference-map.json",
+      "readingScope": {},
+      "responseOrigin": "COMPOSITE_REAL_READINGS",
+      "physicalRawSchemaValid": true,
+      "singleLogicalRawExists": false,
+      "physicalPartCount": 5,
+      "selectedPhysicalPartIds": ["part-01", "part-02"]
+    }
+  ],
+  "partOrder": ["part-01", "part-02"],
+  "combinationRule": "COMPOSITE_REFERENCE_PHYSICAL_PARTS_ONLY"
+}

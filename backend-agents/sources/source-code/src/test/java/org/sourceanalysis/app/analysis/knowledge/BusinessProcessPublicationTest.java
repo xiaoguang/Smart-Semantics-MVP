@@ -71,6 +71,74 @@ class BusinessProcessPublicationTest {
   }
 
   @Test
+  void semanticProcessPublicationPreservesReviewedValuesAndSources() {
+    ProcessDiscoveryResult discovered = discoveryResult();
+    CapturingModuleStore store =
+        new CapturingModuleStore(discovered.activityCheckpoint(), discovered.materialCheckpoint());
+    BusinessProcessPublication published = new CanonicalBusinessProcessPublisher(store)
+        .withSemanticPublication(true).publish(discovered);
+    BusinessProcessPublication reopened =
+        new BusinessProcessCheckpointReader(store).reopen(published.checkpoint());
+    assertThat(reopened.catalog()).isEqualTo(discovered.catalog());
+    assertThat(reopened).isEqualTo(published);
+    assertThat(new BusinessProcessCheckpointReader(store).rerender(reopened))
+        .isEqualTo(published.businessProcessesMarkdown());
+  }
+
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+  void semanticProcessPublicationUsesTheCanonicalStoreAndAnIndependentJvm(
+      boolean throughExecutor,
+      @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
+    directory = directory.toRealPath();
+    ProcessDiscoveryResult discovered = discoveryResult();
+    CapturingModuleStore inputs =
+        new CapturingModuleStore(discovered.activityCheckpoint(), discovered.materialCheckpoint());
+    CanonicalJsonCodec json = new CanonicalJsonCodec();
+    var policies = org.sourceanalysis.app.analysis.interpretation.BusinessReadingPublicationContract.policies(json);
+    var controls = org.sourceanalysis.app.analysis.graph.ProgramGraphsPublicFixture.controlsForRuntimeTest(policies);
+    org.sourceanalysis.app.artifact.ModulePublicationReference reference;
+    try (var handle = org.sourceanalysis.app.artifact.RunStoreBootstrap.openForTest(directory)) {
+      var modules = new org.sourceanalysis.app.artifact.FileSystemCanonicalModuleArtifactStore(
+          handle, json, policies, new org.sourceanalysis.app.artifact.ArtifactStoreLimits(16, 2_000_000, 8_000_000, 24));
+      BusinessProcessPublication published;
+      if (throughExecutor) {
+        ProcessDiscoveryRequest request = scriptedProcessRequest();
+        var identity = new org.sourceanalysis.app.analysis.interpretation.ModelRuntimeIdentityV1(
+            "scripted", "fixture", "none", "none");
+        var binding = new org.sourceanalysis.app.runtime.modeljob.ModelJobProviderBinding(
+            "pro", "fixture-account", 1, scriptedProcessProvider(), identity);
+        var execution = new org.sourceanalysis.app.runtime.modeljob.ModelJobExecutionConfiguration(
+            1, Map.of("pro", binding),
+            Map.of("activity", List.of("pro"), "processGroup", List.of("pro"),
+                "repositorySummary", List.of("pro"), "report", List.of("pro")),
+            java.nio.file.Files.createDirectory(directory.resolve("isolated-scripted-journal")),
+            request.outputRunId());
+        var workflow = new org.sourceanalysis.app.runtime.PersistedBusinessProcessRunExecutor(
+            inputs, modules, controls, execution, request.profile())
+            .withSemanticPublication(true).execute(request);
+        discovered = workflow.discovery();
+        published = workflow.publication();
+      } else {
+        published = new CanonicalBusinessProcessPublisher(inputs, modules, controls)
+            .withSemanticPublication(true).publish(discovered);
+      }
+      reference = published.checkpoint();
+      var reopened = new BusinessProcessCheckpointReader(modules).reopen(reference);
+      assertThat(reopened).isEqualTo(published);
+      assertThat(reopened.catalog()).isEqualTo(discovered.catalog());
+      Method fileSet = Class.forName("org.sourceanalysis.app.artifact.AtomicCanonicalPublicationEngine")
+          .getDeclaredMethod("businessProcessPublisherFiles", String.class, List.class);
+      fileSet.setAccessible(true);
+      var descriptors = modules.reopen(reference).payloads().stream()
+          .map(VerifiedCanonicalPayload::descriptor).toList();
+      assertThat(fileSet.invoke(null, "reviewed-business-processes-with-source-index", descriptors)).isNotNull();
+      assertThat(fileSet.invoke(null, "v4", descriptors)).isNull();
+    }
+    FreshBusinessPublicationReadTestSupport.verify(directory, reference, "PROCESS");
+  }
+
+  @Test
   void publishesExactlyFiveV2FilesAndPreservesReadableProcessFieldsInJson() throws Exception {
     ProcessDiscoveryResult discovered = discoveryResult();
     CapturingModuleStore store =
@@ -408,7 +476,7 @@ class BusinessProcessPublicationTest {
   void atomicPublisherContractRejectsMixedV1AndV2FiveFilePublication() throws Exception {
     Method fileSet =
         Class.forName("org.sourceanalysis.app.artifact.AtomicCanonicalPublicationEngine")
-            .getDeclaredMethod("businessProcessPublisherFiles", List.class);
+            .getDeclaredMethod("businessProcessPublisherFiles", String.class, List.class);
     fileSet.setAccessible(true);
     List<ArtifactDescriptor> mixed =
         List.of(
@@ -420,7 +488,7 @@ class BusinessProcessPublicationTest {
             testDescriptor("source-refs.jsonl", "repository-business-process-source-references-v1"),
             testDescriptor("sources.md", "repository-business-process-sources-markdown-v1"));
 
-    assertThat(fileSet.invoke(null, mixed)).isNull();
+    assertThat(fileSet.invoke(null, "v4", mixed)).isNull();
   }
 
   @Test
@@ -444,6 +512,11 @@ class BusinessProcessPublicationTest {
   }
 
   private static ProcessDiscoveryResult discoveryResult() {
+    return new DefaultBusinessProcessDiscovery(scriptedProcessProvider())
+        .discover(scriptedProcessRequest());
+  }
+
+  private static ProcessDiscoveryRequest scriptedProcessRequest() {
     try {
       java.lang.reflect.Method activities =
           BusinessProcessDiscoveryTest.class.getDeclaredMethod("activities");
@@ -454,23 +527,28 @@ class BusinessProcessPublicationTest {
       activities.setAccessible(true);
       materials.setAccessible(true);
       profile.setAccessible(true);
-      Class<?> providerType =
-          Class.forName(
-              "org.sourceanalysis.app.analysis.knowledge.BusinessProcessDiscoveryTest$ScriptedProvider");
-      var constructor = providerType.getDeclaredConstructor();
-      constructor.setAccessible(true);
-      return new DefaultBusinessProcessDiscovery(
-              (org.sourceanalysis.app.adapter.provider.StructuredModelProvider)
-                  constructor.newInstance())
-          .discover(
-              new ProcessDiscoveryRequest(
+      return new ProcessDiscoveryRequest(
                   (org.sourceanalysis.app.analysis.interpretation.activity
                           .ActivityExplanationResult)
                       activities.invoke(null),
                   (org.sourceanalysis.app.analysis.interpretation.material
                           .BusinessMaterialBuildResult)
                       materials.invoke(null),
-                  (ProcessDiscoveryProfile) profile.invoke(null)));
+                  (ProcessDiscoveryProfile) profile.invoke(null));
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  private static org.sourceanalysis.app.adapter.provider.StructuredModelProvider
+      scriptedProcessProvider() {
+    try {
+      Class<?> providerType = Class.forName(
+          "org.sourceanalysis.app.analysis.knowledge.BusinessProcessDiscoveryTest$ScriptedProvider");
+      var constructor = providerType.getDeclaredConstructor();
+      constructor.setAccessible(true);
+      return (org.sourceanalysis.app.adapter.provider.StructuredModelProvider)
+          constructor.newInstance();
     } catch (ReflectiveOperationException failure) {
       throw new AssertionError(failure);
     }

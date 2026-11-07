@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "ontology-procurement-failure-diagnosis-v1",
+  "date": "2026-10-16",
+  "diagnosticProcesses": 2,
+  "sourceRequestsChanged": false,
+  "originalRunRewritten": false,
+  "publicationChanged": false,
+  "runnerAutomaticRetries": 0,
+  "providerInternalRequests": "unknown; E114 stderr reports reconnecting 2/5 to 5/5",
+  "model": "gpt-5.6-luna",
+  "effort": "high",
+  "samples": [
+    {
+      "sample": "E116",
+      "taskRef": "ontology-single-ca6fe31e2e15eaf70c0423ca0c45e010eba873d7b1bde85a69c3a57fa62d9f84",
+      "promptBytes": 1268885,
+      "schemaBytes": 50842,
+      "actualPresentedBytes": 1319727,
+      "promptSha256": "b8f04b72921b39c584851489f573cd5906c5983f92bc3be1b1aa7ed69beb7489",
+      "schemaSha256": "8f94af32a0c0ef0c558a05f751880c426a4068f39ba42e0c368e75d189dfab6a",
+      "originalInputSha256": "da1e1af3705a7c154a65272f645d083bd2835dd3d836000bf23e9933d0dc5985",
+      "exitCode": 1,
+      "elapsedSeconds": 0.971493,
+      "rawResponseBytes": null,
+      "stdoutBytes": 0,
+      "stderrBytes": 1270409,
+      "promptCharacters": 1253595,
+      "failureLayer": "Codex turn/start input validation",
+      "code": "input_too_large",
+      "maxCharacters": 1048576,
+      "actualCharacters": 1253595,
+      "excessCharacters": 205019,
+      "errorExcerpt": "Input exceeds the maximum length of 1048576 characters."
+    },
+    {
+      "sample": "E114",
+      "taskRef": "ontology-single-1381b05eab7bb7dd6de9015ed0ecd97519068ccab54052783a54db31c684b7b9",
+      "promptBytes": 876353,
+      "schemaBytes": 44039,
+      "actualPresentedBytes": 920392,
+      "promptSha256": "14d8d39ba44cc42afbba027ec1697ec568d3ab15281b524e594df3a50224bc55",
+      "schemaSha256": "587473ddf61700b8d96c41f8835a46ad95267bc5cbdf6b294bac47af02507921",
+      "originalInputSha256": "c3e012fc5a30ae930b87dfc64c673094f6875729f1b527469bed60469277cf74",
+      "exitCode": 1,
+      "elapsedSeconds": 28.816741,
+      "rawResponseBytes": null,
+      "stdoutBytes": 0,
+      "stderrBytes": 880138,
+      "promptCharacters": 865893,
+      "failureLayer": "Provider response_format schema validation",
+      "code": "invalid_json_schema",
+      "parameter": "text.format.schema",
+      "schemaContext": [
+        "properties",
+        "inputRefs"
+      ],
+      "errorExcerpt": "$ref cannot have keywords {'description'}."
+    }
+  ],
+  "inferenceBoundary": "Reproduction uses byte-identical frozen prompt and schema. Original failure tails were discarded; these new logs establish current deterministic blockers without reconstructing missing old logs or judging ontology capability."
+}

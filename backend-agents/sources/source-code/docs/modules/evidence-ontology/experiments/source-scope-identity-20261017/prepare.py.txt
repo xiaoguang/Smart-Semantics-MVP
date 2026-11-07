@@ -1,0 +1,103 @@
+"""Thin experiment assembly over frozen output; no source analysis or production changes."""
+import copy, hashlib, importlib.util, json, re, shutil, subprocess, sys
+from pathlib import Path
+HERE=Path(__file__).resolve().parent;ROOT=HERE.parents[1];stage=sys.argv[1];assert stage in ('A','B')
+assert not (HERE/'business'/stage/'run.json').exists(),'Cannot rewrite sent task'
+def read(p):return json.loads(p.read_text())
+def write(p,v):p.write_text(json.dumps(v,ensure_ascii=False,sort_keys=True,separators=(',',':')))
+def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+def load(n,p):
+ s=importlib.util.spec_from_file_location(n,p);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+owned=load('scope_existing_owned',HERE.parent/'source-owned-facts-20261017/owned_adapter.py')
+local=load('scope_existing_a',HERE.parent/'local-subject-ontology-20261017/local_adapter.py')
+transport=load('scope_existing_transport',HERE.parent/'source-first-remediation-20261017/row_transport.py')
+original_path=HERE.parent/'source-owned-facts-20261017/prepared/E116/logical-reading-packet.json'
+original=read(original_path);packet=local.prepare_stage_a(original)
+scopes={r['scopeRef']:r for r in packet['sourceDistinctionScopes']}
+if stage=='A':schema=local.make_stage_a_schema(packet)
+else:
+ raw_path=HERE/'business/A/response.txt';a=owned.FLOW.V5.parse_response(raw_path.read_text())
+ assert a==read(HERE/'business/A/response-parsed.json')
+ assert read(HERE/'business/A/inspection.json')['contractValid'] is True
+ packet['stage']='SOURCE_SCOPE_MODELING';packet['observationStageResult']=a
+ tasks=[]
+ for r in scopes.values():
+  if r['role']!='SOURCE':continue
+  current=[x for x in scopes.values() if x['role']=='CURRENT' and x['readingItemRef']==r['readingItemRef']]
+  assert len(current)==1
+  tasks.append({'sourceScopeRef':r['scopeRef'],'currentScopeRef':current[0]['scopeRef'],'callRef':r['callRef']})
+ packet['handoffTasks']=tasks
+ old=read(HERE.parent/'local-subject-flat-delivery-20261017/prepared/response-schema.json');defs=copy.deepcopy(old['$defs'])
+ string={'type':'string','minLength':1}
+ def obj(p):return {'type':'object','properties':p,'required':list(p),'additionalProperties':False}
+ def arr(p):return {'type':'array','items':p}
+ def ref(n):return {'$ref':'#/$defs/'+n}
+ facts=arr({'type':'integer','minimum':0,'maximum':len(packet['sourceFacts'])-1})
+ body=copy.deepcopy(defs['inlineDefinition']);del body['properties']['name'];body['required'].remove('name')
+ defs['scopeDefinitionBody']=body
+ defs['scopeRetained']=obj({'decision':{'type':'string','const':'DEFINE'},'nameDecision':{'type':'string','const':'RETAIN'},'definitionBody':ref('scopeDefinitionBody'),'reason':string})
+ defs['scopeChanged']=obj({'decision':{'type':'string','const':'DEFINE'},'nameDecision':{'type':'string','enum':['CORRECT','NEW']},'proposedName':string,'correctionReason':string,'definitionBody':ref('scopeDefinitionBody')})
+ defs['scopeSame']=obj({'decision':{'type':'string','const':'SAME_ENTITY'},'representativeScopeRef':{'type':'string','enum':list(scopes)},'reason':string,'factIndices':facts})
+ defs['scopeUnresolved']=obj({'decision':{'type':'string','enum':['NO_ENTITY','UNRESOLVED']},'reason':string,'factIndices':facts,'limitations':arr(string)})
+ per_scope={}
+ for k in scopes:
+  branches=[ref('scopeChanged'),ref('scopeSame'),ref('scopeUnresolved')]
+  if len(a['scopeObservations'][k]['subjects'])==1:branches.insert(0,ref('scopeRetained'))
+  per_scope[k]={'anyOf':branches}
+ relation=copy.deepcopy(defs['relation'])
+ for k in ['fromEntityRef','toEntityRef','localId','readingItemRefs']:
+  del relation['properties'][k];relation['required'].remove(k)
+ relation['properties']['direction']={'type':'string','enum':['CURRENT_TO_SOURCE','SOURCE_TO_CURRENT','BIDIRECTIONAL']};relation['required'].append('direction')
+ defs['scopeHandoff']=obj({'decision':{'type':'string','enum':['ESTABLISHED','SELECTION_ONLY']},'relation':relation,'reason':string})
+ defs['scopeHandoffUnresolved']=obj({'decision':{'type':'string','enum':['UNRESOLVED','NOT_RELATION']},'reason':string,'factIndices':facts,'limitations':arr(string)})
+ props={'taskRef':{'type':'string','const':packet['task']['taskRef']},'stage':{'type':'string','const':'SOURCE_SCOPE_MODELING'},'scopeResults':obj(per_scope),
+  'additionalEntities':arr(obj({'localId':string,'sourceScopeRefs':arr({'type':'string','enum':list(scopes)}),'definition':copy.deepcopy(defs['inlineDefinition'])})),
+  'handoffResults':obj({t['sourceScopeRef']:{'anyOf':[ref('scopeHandoff'),ref('scopeHandoffUnresolved')]} for t in tasks})}
+ for k in ['ontology','conditions','sourceBindings','valueStages','quantityComparisons','valueSummaries','orderingClaims','unknowns','scopeAssessment']:props[k]=copy.deepcopy(old['properties'][k])
+ for key,field in [('sourceBindings','materialRef'),('valueStages','executionContext')]:
+  item=props[key]['items'];del item['properties'][field];item['required'].remove(field)
+ schema={'$schema':old['$schema'],'$id':'urn:sourceanalysis:source-scope-identity-experiment-v1',**obj(props)}
+ def refs(v):
+  if isinstance(v,dict):
+   if '$ref' in v:yield v['$ref'].split('/')[-1]
+   for x in v.values():yield from refs(x)
+  elif isinstance(v,list):
+   for x in v:yield from refs(x)
+ needed=set(refs(schema));todo=list(needed)
+ while todo:
+  for n in refs(defs[todo.pop()]):
+   if n not in needed:needed.add(n);todo.append(n)
+ schema['$defs']={k:defs[k] for k in sorted(needed)}
+for k in original:assert packet[k]==original[k],('source drift',k)
+wire=transport.encode_packet(packet);assert transport.decode_packet(wire)==packet
+assert not owned.FLOW.V5._provider_schema_errors(schema)
+prompt=ROOT/'docs/modules/evidence-ontology/source-scope-identity-prompts-20261017.md'
+sections={m.group(1):m.group(2).strip() for m in re.finditer(r'^## (COMMON|A|B|OUTPUT)\n(.*?)(?=^## |\Z)',prompt.read_text(),re.S|re.M)}
+parts=[sections[k] for k in ['COMMON',stage,'OUTPUT']]
+prepared=HERE/'prepared'/stage;prepared.mkdir(parents=True,exist_ok=True)
+for n,v in [('logical-reading-packet.json',packet),('reading-packet.json',wire),('response-schema.json',schema)]:write(prepared/n,v)
+(prepared/'instructions.txt').write_text('\n\n'.join(parts))
+src=HERE/('presenter-input-'+stage)/stage;src.mkdir(parents=True,exist_ok=True)
+for n in ['reading-packet.json','instructions.txt','response-schema.json']:shutil.copyfile(prepared/n,src/n)
+previous=HERE.parent/'source-first-remediation-20261017';cp=(previous/'provider-test-classpath.txt').read_text().strip();destination=HERE/('actual-'+stage)
+subprocess.run(['/Library/Java/JavaVirtualMachines/openjdk-17.jdk/Contents/Home/bin/java','-cp',str(previous/'response-v4/presenter-classes')+':'+cp,'MeasureFrozenRequests',str(src.parent),str(destination)],check=True,cwd=str(ROOT))
+measurement=read(destination/'measurements.json')[0]
+assert measurement['withinKnownProcessCharacterLimit'] and measurement['withinFrozenInputByteLimit'],'Capacity blocked; never truncate'
+def occurrences(v,t):
+ if v==t:return 1
+ if isinstance(v,dict):return sum(occurrences(x,t) for x in v.values())
+ if isinstance(v,list):return sum(occurrences(x,t) for x in v)
+ return 0
+if stage=='B':assert occurrences(packet,a)==1
+breakdown={**measurement,'sourceRawUtf8Bytes':sum(len(b['exactText'].encode()) for b in original['bodies']),'promptPartBytes':[len(p.encode()) for p in parts],'sourceFieldsEqual':True,'scopeCount':len(scopes),'additionalInputFieldsBytes':{k:len(json.dumps(packet[k],ensure_ascii=False,separators=(',',':')).encode()) for k in packet if k not in original},'fullActualAOccursOnce':stage!='B' or occurrences(packet,a)==1,'manualAnswersIncluded':False}
+write(prepared/'input-breakdown.json',breakdown)
+paths=[Path(__file__).resolve(),HERE/'run.py',HERE/'inspect.py',prompt,original_path,prepared/'logical-reading-packet.json',prepared/'instructions.txt',prepared/'response-schema.json']+[destination/stage/n for n in ['request.txt','input-canonical.json','schema-canonical.json']]
+paths += [HERE.parent/'source-owned-facts-20261017/owned_adapter.py',HERE.parent/'local-subject-ontology-20261017/local_adapter.py',previous/'row_transport.py']
+if stage=='B':paths += [HERE/'business/A/response.txt',HERE/'business/A/response-parsed.json',HERE/'business/A/inspection.json']
+baseline=read(ROOT/'docs/modules/evidence-ontology/source-owned-facts-baseline-20261017.json')
+for group in ['upstreamDependencies','additionalDirectDependencies']:
+ for relative,digest in baseline[group].items():
+  assert sha(ROOT/relative)==digest,('upstream dependency drift',relative)
+  paths.append(ROOT/relative)
+write(prepared/'freeze.json',{'ready':True,'stage':stage,'files':{str(p):sha(p) for p in paths}})
+print(json.dumps(breakdown,ensure_ascii=False,indent=2))

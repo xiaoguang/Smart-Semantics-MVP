@@ -3,6 +3,8 @@ package org.sourceanalysis.app.runtime;
 import java.util.Objects;
 import org.sourceanalysis.app.RepositoryAnalysisAgent;
 import org.sourceanalysis.app.artifact.AnalysisRunId;
+import org.sourceanalysis.app.artifact.AnalysisStepModuleAddress;
+import org.sourceanalysis.app.artifact.AnalysisStepKey;
 import org.sourceanalysis.app.artifact.RunStoreBootstrap;
 import org.sourceanalysis.app.artifact.RunStoreHandle;
 
@@ -77,6 +79,15 @@ public final class LocalRepositoryAnalysisAgent implements RepositoryAnalysisAge
     try {
       AnalysisRunOutput output = coordinator.executeIntent(request);
       RunStoreBootstrap.recordAnalysisRunOutput(store, running.runId(), output);
+      if (output.ontologyOutput() != null) {
+        return RunStoreBootstrap.transitionAnalysisRun(
+            store,
+            running.runId(),
+            AnalysisRunLifecycleState.RUNNING,
+            output.ontologyOutput().executionComplete()
+                ? AnalysisRunLifecycleState.FINISHED
+                : AnalysisRunLifecycleState.FAILED);
+      }
       if (output.technicalOutput() != null) {
         return RunStoreBootstrap.transitionAnalysisRun(
             store,
@@ -149,6 +160,21 @@ public final class LocalRepositoryAnalysisAgent implements RepositoryAnalysisAge
     }
     AnalysisRunId runId = AnalysisRunId.parse(query.runId());
     AnalysisRunReference run = RunStoreBootstrap.reopenAnalysisRun(store, runId);
+    if (query.businessOutputArtifactKey() == BusinessOutputArtifactKey.ONTOLOGY_TASK_RESULT) {
+      AnalysisRunOutput output = RunStoreBootstrap.reopenAnalysisRunOutput(store, runId).orElse(null);
+      if (output != null) return businessArtifactReader.read(runId, output, query);
+      if (run.lifecycleState() == AnalysisRunLifecycleState.FINISHED) {
+        throw new IllegalStateException("ANALYSIS_RUN_OUTPUT_MISSING");
+      }
+      AnalysisRunRequest request =
+          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, runId).request();
+      if (request.requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
+          || request.ontologyInputs().scopeSelection() == null
+          || !request.ontologyInputs().selectedTaskRefs().contains(query.taskRef())) {
+        throw new IllegalStateException("ANALYSIS_RUN_ARTIFACT_NOT_READY");
+      }
+      return scopedTaskAvailability(run, query);
+    }
     if (run.lifecycleState() != AnalysisRunLifecycleState.FINISHED
         && run.lifecycleState() != AnalysisRunLifecycleState.FAILED) {
       throw new IllegalStateException("ANALYSIS_RUN_ARTIFACT_NOT_READY");
@@ -168,13 +194,63 @@ public final class LocalRepositoryAnalysisAgent implements RepositoryAnalysisAge
                     == BusinessOutputArtifactKey.ACTIVITY_COVERAGE))) {
       throw new IllegalStateException("ANALYSIS_RUN_ARTIFACT_NOT_READY");
     }
-    if (query.businessOutputArtifactKey().readsReadingMaterials()) {
+    if (query.businessOutputArtifactKey().readsOntology()) {
+      OntologyRunOutput ontology = output.ontologyOutput();
+      boolean scopedLocalView = ontology != null
+          && ontology.kind() == OntologyRunOutput.Kind.ONTOLOGY_SCOPED_SINGLE
+          && (query.businessOutputArtifactKey() == BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML
+              || query.businessOutputArtifactKey() == BusinessOutputArtifactKey.ONTOLOGY_VIEW_MARKDOWN)
+          && ontology.catalogCheckpoint() == null
+          && ontology.singleCheckpoint() != null
+          && ontology.singleCheckpoint().address() instanceof AnalysisStepModuleAddress localAddress
+          && runId.equals(localAddress.runId())
+          && localAddress.analysisStepKey() == AnalysisStepKey.FLOW_INTERPRETATION
+          && localAddress.moduleNumber() == 12
+          && "ontology-single-recognizer".equals(localAddress.moduleKey());
+      if (!scopedLocalView
+          && (ontology == null
+              || (ontology.kind() != OntologyRunOutput.Kind.ONTOLOGY_CATALOG
+                  && ontology.kind() != OntologyRunOutput.Kind.ONTOLOGY_SCOPED_CATALOG)
+              || (ontology.kind() == OntologyRunOutput.Kind.ONTOLOGY_SCOPED_CATALOG
+                  && ontology.singleCheckpoint() != null)
+              || ontology.catalogCheckpoint() == null
+              || !(ontology.catalogCheckpoint().address() instanceof AnalysisStepModuleAddress address)
+              || !runId.equals(address.runId()))) {
+        throw new IllegalStateException("ANALYSIS_RUN_ARTIFACT_NOT_READY");
+      }
+    } else if (query.businessOutputArtifactKey().readsReadingMaterials()) {
       query.businessOutputArtifactKey().readingMaterialCheckpoint(output);
     } else {
       query.businessOutputArtifactKey().checkpoint(output);
     }
-    return businessArtifactReader.read(
-        runId, output, query.businessOutputArtifactKey(), query.maxBytes());
+    return query.taskRef() == null
+        ? businessArtifactReader.read(
+            runId, output, query.businessOutputArtifactKey(), query.maxBytes())
+        : businessArtifactReader.read(runId, output, query);
+  }
+
+  private ArtifactView scopedTaskAvailability(AnalysisRunReference run, ArtifactQuery query) {
+    var result = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    result.put("schemaVersion", "ontology-task-availability-v1");
+    result.put("runId", run.runId().value());
+    result.put("taskRef", query.taskRef());
+    result.put("runLifecycleState", run.lifecycleState().name());
+    result.put("resultAvailability", "NO_PUBLISHED_RESULT");
+    result.put("stageMembership", "UNVERIFIED");
+    result.putNull("publication");
+    result.putNull("outcome");
+    byte[] bytes = new org.sourceanalysis.app.artifact.CanonicalJsonCodec()
+        .encodeCanonical(result).copyToByteArray();
+    if (bytes.length > query.maxBytes()) {
+      throw new IllegalStateException("ANALYSIS_RUN_ARTIFACT_NOT_READY");
+    }
+    String digest = org.sourceanalysis.app.analysis.knowledge.OntologyPublicationSupport.sha256Hex(bytes);
+    return new ArtifactView(run.runId(), query.businessOutputArtifactKey(),
+        new org.sourceanalysis.app.artifact.ArtifactReference(
+            org.sourceanalysis.app.artifact.ArtifactId.parse("ontology-task-availability:" + digest),
+            org.sourceanalysis.app.artifact.Sha256Digest.parse(digest)),
+        "ontology-task-availability-v1", "application/json",
+        new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
   }
 
   private ArtifactView technicalArtifact(ArtifactQuery query) {
@@ -194,7 +270,7 @@ public final class LocalRepositoryAnalysisAgent implements RepositoryAnalysisAge
       throw new IllegalStateException("ANALYSIS_RUN_ARTIFACT_NOT_READY");
     }
     return technicalArtifactReader.read(
-        runId, output, query.technicalArtifactQueryKey(), query.entryId(), query.maxBytes());
+        runId, output, query.technicalArtifactQueryKey(), query.maxBytes());
   }
 
   @Override

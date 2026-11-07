@@ -1,0 +1,37 @@
+"""Archive exact actual artifacts; no credentials, input repair or model call."""
+import hashlib,json
+from pathlib import Path
+import adapter as p
+archive=p.ROOT/'docs/modules/evidence-ontology/experiments/local-first-three-stage-20261018'
+archive.mkdir(parents=True,exist_ok=False);artifacts={}
+def save(source,name,role):
+ source=Path(source);data=source.read_bytes();target=archive/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(data)
+ artifacts[name]={'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),'sourcePath':str(source.resolve()),'role':role}
+calls=0;deps={}
+for stage in ['A','B','C']:
+ task=p.HERE/'business'/stage
+ if task.exists():
+  p.verify_frozen_stage(task);calls+=1
+  for name in ['request.txt','input-canonical.json','response-schema.json','instructions.txt','source-text.txt','source-coverage.json','freeze.json','preflight.json','measurements.json','run.json','response.txt','response-parsed.json','inspection.json','program-derived.json','events.jsonl','stderr.txt','login-status.txt']:
+   if (task/name).exists():save(task/name,stage+'/'+name,'actual sent task, unmodified raw response, or explicit diagnostic')
+  deps.update(p.read(task/'freeze.json')['files'])
+  for name in ['replay-'+stage+'.json','provider-preflight/'+stage+'.json']:
+   if (p.HERE/name).exists():save(p.HERE/name,name,'offline replay or authenticated local capability preflight')
+ elif (p.HERE/(stage+'-blocked.json')).exists():save(p.HERE/(stage+'-blocked.json'),stage+'-blocked.json','zero-call prerequisite block')
+for name in ['adapter.py','run.py','replay.py','test_local_first.py','neutral_probe.py','archive.py']:
+ save(p.HERE/name,'scripts/'+name+'.txt','exact private experiment script; not production integration')
+for name in ['design-frozen.md','prompts-frozen.md','tests-red.txt','tests-green.txt','neutral-fixtures.json','neutral-report.json','semantic-acceptance.json']:
+ if (p.HERE/name).exists():save(p.HERE/name,name,'frozen design, direct check or post-call assessment; never injected as answers')
+for i,(source,h) in enumerate(deps.items()):
+ assert p.sha(source)==h,('Frozen dependency drift',source)
+ save(source,'frozen-dependencies/%03d-%s'%(i,Path(source).name),'exact transitive frozen dependency')
+old=[]
+for name in ['static-semantics-thin-20261018','entity-use-two-stage-20261018']:
+ path=archive.parent/name;manifest=p.read(path/'manifest.json')
+ for n,item in manifest['artifacts'].items():assert p.sha(path/n)==item['sha256'],('Previous archive drift',name,n)
+ old.append({'archive':name,'artifacts':len(manifest['artifacts']),'unchanged':True})
+summary={'schemaVersion':'local-first-three-stage-experiment-archive-v1','sourceWorkspace':str(p.HERE),'actualBusinessModelTasks':calls,
+         'status':p.read(p.HERE/'semantic-acceptance.json')['overall'],'formalJavaMigrationVerified':False,'oldArchives':old,'artifacts':artifacts}
+p.write(archive/'manifest.json',summary)
+for n,item in artifacts.items():assert p.sha(archive/n)==item['sha256']
+print(json.dumps({'artifacts':len(artifacts),'frozenDependencies':len(deps),'actualBusinessModelTasks':calls,'allHashesMatch':True,'oldArchives':old},ensure_ascii=False,indent=2))

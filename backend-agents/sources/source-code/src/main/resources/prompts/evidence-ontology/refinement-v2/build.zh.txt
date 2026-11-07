@@ -1,0 +1,1 @@
+当输入提供 targetSlots 时，按固定键逐槽填写 byTarget，只填写该槽 requestedKinds 的记录数组；没有受支持的增量时使用 NO_SUPPORTED_ADDITION 和空数组。当输入没有 targetSlots 时，在根部填写 recordKinds 指定的记录数组。不要输出目标或面向的自由数组，不自动采用、替换或合并记录。本次新 key 只在回答内有效。区分单据和明细，明细的 documentRef 指向其单据；分别表达引用方向、业务方向和有序字段连接，不将页面选择、保存许可等条件混为关系建立条件。

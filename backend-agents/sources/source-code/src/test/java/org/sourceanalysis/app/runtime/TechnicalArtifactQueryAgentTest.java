@@ -593,11 +593,25 @@ class TechnicalArtifactQueryAgentTest {
             "CAPABILITY_REPORT",
             "JAVA_CODE_INDEX",
             "PERSISTENCE_MATERIAL_INDEX",
-            "CODE_READING_MATERIALS");
+            "CODE_READING_MATERIALS",
+            "CODE_READING_MATERIALS_V2",
+            "TECHNICAL_CODE_READING_MATERIALS",
+            "ENTRY_EVIDENCE_INDEX",
+            "FRONTEND_EVIDENCE_COVERAGE",
+            "ENTRY_EVIDENCE");
     assertThatThrownBy(() -> TechnicalArtifactQueryKey.valueOf("APPLICATION_DISCOVERY"))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> TechnicalArtifactQueryKey.valueOf("PRIVATE_TOOL_DIAGNOSTICS"))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void semanticMaterialsQuerySelectsTheTechnicalContract() {
+    var key = TechnicalArtifactQueryKey.valueOf("TECHNICAL_CODE_READING_MATERIALS");
+    assertThat(key.schemaVersion()).isEqualTo(TechnicalArtifactQueryKey.CODE_READING_MATERIALS_V2.schemaVersion());
+    assertThat(key.schemaVersion()).isNotEqualTo(TechnicalArtifactQueryKey.CODE_READING_MATERIALS.schemaVersion());
+    assertThat(key.artifactType()).isEqualTo(TechnicalArtifactQueryKey.CODE_READING_MATERIALS_V2.artifactType());
+    assertThat(key.fileName()).isEqualTo(TechnicalArtifactQueryKey.CODE_READING_MATERIALS_V2.fileName());
   }
 
   private static void assertTechnicalArtifact(

@@ -1,0 +1,61 @@
+"""Prepare/freeze one stage through the same adapter and formal presenter."""
+import hashlib, importlib.util, json, re, shutil, subprocess, sys
+from pathlib import Path
+B=Path(__file__).resolve().parent;ROOT=B.parents[1];OLD=B.parent/'source-owned-facts-20261017';PREVIOUS=B.parent/'source-first-remediation-20261017'
+stage=sys.argv[1];assert stage in {'A','B'}
+def read(p):return json.loads(p.read_text())
+def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+def write(p,x):p.write_text(json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(',',':')))
+def load(n,p):
+ s=importlib.util.spec_from_file_location(n,p);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+f=load('scene_stage_prepare',B/'stage_adapter.py');t=load('scene_transport',PREVIOUS/'row_transport.py')
+old_checker=load('scene_provider_schema_preflight',OLD/'owned_adapter.py')
+original=read(OLD/'prepared/E116/logical-reading-packet.json');old_schema=read(OLD/'actual/E116/schema-canonical.json')
+if stage=='A':
+ packet=f.prepare_stage_a(original);schema=f.make_stage_a_schema(packet)
+else:
+ frozen=read(B/'frozen-entities.json');packet=f.prepare_stage_b(read(B/'prepared/A/logical-reading-packet.json'),frozen);schema=f.make_stage_b_schema(packet,old_schema)
+for key in original:assert packet[key]==original[key],('source-field-drift',key)
+wire=t.encode_packet(packet);assert t.decode_packet(wire)==packet
+assert not old_checker.FLOW.V5._provider_schema_errors(schema),'Provider Schema subset incompatibility'
+prompt_file=ROOT/'docs/modules/evidence-ontology/scene-bound-prompts-20261017.md';prose=prompt_file.read_text()
+names=['common.zh.txt','entity.zh.txt','entity-output.zh.txt'] if stage=='A' else ['common.zh.txt','semantics.zh.txt','semantics-output.zh.txt']
+parts=[]
+for name in names:
+ m=re.search(r'### '+re.escape(name)+r'\n\n```text\n(.*?)\n```',prose,re.S);assert m,name;parts.append(m.group(1))
+d=B/'prepared'/stage;d.mkdir(parents=True,exist_ok=False)
+for name,obj in [('logical-reading-packet.json',packet),('reading-packet.json',wire),('response-schema.json',schema),('old-owned-schema.json',old_schema)]:write(d/name,obj)
+(d/'instructions.txt').write_text('\n\n'.join(parts));shutil.copyfile(OLD/'prepared/E116/source-map.json',d/'source-map.json')
+prior_files={}
+if stage=='B':
+ review=read(B/'business/A/manual-semantic-review.json');run_a=read(B/'business/A/run.json')
+ assert review['approved'] is True and review['rawSHA256']==run_a['responseSHA256']==sha(B/'business/A/response.txt'),'A semantic gate identity mismatch'
+ assert read(B/'business/A/assessment.json')['contractValid'] is True
+ assert packet['entityStageResult']==read(B/'business/A/response-parsed.json'),'B is not using complete actual A'
+ shutil.copyfile(B/'business/A/manual-semantic-review.json',d/'legal-entity-stage-gate.json')
+ prior_files={name:sha(B/name) for name in ['business/A/response.txt','business/A/response-parsed.json','business/A/run.json','business/A/manual-semantic-review.json','business/A/validation.json','frozen-entities.json']}
+source=B/('presenter-input-'+stage);(source/stage).mkdir(parents=True)
+for name in ['reading-packet.json','response-schema.json','instructions.txt']:shutil.copyfile(d/name,source/stage/name)
+destination=B/('presenter-output-'+stage);cp=(PREVIOUS/'provider-test-classpath.txt').read_text().strip()
+subprocess.run(['/Library/Java/JavaVirtualMachines/openjdk-17.jdk/Contents/Home/bin/java','-cp',str(PREVIOUS/'response-v4/presenter-classes')+':'+cp,'MeasureFrozenRequests',str(source),str(destination)],check=True)
+actual=B/'actual';actual.mkdir(exist_ok=True);shutil.move(str(destination/stage),str(actual/stage))
+measured=read(destination/'measurements.json');rows=read(actual/'measurements.json') if (actual/'measurements.json').exists() else [];assert not any(x['entry']==stage for x in rows);rows.extend(measured);write(actual/'measurements.json',rows)
+r=measured[0];assert r['withinKnownProcessCharacterLimit'] and r['withinFrozenInputByteLimit'],'Capacity blocked before provider'
+deps={str((OLD/n).relative_to(ROOT)):sha(OLD/n) for n in ['owned_adapter.py']}
+baseline=read(ROOT/'docs/modules/evidence-ontology/source-owned-facts-baseline-20261017.json');deps.update(baseline['upstreamDependencies']);deps.update(baseline['additionalDirectDependencies'])
+for name,h in deps.items():assert sha(ROOT/name)==h,('upstream-drift',name)
+tests=(B/'final-direct-tests.txt').read_text();assert tests.rstrip().endswith('OK'),'Need final direct tests'
+test_count=re.search(r'Ran (\d+) tests',tests);assert test_count and int(test_count.group(1))>=13
+test_lock=read(B/'test-lock.json')
+for name,key in [('test_stage_adapter.py','testSHA256'),('test_stage_review_regressions.py','reviewTestSHA256'),('test_receipt_guard.py','receiptTestSHA256')]:assert sha(B/name)==test_lock[key],'Frozen tests drift: '+name
+assert read(B/'baseline-replay-audit.json')['status']=='PASS'
+gate={'ready':True,'stage':stage,'schemaProfile':schema['$id'],'adapterSHA256':sha(B/'stage_adapter.py'),'codeFiles':{n:sha(B/n) for n in ['stage_adapter.py','prepare-stage.py','business-run.py','assess-stage.py','receipt_guard.py']},'promptFile':str(prompt_file),'promptSHA256':sha(prompt_file),'upstreamCodeSHA256':deps,'requestFiles':{stage:{n:sha(actual/stage/n) for n in ['request.txt','schema-canonical.json','input-canonical.json']}},'preparedFiles':{n:sha(d/n) for n in ['logical-reading-packet.json','instructions.txt','source-map.json','old-owned-schema.json']},'priorStageFiles':prior_files,'sourcePreserved':True,'readingItems':len(original['readingItems'])}
+def occurrences(value,target):
+ if value==target:return 1
+ if isinstance(value,dict):return sum(occurrences(v,target) for v in value.values())
+ if isinstance(value,list):return sum(occurrences(v,target) for v in value)
+ return 0
+breakdown={'stage':stage,'sourceRawUtf8Bytes':sum(len(x['exactText'].encode()) for x in packet['bodies']),'totalInputBytes':r['totalInputBytes'],'requestCharactersUtf16':r['requestCharactersUtf16'],'inputJsonBytes':r['inputJsonBytes'],'schemaBytes':r['schemaBytes'],'instructionsBytes':r['instructionsBytes'],'additionalFieldsBytes':{k:len(json.dumps(packet[k],ensure_ascii=False,separators=(',',':')).encode()) for k in packet if k not in original},'fullAResponseOccursOnce':stage!='B' or occurrences(packet,read(B/'business/A/response-parsed.json'))==1}
+assert breakdown['fullAResponseOccursOnce'];write(d/'input-breakdown.json',breakdown)
+write(B/'engineering-gate.json',gate);write(d/'engineering-gate.json',gate)
+print(json.dumps(breakdown,ensure_ascii=False,indent=2))

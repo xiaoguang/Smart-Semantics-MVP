@@ -119,6 +119,20 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     return new DefaultBusinessProcessDiscovery(modelJobs);
   }
 
+  /** Creates the typed ontology seam using the run's configured model-job execution bindings. */
+  public static DefaultBusinessProcessDiscovery withModelJobs(
+      ModelJobExecutionConfiguration modelJobs) {
+    return new DefaultBusinessProcessDiscovery(modelJobs);
+  }
+
+  @Override
+  public OntologyDiscoveryResult discover(OntologyDiscoveryRequest request) {
+    if (modelJobs == null) {
+      throw new IllegalStateException("ontology pair discovery requires model-job execution configuration");
+    }
+    return new OntologyDiscoveryCoordinator(modelJobs).discover(request);
+  }
+
   @Override
   public ProcessDiscoveryResult discover(ProcessDiscoveryRequest request) {
     CatalogSample sample = discoverCatalogSample(request);

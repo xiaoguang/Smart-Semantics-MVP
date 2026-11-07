@@ -1,0 +1,95 @@
+{
+  "schemaVersion": "ontology-experiment-fidelity-audit-v1",
+  "scope": "zero-model finite fidelity audit; original experimental intern function reused read-only; no production change",
+  "baseline": {
+    "taskRef": "R1-E116",
+    "requestBytes": 425398,
+    "schemaBytes": 27062,
+    "inputBytesIncludingSchema": 452460,
+    "readingBytes": 405752,
+    "priorResultsBytes": 0,
+    "priorDirectoryBytes": 0,
+    "requestSHA256": "2979277f4a7e4410e15f4b88031eefd74f10e452a83567b304b5374ff403877f"
+  },
+  "formal": {
+    "promptBytes": 1268885,
+    "schemaBytes": 50842,
+    "totalBytes": 1319727
+  },
+  "delta": {
+    "promptBytes": 843487,
+    "schemaBytes": 23780,
+    "totalBytes": 867267
+  },
+  "compressionScenarios": [
+    {
+      "name": "original-experiment-dictionary-only",
+      "modelCalls": 0,
+      "promptBytes": 1239157,
+      "promptCharacters": 1223803,
+      "unchangedSchemaBytes": 50842,
+      "inputIncludingUnchangedSchemaBytes": 1289999,
+      "roundtripEqual": true,
+      "fullBodiesEqual": true,
+      "inputRecordCountsUnchanged": {
+        "sourceLocations": 1340,
+        "uses": 1166,
+        "valueReadingTasks": 526
+      },
+      "originalCompressorSha256": "8f7c70e79be543896caa7871b21aaeaa7330e5f973fcd1aab66b105395be1e59"
+    },
+    {
+      "name": "original-experiment-dictionary-plus-row-packing",
+      "modelCalls": 0,
+      "promptBytes": 848192,
+      "promptCharacters": 832756,
+      "unchangedSchemaBytes": 50842,
+      "inputIncludingUnchangedSchemaBytes": 899034,
+      "roundtripEqual": true,
+      "fullBodiesEqual": true,
+      "inputRecordCountsUnchanged": {
+        "sourceLocations": 1340,
+        "uses": 1166,
+        "valueReadingTasks": 526
+      },
+      "originalCompressorSha256": "8f7c70e79be543896caa7871b21aaeaa7330e5f973fcd1aab66b105395be1e59"
+    }
+  ],
+  "semantics": "UNVERIFIED: representation roundtrip does not prove model decoding or ontology quality",
+  "newModelCalls": 0,
+  "entryCount": 1,
+  "navigationScope": {
+    "allCitationLocations": 1340,
+    "wholeMaterialLocations": 339,
+    "savedRangeBoundaryLocations": 295,
+    "valueNavigationLocations": 706,
+    "valueReadingSeeds": 526,
+    "currentlyRequiredLocationReviews": 1340
+  },
+  "findings": [
+    {
+      "id": "F01",
+      "finding": "Same-entry V4 E116 is the valid input-size baseline; V8 aided-task comparison does not justify formal input growth."
+    },
+    {
+      "id": "F02",
+      "finding": "Experimental row/dictionary metadata representation was not fully ported to Java request presentation; exact body dedup and short aliases alone do not preserve that compaction."
+    },
+    {
+      "id": "F03",
+      "finding": "Technical reverse postings are consumed by pair planning, not by request serialization. Quantity-to-location reverse maps are program-derived, but that does not justify expanding every citation anchor into mandatory review."
+    },
+    {
+      "id": "F04",
+      "finding": "All citation locations are also mandatory reviews, including339whole-body and295saved-range anchors; V11 evaluated90locations in3materials. This scope generalization was not validated by the successful local probe."
+    },
+    {
+      "id": "F05",
+      "finding": "Six ref+description annotations originated in final-review-contract-code patch. Clarifying namespaces was justified; this provider-incompatible representation was not an experimental requirement."
+    },
+    {
+      "id": "F06",
+      "finding": "Structural fixtures and test counts did not establish reproduction of prior successful ontology behavior under the new input/schema. End-to-end semantic acceptance was premature."
+    }
+  ]
+}

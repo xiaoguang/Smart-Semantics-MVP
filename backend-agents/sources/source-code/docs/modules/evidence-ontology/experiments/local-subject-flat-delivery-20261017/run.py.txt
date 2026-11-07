@@ -1,0 +1,44 @@
+"""Single experimental B, same authenticated Provider and wait policy as original."""
+import datetime, hashlib, json, os, shutil, signal, subprocess, time
+from pathlib import Path
+HERE=Path(__file__).resolve().parent
+def read(p):return json.loads(p.read_text())
+def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+def write(p,v):p.write_text(json.dumps(v,ensure_ascii=False,indent=2))
+freeze=read(HERE/'freeze.json');assert freeze['ready'] is True
+for p,h in freeze['files'].items():assert sha(p)==h,('freeze drift',p)
+assert read(HERE/'preflight-empty-delivery.json')['oldRetainedWithoutDefinitionRejected']
+assert read(HERE/'independent-preflight.json')['approvedForOneBExperiment'] is True
+old=read(HERE.parent/'local-subject-ontology-20261017/business/B/run.json')
+args=list(old['args']);assert args[args.index('--model')+1]=='gpt-5.6-luna'
+assert 'model_reasoning_effort="low"' in args
+out=HERE/'business';out.mkdir(exist_ok=False)
+for n in ['request.txt','schema-canonical.json','input-canonical.json']:shutil.copyfile(HERE/'actual/B'/n,out/n)
+for n in ['logical-reading-packet.json','instructions.txt']:shutil.copyfile(HERE/'prepared'/n,out/n)
+for n in ['freeze.json','preflight-empty-delivery.json','independent-preflight.json','input-breakdown.json']:shutil.copyfile(HERE/n,out/n)
+shutil.copyfile(HERE/'actual/B/schema-canonical.json',out/'response-schema.json')
+isolated=Path('/private/tmp')/('source-flat-low-'+datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S'));isolated.mkdir()
+args[args.index('--cd')+1]=str(isolated)
+args[args.index('--output-schema')+1]=str(out/'response-schema.json')
+args[args.index('--output-last-message')+1]=str(out/'response.txt')
+env=dict(os.environ)
+for k in ['OPENAI_API_KEY','OPENAI_ADMIN_KEY','OPENAI_BASE_URL','OPENAI_ORG_ID','OPENAI_PROJECT_ID']:env.pop(k,None)
+login=subprocess.run([args[0],'login','status'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=env,text=True)
+(out/'login-status.txt').write_text(login.stdout);assert login.returncode==0 and 'chatgpt' in login.stdout.lower()
+measure=read(HERE/'input-breakdown.json')
+run={'state':'STARTED','design':'local-subject-flat-delivery-experiment-20261017','model':'gpt-5.6-luna','effort':'low','args':args,'startedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),'frameworkAutomaticRetries':0,'cliInternalRetriesDisabled':False,'inputBytesIncludingSchema':measure['totalInputBytes'],'requestSHA256':sha(out/'request.txt'),'schemaSHA256':sha(out/'response-schema.json'),'freezeSHA256':sha(out/'freeze.json'),'runnerSHA256':sha(__file__)}
+write(out/'run.json',run);start=time.monotonic();stop=None
+with (out/'request.txt').open('rb') as prompt,(out/'events.jsonl').open('wb') as stdout,(out/'stderr.txt').open('wb') as stderr:
+ p=subprocess.Popen(args,stdin=prompt,stdout=stdout,stderr=stderr,env=env);run['pid']=p.pid;write(out/'run.json',run)
+ while p.poll() is None:
+  if time.monotonic()-start>900:
+   stop='EXPERIMENT_DEADLINE';p.send_signal(signal.SIGINT)
+   try:p.wait(timeout=5)
+   except subprocess.TimeoutExpired:p.kill();p.wait()
+   break
+  time.sleep(.1)
+run.update(state='COMPLETED' if p.returncode==0 and stop is None else 'FAILED',exitCode=p.returncode,stopReason=stop,elapsedSeconds=time.monotonic()-start,finishedAt=datetime.datetime.now(datetime.timezone.utc).isoformat())
+if (out/'response.txt').exists():run.update(responseBytes=(out/'response.txt').stat().st_size,responseSHA256=sha(out/'response.txt'))
+run['cliRetryAnnouncements']=(out/'stderr.txt').read_text(errors='replace').count('retrying sampling request')
+write(out/'run.json',run);print(json.dumps({k:v for k,v in run.items() if k!='args'},ensure_ascii=False,indent=2))
+raise SystemExit(0 if run['state']=='COMPLETED' else 1)

@@ -1,0 +1,40 @@
+<script>
+(()=>{
+ const layer=JSON.parse(document.getElementById('inventory-supplemental-data').textContent),data=JSON.parse(document.getElementById('business-view-data').textContent),names=new Map(data.objects.map(o=>[o.id||o.key,o.name]));
+ const label=ref=>names.get(ref)||ref;
+ const p=(box,text)=>{const el=document.createElement('p');el.textContent=text;box.append(el);return el;};
+ const h=(box,text)=>{const el=document.createElement('h4');el.textContent=text;box.append(el);};
+ const button=(box,ref,text)=>{const b=document.createElement('button');b.type='button';b.dataset.open=ref;b.textContent=text||label(ref);box.append(b);return b;};
+ const evidence=(box,cs)=>{for(const c of cs){const d=document.createElement('details'),s=document.createElement('summary');s.textContent=c.sourceRef+' · '+(c.status==='INVALID_SOURCE_CITATION'?'引文未通过':'查看连续原文');d.append(s);const pre=document.createElement('pre');pre.textContent=c.exactQuote||c.originalQuote||c.quote;d.append(pre);if(c.status==='INVALID_SOURCE_CITATION')p(d,c.reasonCode==='AMBIGUOUS_CONTINUOUS_SOURCE'?'同一单元有多处相同原文，尚未定位唯一操作，未作为采用依据。':'这段文字未在所指单元中连续出现，未作为采用依据。');box.append(d);}};
+ let active='';function append(){const holder=document.getElementById('detail');if(!holder||!active||holder.querySelector('[data-supplemental-review]'))return;
+  const target=layer.objects.find(o=>o.objectRef===active);if(!target&&!['o324','o379'].includes(active))return;
+  const box=document.createElement('section');box.dataset.supplementalReview=active;box.className='inventory-review-note';h(box,'本次库存定向审读');
+  p(box,'来源：Luna／low、fast的一次真实回答；原三次历史保留。本节是实验审读结果，未替换正式目录。');
+  for(const obj of target?[target]:layer.objects.filter(o=>o.scopes.some(s=>s.modelClaim.parentRef===active))){
+   h(box,label(obj.objectRef)+'：身份与归属');p(box,'身份解释：'+obj.modelAnswer.identityReason);
+   for(const item of obj.scopes){const s=item.modelClaim;const d=document.createElement('details');d.open=true;d.dataset.membershipObject=obj.objectRef;
+    const sum=document.createElement('summary');sum.textContent=label(obj.objectRef)+' → '+label(s.parentRef)+' · '+(s.decision==='PART_OF'?'模型提出组成关系':s.decision==='ASSOCIATION'?'关联关系':'范围未定');d.append(sum);
+    p(d,'适用范围：'+s.scope);p(d,'模型解释：'+s.reason);p(d,item.status==='EVIDENCE_INCOMPLETE_MODEL_CANDIDATE'?'核对结果：归属仍是候选；有引文错误，未写入正式父归属。':'核对结果：引用可回到连续原文；是限定范围的模型业务解释，不是数据库外键或全局唯一归属证明。');
+    for(const x of s.conditions)p(d,'条件：'+x);for(const x of s.limitations)p(d,'边界：'+x);evidence(d,item.sourceCitations);button(d,obj.objectRef);button(d,s.parentRef);box.append(d);
+   }
+   if(obj.displaySelfEntriesFiltered.length)p(box,'显示建议中把对象自身填写为入口的项已过滤；没有据此改变父归属。');
+   for(const x of obj.modelAnswer.remainingGaps)p(box,'尚缺：'+x);
+  }
+  if(['o324','o34'].includes(active)){
+   h(box,'仓库与序列号库存的原答关联');p(box,layer.oldAcceptedAssociation.leaf.reason);p(box,'原答位置：'+layer.oldAcceptedAssociation.leafPointer+'；已核到原接受记录及同源材料。此处接通查看入口，不新增正式关系编号。');
+   const rel=layer.newRelationCandidate;const d=document.createElement('details');d.open=true;d.dataset.warehouseSerialRelation='true';const s=document.createElement('summary');s.textContent='查看连接字段、约束、条件、动作和结果';d.append(s);
+   h(d,'连接字段');for(const f of rel.connectionFields)p(d,f.fromField+' → '+f.toField+'；'+f.role);
+   h(d,'约束');rel.constraints.forEach((x,i)=>{if(!layer.qualifiedLeaves.some(q=>q.pointer==='/warehouseSerialRelation/constraints/'+i))p(d,x);});h(d,'条件');for(const x of rel.conditions)p(d,x);
+   h(d,'动作');rel.actions.forEach((x,i)=>{if(!layer.qualifiedLeaves.some(q=>q.pointer==='/warehouseSerialRelation/actions/'+i))p(d,x);});h(d,'结果');rel.results.forEach((x,i)=>{if(!layer.qualifiedLeaves.some(q=>q.pointer==='/warehouseSerialRelation/results/'+i))p(d,x);});
+   h(d,'范围限制');for(const x of rel.limitations)p(d,x);p(d,'“当前所在仓库”的强解释及其他对象的清理动作未作为本关系结论；原回答完整保留。');
+   evidence(d,layer.citations.filter(c=>c.pointer.startsWith('/warehouseSerialRelation/')));box.append(d);
+   const b=button(box,active==='o324'?'o34':'o324');b.dataset.recoveredAssociation='true';
+   for(const old of holder.querySelectorAll('[data-held-support="o34"]'))old.hidden=true;
+  }
+  holder.append(box);
+ }
+ document.getElementById('zero-model-experiment-notice').textContent='库存定向审读副本：沿用原业务图，补旧答关联入口并逐项展示一次新阅读；正式对象、关系与来源保持。';
+ document.addEventListener('click',e=>{const el=e.target.closest('[data-open],[data-type],[data-node-key],[data-relation-key]');if(el){active=el.dataset.open||el.dataset.type||el.dataset.nodeKey||el.dataset.relationKey||'';queueMicrotask(append);}},true);
+ new MutationObserver(append).observe(document.getElementById('detail'),{childList:true});
+})();
+</script>

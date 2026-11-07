@@ -8,6 +8,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.sourceanalysis.app.analysis.code.JavaReadinessPreparation;
@@ -85,10 +86,16 @@ class TechnicalCompilationInputConfigurationTest {
     Class<?> configurationType =
         Class.forName(
             "org.sourceanalysis.app.adapter.cli.TechnicalAnalysisConfiguredRuntime$Configuration");
-    Method load = configurationType.getDeclaredMethod("load", Path.class, String.class);
+    Class<?> invocationType =
+        Class.forName(
+            "org.sourceanalysis.app.adapter.cli.TechnicalAnalysisConfiguredRuntime$Invocation");
+    Method parse = invocationType.getDeclaredMethod("parse", String.class, List.class);
+    parse.setAccessible(true);
+    Object invocation = parse.invoke(null, "collect-code", List.of());
+    Method load = configurationType.getDeclaredMethod("load", Path.class, invocationType);
     load.setAccessible(true);
     try {
-      return load.invoke(null, config, "collect-code");
+      return load.invoke(null, config, invocation);
     } catch (InvocationTargetException failure) {
       Throwable cause = failure.getCause() == null ? failure : failure.getCause();
       fail(

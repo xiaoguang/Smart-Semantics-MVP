@@ -1,0 +1,1950 @@
+{
+  "modelCalls": 0,
+  "productionChanges": false,
+  "sourceSnapshotsChanged": false,
+  "definition": "candidate-family bytes count unique bodyRefs within each family; overlapping families must not be added",
+  "samples": [
+    {
+      "sample": "E316",
+      "taskRef": "ontology-single-88398e2900ab5683614e2c29bc105beeec44913a618b1c8d5e51802365686b07",
+      "inputJsonBytes": 176151,
+      "schemaBytes": 32469,
+      "instructionsBytes": 10358,
+      "bodyTextBytes": 28071,
+      "sections": {
+        "bodies": {
+          "bytes": 32274,
+          "items": 59
+        },
+        "calls": {
+          "bytes": 25651,
+          "items": 181
+        },
+        "declarations": {
+          "bytes": 13566,
+          "items": 62
+        },
+        "entries": {
+          "bytes": 362,
+          "items": 1
+        },
+        "entryIds": {
+          "bytes": 6,
+          "items": 1
+        },
+        "hydrationReceipt": {
+          "bytes": 1697,
+          "items": 16
+        },
+        "limitations": {
+          "bytes": 279,
+          "items": 8
+        },
+        "materials": {
+          "bytes": 14378,
+          "items": 59
+        },
+        "pageContexts": {
+          "bytes": 2,
+          "items": 0
+        },
+        "sourceLocations": {
+          "bytes": 41915,
+          "items": 147
+        },
+        "statements": {
+          "bytes": 565,
+          "items": 3
+        },
+        "task": {
+          "bytes": 139,
+          "items": 3
+        },
+        "taskKind": {
+          "bytes": 14,
+          "items": null
+        },
+        "taskRef": {
+          "bytes": 82,
+          "items": null
+        },
+        "technicalGaps": {
+          "bytes": 1897,
+          "items": 14
+        },
+        "uses": {
+          "bytes": 40329,
+          "items": 249
+        },
+        "valueReadingTasks": {
+          "bytes": 2762,
+          "items": 12
+        }
+      },
+      "candidateFamilies": {
+        "ACCESSOR_NAME_ONLY_CANDIDATE": {
+          "declarations": 29,
+          "distinctBodyCount": 29,
+          "distinctBodyUtf8Bytes": 15938,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D1",
+              "materialRef": "R1",
+              "bodyRef": "B1",
+              "kind": "METHOD",
+              "type": "DepotHeadController",
+              "name": "getBuyAndSaleStatistics",
+              "bodyBytes": 1628,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D3",
+              "materialRef": "R3",
+              "bodyRef": "B3",
+              "kind": "METHOD",
+              "type": "UserService",
+              "name": "getCurrentUser",
+              "bodyBytes": 532,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D4",
+              "materialRef": "R4",
+              "bodyRef": "B4",
+              "kind": "METHOD",
+              "type": "Tools",
+              "name": "getNow",
+              "bodyBytes": 221,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D5",
+              "materialRef": "R5",
+              "bodyRef": "B5",
+              "kind": "METHOD",
+              "type": "Tools",
+              "name": "getCurrentMonth",
+              "bodyBytes": 182,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D6",
+              "materialRef": "R6",
+              "bodyRef": "B6",
+              "kind": "METHOD",
+              "type": "Tools",
+              "name": "getYesterday",
+              "bodyBytes": 608,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            }
+          ]
+        },
+        "CONSTRUCTOR": {
+          "declarations": 5,
+          "distinctBodyCount": 5,
+          "distinctBodyUtf8Bytes": 547,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D2",
+              "materialRef": "R2",
+              "bodyRef": "B2",
+              "kind": "CONSTRUCTOR",
+              "type": "BaseResponseInfo",
+              "name": "BaseResponseInfo",
+              "bodyBytes": 62,
+              "labels": [
+                "CONSTRUCTOR"
+              ]
+            },
+            {
+              "declarationRef": "D27",
+              "materialRef": "R27",
+              "bodyRef": "B27",
+              "kind": "CONSTRUCTOR",
+              "type": "BusinessRunTimeException",
+              "name": "BusinessRunTimeException",
+              "bodyBytes": 243,
+              "labels": [
+                "CONSTRUCTOR"
+              ]
+            },
+            {
+              "declarationRef": "D28",
+              "materialRef": "R28",
+              "bodyRef": "B28",
+              "kind": "CONSTRUCTOR",
+              "type": "SystemConfigExample",
+              "name": "SystemConfigExample",
+              "bodyBytes": 80,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D34",
+              "materialRef": "R34",
+              "bodyRef": "B34",
+              "kind": "CONSTRUCTOR",
+              "type": "SystemConfigExample.Criteria",
+              "name": "Criteria",
+              "bodyBytes": 55,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D35",
+              "materialRef": "R35",
+              "bodyRef": "B35",
+              "kind": "CONSTRUCTOR",
+              "type": "SystemConfigExample.GeneratedCriteria",
+              "name": "GeneratedCriteria",
+              "bodyBytes": 107,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            }
+          ]
+        },
+        "GENERATED_EXAMPLE_FAMILY": {
+          "declarations": 5,
+          "distinctBodyCount": 5,
+          "distinctBodyUtf8Bytes": 580,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D28",
+              "materialRef": "R28",
+              "bodyRef": "B28",
+              "kind": "CONSTRUCTOR",
+              "type": "SystemConfigExample",
+              "name": "SystemConfigExample",
+              "bodyBytes": 80,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D29",
+              "materialRef": "R29",
+              "bodyRef": "B29",
+              "kind": "METHOD",
+              "type": "SystemConfigExample",
+              "name": "createCriteria",
+              "bodyBytes": 215,
+              "labels": [
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D33",
+              "materialRef": "R33",
+              "bodyRef": "B33",
+              "kind": "METHOD",
+              "type": "SystemConfigExample",
+              "name": "createCriteriaInternal",
+              "bodyBytes": 123,
+              "labels": [
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D34",
+              "materialRef": "R34",
+              "bodyRef": "B34",
+              "kind": "CONSTRUCTOR",
+              "type": "SystemConfigExample.Criteria",
+              "name": "Criteria",
+              "bodyBytes": 55,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D35",
+              "materialRef": "R35",
+              "bodyRef": "B35",
+              "kind": "CONSTRUCTOR",
+              "type": "SystemConfigExample.GeneratedCriteria",
+              "name": "GeneratedCriteria",
+              "bodyBytes": 107,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            }
+          ]
+        },
+        "UTILITY_BASE_EXCEPTION_PATH": {
+          "declarations": 11,
+          "distinctBodyCount": 11,
+          "distinctBodyUtf8Bytes": 2863,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D4",
+              "materialRef": "R4",
+              "bodyRef": "B4",
+              "kind": "METHOD",
+              "type": "Tools",
+              "name": "getNow",
+              "bodyBytes": 221,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D5",
+              "materialRef": "R5",
+              "bodyRef": "B5",
+              "kind": "METHOD",
+              "type": "Tools",
+              "name": "getCurrentMonth",
+              "bodyBytes": 182,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D6",
+              "materialRef": "R6",
+              "bodyRef": "B6",
+              "kind": "METHOD",
+              "type": "Tools",
+              "name": "getYesterday",
+              "bodyBytes": 608,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D7",
+              "materialRef": "R7",
+              "bodyRef": "B7",
+              "kind": "METHOD",
+              "type": "Tools",
+              "name": "getYearBegin",
+              "bodyBytes": 214,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D8",
+              "materialRef": "R8",
+              "bodyRef": "B8",
+              "kind": "METHOD",
+              "type": "Tools",
+              "name": "getYearEnd",
+              "bodyBytes": 215,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            }
+          ]
+        }
+      },
+      "bodyMultipleMaterialOwners": [],
+      "locationSupportCounts": {
+        "FULL_MATERIAL": 59,
+        "LEXICAL_BOUNDARY": 60,
+        "CANDIDATE": 28
+      },
+      "useRoles": {
+        "MATERIAL_OWNER": 59,
+        "JAVA_CALL": 181,
+        "PERSISTENCE_STATEMENT": 3,
+        "PERSISTENCE_BINDING": 3,
+        "SQL_ANALYSIS": 3
+      }
+    },
+    {
+      "sample": "E116",
+      "taskRef": "ontology-single-ca6fe31e2e15eaf70c0423ca0c45e010eba873d7b1bde85a69c3a57fa62d9f84",
+      "inputJsonBytes": 1258310,
+      "schemaBytes": 50842,
+      "instructionsBytes": 10358,
+      "bodyTextBytes": 201518,
+      "sections": {
+        "bodies": {
+          "bytes": 225099,
+          "items": 303
+        },
+        "calls": {
+          "bytes": 115240,
+          "items": 783
+        },
+        "declarations": {
+          "bytes": 68064,
+          "items": 294
+        },
+        "entries": {
+          "bytes": 365,
+          "items": 1
+        },
+        "entryIds": {
+          "bytes": 6,
+          "items": 1
+        },
+        "hydrationReceipt": {
+          "bytes": 13717,
+          "items": 127
+        },
+        "limitations": {
+          "bytes": 349,
+          "items": 10
+        },
+        "materials": {
+          "bytes": 81739,
+          "items": 339
+        },
+        "pageContexts": {
+          "bytes": 29902,
+          "items": 16
+        },
+        "sourceLocations": {
+          "bytes": 403454,
+          "items": 1340
+        },
+        "statements": {
+          "bytes": 1869,
+          "items": 10
+        },
+        "task": {
+          "bytes": 139,
+          "items": 3
+        },
+        "taskKind": {
+          "bytes": 14,
+          "items": null
+        },
+        "taskRef": {
+          "bytes": 82,
+          "items": null
+        },
+        "technicalGaps": {
+          "bytes": 7425,
+          "items": 36
+        },
+        "uses": {
+          "bytes": 189695,
+          "items": 1166
+        },
+        "valueReadingTasks": {
+          "bytes": 120918,
+          "items": 526
+        }
+      },
+      "candidateFamilies": {
+        "ACCESSOR_NAME_ONLY_CANDIDATE": {
+          "declarations": 101,
+          "distinctBodyCount": 94,
+          "distinctBodyUtf8Bytes": 27143,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D3",
+              "materialRef": "R3",
+              "bodyRef": "B3",
+              "kind": "METHOD",
+              "type": "DepotHeadVo4Body",
+              "name": "getInfo",
+              "bodyBytes": 52,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D4",
+              "materialRef": "R4",
+              "bodyRef": "B4",
+              "kind": "METHOD",
+              "type": "DepotHeadVo4Body",
+              "name": "getRows",
+              "bodyBytes": 52,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D6",
+              "materialRef": "R6",
+              "bodyRef": "B6",
+              "kind": "METHOD",
+              "type": "UserService",
+              "name": "getCurrentUser",
+              "bodyBytes": 532,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D8",
+              "materialRef": "R8",
+              "bodyRef": "B8",
+              "kind": "METHOD",
+              "type": "DepotHead",
+              "name": "getNumber",
+              "bodyBytes": 58,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D9",
+              "materialRef": "R9",
+              "bodyRef": "B9",
+              "kind": "METHOD",
+              "type": "DepotHead",
+              "name": "getLinkNumber",
+              "bodyBytes": 66,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            }
+          ]
+        },
+        "CONSTRUCTOR": {
+          "declarations": 16,
+          "distinctBodyCount": 8,
+          "distinctBodyUtf8Bytes": 801,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D28",
+              "materialRef": "R28",
+              "bodyRef": "B28",
+              "kind": "CONSTRUCTOR",
+              "type": "DepotHeadExample",
+              "name": "DepotHeadExample",
+              "bodyBytes": 77,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D67",
+              "materialRef": "R67",
+              "bodyRef": "B65",
+              "kind": "CONSTRUCTOR",
+              "type": "BusinessRunTimeException",
+              "name": "BusinessRunTimeException",
+              "bodyBytes": 243,
+              "labels": [
+                "CONSTRUCTOR"
+              ]
+            },
+            {
+              "declarationRef": "D91",
+              "materialRef": "R91",
+              "bodyRef": "B88",
+              "kind": "CONSTRUCTOR",
+              "type": "DepotHeadExample.Criteria",
+              "name": "Criteria",
+              "bodyBytes": 55,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D92",
+              "materialRef": "R92",
+              "bodyRef": "B89",
+              "kind": "CONSTRUCTOR",
+              "type": "SerialNumberExample",
+              "name": "SerialNumberExample",
+              "bodyBytes": 80,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D95",
+              "materialRef": "R95",
+              "bodyRef": "B91",
+              "kind": "CONSTRUCTOR",
+              "type": "DepotItemExample",
+              "name": "DepotItemExample",
+              "bodyBytes": 77,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            }
+          ]
+        },
+        "GENERATED_EXAMPLE_FAMILY": {
+          "declarations": 25,
+          "distinctBodyCount": 9,
+          "distinctBodyUtf8Bytes": 896,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D28",
+              "materialRef": "R28",
+              "bodyRef": "B28",
+              "kind": "CONSTRUCTOR",
+              "type": "DepotHeadExample",
+              "name": "DepotHeadExample",
+              "bodyBytes": 77,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D29",
+              "materialRef": "R29",
+              "bodyRef": "B29",
+              "kind": "METHOD",
+              "type": "DepotHeadExample",
+              "name": "createCriteria",
+              "bodyBytes": 215,
+              "labels": [
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D38",
+              "materialRef": "R38",
+              "bodyRef": "B38",
+              "kind": "METHOD",
+              "type": "DepotHeadExample",
+              "name": "createCriteriaInternal",
+              "bodyBytes": 123,
+              "labels": [
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D91",
+              "materialRef": "R91",
+              "bodyRef": "B88",
+              "kind": "CONSTRUCTOR",
+              "type": "DepotHeadExample.Criteria",
+              "name": "Criteria",
+              "bodyBytes": 55,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D92",
+              "materialRef": "R92",
+              "bodyRef": "B89",
+              "kind": "CONSTRUCTOR",
+              "type": "SerialNumberExample",
+              "name": "SerialNumberExample",
+              "bodyBytes": 80,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            }
+          ]
+        },
+        "UTILITY_BASE_EXCEPTION_PATH": {
+          "declarations": 10,
+          "distinctBodyCount": 10,
+          "distinctBodyUtf8Bytes": 2691,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D37",
+              "materialRef": "R37",
+              "bodyRef": "B37",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "isNotEmpty",
+              "bodyBytes": 82,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D89",
+              "materialRef": "R89",
+              "bodyRef": "B86",
+              "kind": "METHOD",
+              "type": "JshException",
+              "name": "readFail",
+              "bodyBytes": 371,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH"
+              ]
+            },
+            {
+              "declarationRef": "D90",
+              "materialRef": "R90",
+              "bodyRef": "B87",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "isEmpty",
+              "bodyBytes": 102,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D100",
+              "materialRef": "R100",
+              "bodyRef": "B95",
+              "kind": "METHOD",
+              "type": "JshException",
+              "name": "writeFail",
+              "bodyBytes": 375,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH"
+              ]
+            },
+            {
+              "declarationRef": "D101",
+              "materialRef": "R101",
+              "bodyRef": "B96",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "strToStringList",
+              "bodyBytes": 595,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH"
+              ]
+            }
+          ]
+        }
+      },
+      "bodyMultipleMaterialOwners": [
+        {
+          "bodyRef": "B11",
+          "materialOwners": 2,
+          "bodyBytes": 60
+        },
+        {
+          "bodyRef": "B14",
+          "materialOwners": 2,
+          "bodyBytes": 48
+        },
+        {
+          "bodyRef": "B29",
+          "materialOwners": 5,
+          "bodyBytes": 215
+        },
+        {
+          "bodyRef": "B38",
+          "materialOwners": 5,
+          "bodyBytes": 123
+        },
+        {
+          "bodyRef": "B45",
+          "materialOwners": 2,
+          "bodyBytes": 64
+        },
+        {
+          "bodyRef": "B49",
+          "materialOwners": 2,
+          "bodyBytes": 54
+        },
+        {
+          "bodyRef": "B51",
+          "materialOwners": 2,
+          "bodyBytes": 54
+        },
+        {
+          "bodyRef": "B69",
+          "materialOwners": 2,
+          "bodyBytes": 70
+        },
+        {
+          "bodyRef": "B83",
+          "materialOwners": 2,
+          "bodyBytes": 68
+        },
+        {
+          "bodyRef": "B88",
+          "materialOwners": 5,
+          "bodyBytes": 55
+        },
+        {
+          "bodyRef": "B103",
+          "materialOwners": 5,
+          "bodyBytes": 107
+        },
+        {
+          "bodyRef": "B247",
+          "materialOwners": 2,
+          "bodyBytes": 1064
+        },
+        {
+          "bodyRef": "B248",
+          "materialOwners": 2,
+          "bodyBytes": 73
+        },
+        {
+          "bodyRef": "B257",
+          "materialOwners": 6,
+          "bodyBytes": 73
+        },
+        {
+          "bodyRef": "B284",
+          "materialOwners": 2,
+          "bodyBytes": 2737
+        },
+        {
+          "bodyRef": "B285",
+          "materialOwners": 2,
+          "bodyBytes": 475
+        },
+        {
+          "bodyRef": "B286",
+          "materialOwners": 4,
+          "bodyBytes": 1164
+        },
+        {
+          "bodyRef": "B297",
+          "materialOwners": 2,
+          "bodyBytes": 1136
+        }
+      ],
+      "locationSupportCounts": {
+        "FULL_MATERIAL": 339,
+        "LEXICAL_BOUNDARY": 295,
+        "CANDIDATE": 706
+      },
+      "useRoles": {
+        "MATERIAL_OWNER": 339,
+        "JAVA_CALL": 783,
+        "FRONTEND_CANDIDATE_REQUEST": 14,
+        "PERSISTENCE_STATEMENT": 10,
+        "PERSISTENCE_BINDING": 10,
+        "SQL_ANALYSIS": 10
+      }
+    },
+    {
+      "sample": "E194",
+      "taskRef": "ontology-single-70db8ff61c845372d5453b61a355adddb34d04e8b0e1c2548cac21ff90850b3c",
+      "inputJsonBytes": 121197,
+      "schemaBytes": 31294,
+      "instructionsBytes": 10358,
+      "bodyTextBytes": 19323,
+      "sections": {
+        "bodies": {
+          "bytes": 22692,
+          "items": 47
+        },
+        "calls": {
+          "bytes": 9206,
+          "items": 64
+        },
+        "declarations": {
+          "bytes": 11272,
+          "items": 50
+        },
+        "entries": {
+          "bytes": 356,
+          "items": 1
+        },
+        "entryIds": {
+          "bytes": 6,
+          "items": 1
+        },
+        "hydrationReceipt": {
+          "bytes": 1803,
+          "items": 17
+        },
+        "limitations": {
+          "bytes": 257,
+          "items": 7
+        },
+        "materials": {
+          "bytes": 11322,
+          "items": 47
+        },
+        "pageContexts": {
+          "bytes": 2,
+          "items": 0
+        },
+        "sourceLocations": {
+          "bytes": 37357,
+          "items": 129
+        },
+        "statements": {
+          "bytes": 591,
+          "items": 3
+        },
+        "task": {
+          "bytes": 139,
+          "items": 3
+        },
+        "taskKind": {
+          "bytes": 14,
+          "items": null
+        },
+        "taskRef": {
+          "bytes": 82,
+          "items": null
+        },
+        "technicalGaps": {
+          "bytes": 991,
+          "items": 10
+        },
+        "uses": {
+          "bytes": 19475,
+          "items": 120
+        },
+        "valueReadingTasks": {
+          "bytes": 5399,
+          "items": 24
+        }
+      },
+      "candidateFamilies": {
+        "ACCESSOR_NAME_ONLY_CANDIDATE": {
+          "declarations": 18,
+          "distinctBodyCount": 18,
+          "distinctBodyUtf8Bytes": 4225,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D5",
+              "materialRef": "R5",
+              "bodyRef": "B5",
+              "kind": "METHOD",
+              "type": "DepotHeadService",
+              "name": "getDepotHead",
+              "bodyBytes": 273,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D6",
+              "materialRef": "R6",
+              "bodyRef": "B6",
+              "kind": "METHOD",
+              "type": "DepotHeadService",
+              "name": "getDebtByBill",
+              "bodyBytes": 647,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D8",
+              "materialRef": "R8",
+              "bodyRef": "B8",
+              "kind": "METHOD",
+              "type": "DepotHead",
+              "name": "getNumber",
+              "bodyBytes": 58,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D9",
+              "materialRef": "R9",
+              "bodyRef": "B9",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "isNotEmpty",
+              "bodyBytes": 82,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D13",
+              "materialRef": "R13",
+              "bodyRef": "B13",
+              "kind": "METHOD",
+              "type": "DepotHead",
+              "name": "getDiscountLastMoney",
+              "bodyBytes": 84,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            }
+          ]
+        },
+        "CONSTRUCTOR": {
+          "declarations": 2,
+          "distinctBodyCount": 2,
+          "distinctBodyUtf8Bytes": 483,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D10",
+              "materialRef": "R10",
+              "bodyRef": "B10",
+              "kind": "CONSTRUCTOR",
+              "type": "ResponseCode",
+              "name": "ResponseCode",
+              "bodyBytes": 240,
+              "labels": [
+                "CONSTRUCTOR"
+              ]
+            },
+            {
+              "declarationRef": "D21",
+              "materialRef": "R21",
+              "bodyRef": "B21",
+              "kind": "CONSTRUCTOR",
+              "type": "BusinessRunTimeException",
+              "name": "BusinessRunTimeException",
+              "bodyBytes": 243,
+              "labels": [
+                "CONSTRUCTOR"
+              ]
+            }
+          ]
+        },
+        "UTILITY_BASE_EXCEPTION_PATH": {
+          "declarations": 8,
+          "distinctBodyCount": 8,
+          "distinctBodyUtf8Bytes": 2287,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D3",
+              "materialRef": "R3",
+              "bodyRef": "B3",
+              "kind": "METHOD",
+              "type": "ResponseJsonUtil",
+              "name": "returnJson",
+              "bodyBytes": 181,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH"
+              ]
+            },
+            {
+              "declarationRef": "D4",
+              "materialRef": "R4",
+              "bodyRef": "B4",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "strToLongList",
+              "bodyBytes": 514,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH"
+              ]
+            },
+            {
+              "declarationRef": "D9",
+              "materialRef": "R9",
+              "bodyRef": "B9",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "isNotEmpty",
+              "bodyBytes": 82,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D12",
+              "materialRef": "R12",
+              "bodyRef": "B12",
+              "kind": "METHOD",
+              "type": "JshException",
+              "name": "readFail",
+              "bodyBytes": 371,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH"
+              ]
+            },
+            {
+              "declarationRef": "D20",
+              "materialRef": "R20",
+              "bodyRef": "B20",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "isEmpty",
+              "bodyBytes": 102,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            }
+          ]
+        }
+      },
+      "bodyMultipleMaterialOwners": [],
+      "locationSupportCounts": {
+        "FULL_MATERIAL": 47,
+        "LEXICAL_BOUNDARY": 34,
+        "CANDIDATE": 48
+      },
+      "useRoles": {
+        "MATERIAL_OWNER": 47,
+        "JAVA_CALL": 64,
+        "PERSISTENCE_STATEMENT": 3,
+        "PERSISTENCE_BINDING": 3,
+        "SQL_ANALYSIS": 3
+      }
+    },
+    {
+      "sample": "E114",
+      "taskRef": "ontology-single-1381b05eab7bb7dd6de9015ed0ecd97519068ccab54052783a54db31c684b7b9",
+      "inputJsonBytes": 865778,
+      "schemaBytes": 44039,
+      "instructionsBytes": 10358,
+      "bodyTextBytes": 135439,
+      "sections": {
+        "bodies": {
+          "bytes": 153175,
+          "items": 222
+        },
+        "calls": {
+          "bytes": 71120,
+          "items": 487
+        },
+        "declarations": {
+          "bytes": 47305,
+          "items": 217
+        },
+        "entries": {
+          "bytes": 317,
+          "items": 1
+        },
+        "entryIds": {
+          "bytes": 6,
+          "items": 1
+        },
+        "hydrationReceipt": {
+          "bytes": 4321,
+          "items": 40
+        },
+        "limitations": {
+          "bytes": 318,
+          "items": 9
+        },
+        "materials": {
+          "bytes": 62930,
+          "items": 257
+        },
+        "pageContexts": {
+          "bytes": 23980,
+          "items": 12
+        },
+        "sourceLocations": {
+          "bytes": 276397,
+          "items": 925
+        },
+        "statements": {
+          "bytes": 2295,
+          "items": 12
+        },
+        "task": {
+          "bytes": 139,
+          "items": 3
+        },
+        "taskKind": {
+          "bytes": 14,
+          "items": null
+        },
+        "taskRef": {
+          "bytes": 82,
+          "items": null
+        },
+        "technicalGaps": {
+          "bytes": 5728,
+          "items": 38
+        },
+        "uses": {
+          "bytes": 132212,
+          "items": 792
+        },
+        "valueReadingTasks": {
+          "bytes": 85206,
+          "items": 376
+        }
+      },
+      "candidateFamilies": {
+        "ACCESSOR_NAME_ONLY_CANDIDATE": {
+          "declarations": 97,
+          "distinctBodyCount": 88,
+          "distinctBodyUtf8Bytes": 26149,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D1",
+              "materialRef": "R1",
+              "bodyRef": "B1",
+              "kind": "METHOD",
+              "type": "DepotHeadController",
+              "name": "getList",
+              "bodyBytes": 1850,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D2",
+              "materialRef": "R2",
+              "bodyRef": "B2",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "getInfo",
+              "bodyBytes": 620,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D4",
+              "materialRef": "R4",
+              "bodyRef": "B4",
+              "kind": "METHOD",
+              "type": "BaseController",
+              "name": "getDataTable",
+              "bodyBytes": 441,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D5",
+              "materialRef": "R5",
+              "bodyRef": "B5",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "isNotEmpty",
+              "bodyBytes": 82,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D6",
+              "materialRef": "R6",
+              "bodyRef": "B6",
+              "kind": "METHOD",
+              "type": "UserService",
+              "name": "getUserId",
+              "bodyBytes": 385,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            }
+          ]
+        },
+        "CONSTRUCTOR": {
+          "declarations": 17,
+          "distinctBodyCount": 9,
+          "distinctBodyUtf8Bytes": 860,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D46",
+              "materialRef": "R46",
+              "bodyRef": "B46",
+              "kind": "CONSTRUCTOR",
+              "type": "TableDataInfo",
+              "name": "TableDataInfo",
+              "bodyBytes": 76,
+              "labels": [
+                "CONSTRUCTOR"
+              ]
+            },
+            {
+              "declarationRef": "D83",
+              "materialRef": "R83",
+              "bodyRef": "B78",
+              "kind": "CONSTRUCTOR",
+              "type": "BusinessRunTimeException",
+              "name": "BusinessRunTimeException",
+              "bodyBytes": 243,
+              "labels": [
+                "CONSTRUCTOR"
+              ]
+            },
+            {
+              "declarationRef": "D89",
+              "materialRef": "R89",
+              "bodyRef": "B83",
+              "kind": "CONSTRUCTOR",
+              "type": "PersonExample",
+              "name": "PersonExample",
+              "bodyBytes": 74,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D92",
+              "materialRef": "R92",
+              "bodyRef": "B86",
+              "kind": "CONSTRUCTOR",
+              "type": "AccountExample",
+              "name": "AccountExample",
+              "bodyBytes": 75,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D100",
+              "materialRef": "R100",
+              "bodyRef": "B93",
+              "kind": "CONSTRUCTOR",
+              "type": "DepotHeadExample",
+              "name": "DepotHeadExample",
+              "bodyBytes": 77,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            }
+          ]
+        },
+        "GENERATED_EXAMPLE_FAMILY": {
+          "declarations": 29,
+          "distinctBodyCount": 11,
+          "distinctBodyUtf8Bytes": 1014,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D89",
+              "materialRef": "R89",
+              "bodyRef": "B83",
+              "kind": "CONSTRUCTOR",
+              "type": "PersonExample",
+              "name": "PersonExample",
+              "bodyBytes": 74,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D90",
+              "materialRef": "R90",
+              "bodyRef": "B84",
+              "kind": "METHOD",
+              "type": "PersonExample",
+              "name": "createCriteria",
+              "bodyBytes": 215,
+              "labels": [
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D92",
+              "materialRef": "R92",
+              "bodyRef": "B86",
+              "kind": "CONSTRUCTOR",
+              "type": "AccountExample",
+              "name": "AccountExample",
+              "bodyBytes": 75,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D93",
+              "materialRef": "R93",
+              "bodyRef": "B84",
+              "kind": "METHOD",
+              "type": "AccountExample",
+              "name": "createCriteria",
+              "bodyBytes": 215,
+              "labels": [
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D94",
+              "materialRef": "R94",
+              "bodyRef": "B87",
+              "kind": "METHOD",
+              "type": "AccountExample",
+              "name": "setOrderByClause",
+              "bodyBytes": 104,
+              "labels": [
+                "GENERATED_EXAMPLE_FAMILY",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            }
+          ]
+        },
+        "UTILITY_BASE_EXCEPTION_PATH": {
+          "declarations": 32,
+          "distinctBodyCount": 32,
+          "distinctBodyUtf8Bytes": 10990,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D2",
+              "materialRef": "R2",
+              "bodyRef": "B2",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "getInfo",
+              "bodyBytes": 620,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D4",
+              "materialRef": "R4",
+              "bodyRef": "B4",
+              "kind": "METHOD",
+              "type": "BaseController",
+              "name": "getDataTable",
+              "bodyBytes": 441,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D5",
+              "materialRef": "R5",
+              "bodyRef": "B5",
+              "kind": "METHOD",
+              "type": "StringUtil",
+              "name": "isNotEmpty",
+              "bodyBytes": 82,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D14",
+              "materialRef": "R14",
+              "bodyRef": "B14",
+              "kind": "METHOD",
+              "type": "Tools",
+              "name": "parseDayToTime",
+              "bodyBytes": 197,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH"
+              ]
+            },
+            {
+              "declarationRef": "D15",
+              "materialRef": "R15",
+              "bodyRef": "B15",
+              "kind": "METHOD",
+              "type": "PageUtils",
+              "name": "startPage",
+              "bodyBytes": 488,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH"
+              ]
+            }
+          ]
+        }
+      },
+      "bodyMultipleMaterialOwners": [
+        {
+          "bodyRef": "B17",
+          "materialOwners": 5,
+          "bodyBytes": 48
+        },
+        {
+          "bodyRef": "B18",
+          "materialOwners": 2,
+          "bodyBytes": 58
+        },
+        {
+          "bodyRef": "B59",
+          "materialOwners": 3,
+          "bodyBytes": 54
+        },
+        {
+          "bodyRef": "B75",
+          "materialOwners": 2,
+          "bodyBytes": 60
+        },
+        {
+          "bodyRef": "B84",
+          "materialOwners": 5,
+          "bodyBytes": 215
+        },
+        {
+          "bodyRef": "B87",
+          "materialOwners": 2,
+          "bodyBytes": 104
+        },
+        {
+          "bodyRef": "B101",
+          "materialOwners": 5,
+          "bodyBytes": 123
+        },
+        {
+          "bodyRef": "B106",
+          "materialOwners": 5,
+          "bodyBytes": 55
+        },
+        {
+          "bodyRef": "B108",
+          "materialOwners": 5,
+          "bodyBytes": 107
+        },
+        {
+          "bodyRef": "B139",
+          "materialOwners": 2,
+          "bodyBytes": 31
+        },
+        {
+          "bodyRef": "B167",
+          "materialOwners": 6,
+          "bodyBytes": 73
+        },
+        {
+          "bodyRef": "B200",
+          "materialOwners": 4,
+          "bodyBytes": 1164
+        },
+        {
+          "bodyRef": "B202",
+          "materialOwners": 2,
+          "bodyBytes": 2737
+        }
+      ],
+      "locationSupportCounts": {
+        "FULL_MATERIAL": 257,
+        "LEXICAL_BOUNDARY": 220,
+        "CANDIDATE": 448
+      },
+      "useRoles": {
+        "MATERIAL_OWNER": 257,
+        "JAVA_CALL": 487,
+        "FRONTEND_CANDIDATE_REQUEST": 12,
+        "PERSISTENCE_STATEMENT": 12,
+        "PERSISTENCE_BINDING": 12,
+        "SQL_ANALYSIS": 12
+      }
+    },
+    {
+      "sample": "E225",
+      "taskRef": "ontology-single-6ad9b94ba2eb6c1a0ade890fb3847e95ef9af7978e9621b65d10b05c2a4f791d",
+      "inputJsonBytes": 263695,
+      "schemaBytes": 34192,
+      "instructionsBytes": 10358,
+      "bodyTextBytes": 38169,
+      "sections": {
+        "bodies": {
+          "bytes": 45035,
+          "items": 93
+        },
+        "calls": {
+          "bytes": 28375,
+          "items": 198
+        },
+        "declarations": {
+          "bytes": 23764,
+          "items": 107
+        },
+        "entries": {
+          "bytes": 377,
+          "items": 1
+        },
+        "entryIds": {
+          "bytes": 6,
+          "items": 1
+        },
+        "hydrationReceipt": {
+          "bytes": 3075,
+          "items": 29
+        },
+        "limitations": {
+          "bytes": 257,
+          "items": 7
+        },
+        "materials": {
+          "bytes": 25612,
+          "items": 103
+        },
+        "pageContexts": {
+          "bytes": 2,
+          "items": 0
+        },
+        "sourceLocations": {
+          "bytes": 69369,
+          "items": 241
+        },
+        "statements": {
+          "bytes": 1292,
+          "items": 7
+        },
+        "task": {
+          "bytes": 139,
+          "items": 3
+        },
+        "taskKind": {
+          "bytes": 14,
+          "items": null
+        },
+        "taskRef": {
+          "bytes": 82,
+          "items": null
+        },
+        "technicalGaps": {
+          "bytes": 2727,
+          "items": 23
+        },
+        "uses": {
+          "bytes": 55649,
+          "items": 328
+        },
+        "valueReadingTasks": {
+          "bytes": 7687,
+          "items": 34
+        }
+      },
+      "candidateFamilies": {
+        "ACCESSOR_NAME_ONLY_CANDIDATE": {
+          "declarations": 27,
+          "distinctBodyCount": 27,
+          "distinctBodyUtf8Bytes": 6297,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D3",
+              "materialRef": "R3",
+              "bodyRef": "B3",
+              "kind": "METHOD",
+              "type": "AccountHeadVo4Body",
+              "name": "getInfo",
+              "bodyBytes": 52,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D4",
+              "materialRef": "R4",
+              "bodyRef": "B4",
+              "kind": "METHOD",
+              "type": "AccountHeadVo4Body",
+              "name": "getRows",
+              "bodyBytes": 52,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D6",
+              "materialRef": "R6",
+              "bodyRef": "B6",
+              "kind": "METHOD",
+              "type": "AccountHead",
+              "name": "getBillNo",
+              "bodyBytes": 58,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D7",
+              "materialRef": "R7",
+              "bodyRef": "B7",
+              "kind": "METHOD",
+              "type": "AccountHead",
+              "name": "getType",
+              "bodyBytes": 54,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D9",
+              "materialRef": "R9",
+              "bodyRef": "B9",
+              "kind": "METHOD",
+              "type": "AccountHead",
+              "name": "getAccountId",
+              "bodyBytes": 62,
+              "labels": [
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            }
+          ]
+        },
+        "CONSTRUCTOR": {
+          "declarations": 10,
+          "distinctBodyCount": 6,
+          "distinctBodyUtf8Bytes": 640,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D15",
+              "materialRef": "R15",
+              "bodyRef": "B15",
+              "kind": "CONSTRUCTOR",
+              "type": "AccountHeadExample",
+              "name": "AccountHeadExample",
+              "bodyBytes": 79,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D33",
+              "materialRef": "R33",
+              "bodyRef": "B33",
+              "kind": "CONSTRUCTOR",
+              "type": "AccountHeadExample.Criteria",
+              "name": "Criteria",
+              "bodyBytes": 55,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D34",
+              "materialRef": "R34",
+              "bodyRef": "B34",
+              "kind": "CONSTRUCTOR",
+              "type": "AccountItemExample",
+              "name": "AccountItemExample",
+              "bodyBytes": 79,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D38",
+              "materialRef": "R38",
+              "bodyRef": "B37",
+              "kind": "CONSTRUCTOR",
+              "type": "DepotHeadExample",
+              "name": "DepotHeadExample",
+              "bodyBytes": 77,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D46",
+              "materialRef": "R46",
+              "bodyRef": "B44",
+              "kind": "CONSTRUCTOR",
+              "type": "BusinessRunTimeException",
+              "name": "BusinessRunTimeException",
+              "bodyBytes": 243,
+              "labels": [
+                "CONSTRUCTOR"
+              ]
+            }
+          ]
+        },
+        "GENERATED_EXAMPLE_FAMILY": {
+          "declarations": 15,
+          "distinctBodyCount": 7,
+          "distinctBodyUtf8Bytes": 735,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D15",
+              "materialRef": "R15",
+              "bodyRef": "B15",
+              "kind": "CONSTRUCTOR",
+              "type": "AccountHeadExample",
+              "name": "AccountHeadExample",
+              "bodyBytes": 79,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D16",
+              "materialRef": "R16",
+              "bodyRef": "B16",
+              "kind": "METHOD",
+              "type": "AccountHeadExample",
+              "name": "createCriteria",
+              "bodyBytes": 215,
+              "labels": [
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D22",
+              "materialRef": "R22",
+              "bodyRef": "B22",
+              "kind": "METHOD",
+              "type": "AccountHeadExample",
+              "name": "createCriteriaInternal",
+              "bodyBytes": 123,
+              "labels": [
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D33",
+              "materialRef": "R33",
+              "bodyRef": "B33",
+              "kind": "CONSTRUCTOR",
+              "type": "AccountHeadExample.Criteria",
+              "name": "Criteria",
+              "bodyBytes": 55,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            },
+            {
+              "declarationRef": "D34",
+              "materialRef": "R34",
+              "bodyRef": "B34",
+              "kind": "CONSTRUCTOR",
+              "type": "AccountItemExample",
+              "name": "AccountItemExample",
+              "bodyBytes": 79,
+              "labels": [
+                "CONSTRUCTOR",
+                "GENERATED_EXAMPLE_FAMILY"
+              ]
+            }
+          ]
+        },
+        "UTILITY_BASE_EXCEPTION_PATH": {
+          "declarations": 4,
+          "distinctBodyCount": 4,
+          "distinctBodyUtf8Bytes": 1088,
+          "status": "CANDIDATE_NOT_AUTOMATICALLY_REMOVABLE",
+          "samples": [
+            {
+              "declarationRef": "D32",
+              "materialRef": "R32",
+              "bodyRef": "B32",
+              "kind": "METHOD",
+              "type": "JshException",
+              "name": "readFail",
+              "bodyBytes": 371,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH"
+              ]
+            },
+            {
+              "declarationRef": "D37",
+              "materialRef": "R37",
+              "bodyRef": "B36",
+              "kind": "METHOD",
+              "type": "JshException",
+              "name": "writeFail",
+              "bodyBytes": 375,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH"
+              ]
+            },
+            {
+              "declarationRef": "D55",
+              "materialRef": "R55",
+              "bodyRef": "B47",
+              "kind": "METHOD",
+              "type": "com.jsh.erp.utils.StringUtil",
+              "name": "isEmpty",
+              "bodyBytes": 102,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            },
+            {
+              "declarationRef": "D79",
+              "materialRef": "R79",
+              "bodyRef": "B71",
+              "kind": "METHOD",
+              "type": "com.jsh.erp.utils.Tools",
+              "name": "getNow3",
+              "bodyBytes": 240,
+              "labels": [
+                "UTILITY_BASE_EXCEPTION_PATH",
+                "ACCESSOR_NAME_ONLY_CANDIDATE"
+              ]
+            }
+          ]
+        }
+      },
+      "bodyMultipleMaterialOwners": [
+        {
+          "bodyRef": "B16",
+          "materialOwners": 3,
+          "bodyBytes": 215
+        },
+        {
+          "bodyRef": "B22",
+          "materialOwners": 3,
+          "bodyBytes": 123
+        },
+        {
+          "bodyRef": "B33",
+          "materialOwners": 3,
+          "bodyBytes": 55
+        },
+        {
+          "bodyRef": "B45",
+          "materialOwners": 3,
+          "bodyBytes": 107
+        },
+        {
+          "bodyRef": "B82",
+          "materialOwners": 3,
+          "bodyBytes": 1164
+        }
+      ],
+      "locationSupportCounts": {
+        "FULL_MATERIAL": 103,
+        "LEXICAL_BOUNDARY": 76,
+        "CANDIDATE": 62
+      },
+      "useRoles": {
+        "MATERIAL_OWNER": 103,
+        "JAVA_CALL": 198,
+        "FRONTEND_CANDIDATE_REQUEST": 6,
+        "PERSISTENCE_STATEMENT": 7,
+        "PERSISTENCE_BINDING": 7,
+        "SQL_ANALYSIS": 7
+      }
+    }
+  ]
+}

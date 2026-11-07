@@ -1,0 +1,140 @@
+{
+  "fixtureKind": "ARCHIVED_FACTS_ONLY",
+  "fixtureStatus": "REEXPRESSED_UNDER_P06_CONTRACT",
+  "notAProviderAnswer": true,
+  "archive": {
+    "experiment": "docs/modules/evidence-ontology/experiments/dependency-reading-v4-20261018",
+    "manifestSha256": "00dba5d73b07b5ed6e03a4145472255924a080db46a8ff4f7357148d1d89b911",
+    "rawResponseObjectSha256": "0396efab9e6b98a80416e859220512cef6101d151c0a7c7635caa007eae4e1e8",
+    "rawResponseObject": "objects/0396efab9e6b98a80416e859220512cef6101d151c0a7c7635caa007eae4e1e8",
+    "responseRelativePath": "responses/new-v4/C-SHARED.json",
+    "packetSha256": "4330e6f8c835894ffe53f1f7dad3c439c9db1b946eddc12ec73375eda43fe38a"
+  },
+  "methodResults": {
+    "B132": {
+      "sourceRef": "B132",
+      "status": "EVIDENCED",
+      "queryCandidateRefs": ["B383", "B406"],
+      "arguments": [
+        {
+          "bindingKind": "DIRECT_MAPPER",
+          "queryRef": "B383",
+          "arguments": ["linkStr"],
+          "exactQuote": "getLinkBillDetailMaterialSum(linkStr)"
+        },
+        {
+          "bindingKind": "DIRECT_MAPPER",
+          "queryRef": "B406",
+          "arguments": ["linkStr", "linkType", "depotHead.getType()"],
+          "exactQuote": "getBatchBillDetailMaterialSum(linkStr, linkType, depotHead.getType())"
+        }
+      ],
+      "conditions": [
+        {
+          "exactQuote": "String res = BusinessConstants.BILLS_STATUS_SKIPED;",
+          "when": "方法开始",
+          "then": "初始返回常量2"
+        },
+        {
+          "exactQuote": "if(batchList.isEmpty())",
+          "when": "分批列表为空",
+          "then": "res=BILLS_STATUS_AUDIT"
+        },
+        {
+          "exactQuote": "if (materialSum != null)",
+          "when": "数量不足时res=BILLS_STATUS_SKIPING",
+          "then": "原单数量非0且存在分批汇总但小于原单数量"
+        },
+        {
+          "exactQuote": "else { res = BusinessConstants.BILLS_STATUS_SKIPING;",
+          "when": "原单数量非0且分批汇总缺项",
+          "then": "原单数量非0且分批汇总缺项"
+        }
+      ],
+      "methodEvidenceQuote": "return res;",
+      "localTransformations": [
+        "batchList构造materialExtendId到operNumber的Map",
+        "原单operNumber为0的商品跳过比较"
+      ]
+    }
+  },
+  "queryResults": {
+    "B383": {
+      "sourceRef": "B383",
+      "status": "EVIDENCED",
+      "aggregate": "sum(di.oper_number)",
+      "evidenceQuote": "select di.material_extend_id, sum(di.oper_number) oper_number",
+      "grouping": ["di.material_extend_id"],
+      "tables": ["jsh_depot_head", "jsh_depot_item"],
+      "join": "jsh_depot_head dh left join jsh_depot_item di on dh.id=di.header_id and ifnull(di.delete_flag,'0')!='1'",
+      "returns": ["material_extend_id", "oper_number"],
+      "filters": [
+        {
+          "exactQuote": "where dh.number=#{linkStr}",
+          "parameters": ["linkStr"],
+          "predicate": "dh.number=#{linkStr}",
+          "test": null
+        },
+        {
+          "exactQuote": "and ifnull(dh.delete_flag,'0') !='1'",
+          "parameters": [],
+          "predicate": "ifnull(dh.delete_flag,'0')!='1'",
+          "test": null
+        }
+      ]
+    },
+    "B406": {
+      "sourceRef": "B406",
+      "status": "EVIDENCED",
+      "aggregate": "sum(di.oper_number)",
+      "evidenceQuote": "select di.material_extend_id, sum(di.oper_number) oper_number",
+      "grouping": ["di.material_extend_id"],
+      "tables": ["jsh_depot_head", "jsh_depot_item"],
+      "join": "jsh_depot_head dh left join jsh_depot_item di on dh.id=di.header_id and ifnull(di.delete_flag,'0')!='1'",
+      "returns": ["material_extend_id", "oper_number"],
+      "filters": [
+        {
+          "exactQuote": "where dh.type=#{type}",
+          "parameters": ["type"],
+          "predicate": "dh.type=#{type}",
+          "test": null
+        },
+        {
+          "exactQuote": "<if test=\"linkType == 'normal'\">",
+          "parameters": ["linkStr"],
+          "predicate": "dh.link_number=#{linkStr}",
+          "test": "linkType == 'normal'"
+        },
+        {
+          "exactQuote": "<if test=\"linkType == 'apply'\">",
+          "parameters": ["linkStr"],
+          "predicate": "dh.link_apply=#{linkStr}",
+          "test": "linkType == 'apply'"
+        },
+        {
+          "exactQuote": "and ifnull(dh.delete_flag,'0') !='1'",
+          "parameters": [],
+          "predicate": "ifnull(dh.delete_flag,'0')!='1'",
+          "test": null
+        }
+      ]
+    }
+  },
+  "sourceFiles": {
+    "B132": {
+      "path": "src/main/java/com/jsh/erp/service/impl/DepotHeadService.java",
+      "sha256": "1524d55573f56fc41c22ddb253d7821b145224e21351f4ec27c96a52c729209f",
+      "text": "/**\n     * 判断单据的状态\n     * 通过数组对比：原单据的商品和商品数量（汇总） 与 分批操作后单据的商品和商品数量（汇总）\n     * @param depotHead\n     * @param linkStr\n     * @return\n     */\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public String getBillStatusByParam(DepotHead depotHead, String linkStr, String linkType) {\n        String res = BusinessConstants.BILLS_STATUS_SKIPED;\n        //获取原单据的商品和商品数量（汇总）\n        List<DepotItemVo4MaterialAndSum> linkList = depotItemMapperEx.getLinkBillDetailMaterialSum(linkStr);\n        //获取分批操作后单据的商品和商品数量（汇总）\n        List<DepotItemVo4MaterialAndSum> batchList = depotItemMapperEx.getBatchBillDetailMaterialSum(linkStr, linkType, depotHead.getType());\n        if(batchList.isEmpty()) {\n            //从未进行过分批操作\n            res = BusinessConstants.BILLS_STATUS_AUDIT;\n        } else {\n            //将分批操作后的单据的商品和商品数据构造成Map\n            Map<Long, BigDecimal> materialSumMap = new HashMap<>();\n            for(DepotItemVo4MaterialAndSum materialAndSum : batchList) {\n                materialSumMap.put(materialAndSum.getMaterialExtendId(), materialAndSum.getOperNumber());\n            }\n            for(DepotItemVo4MaterialAndSum materialAndSum : linkList) {\n                //过滤掉原单里面有数量为0的商品\n                if(materialAndSum.getOperNumber().compareTo(BigDecimal.ZERO) != 0) {\n                    BigDecimal materialSum = materialSumMap.get(materialAndSum.getMaterialExtendId());\n                    if (materialSum != null) {\n                        if (materialSum.compareTo(materialAndSum.getOperNumber()) < 0) {\n                            res = BusinessConstants.BILLS_STATUS_SKIPING;\n                        }\n                    } else {\n                        res = BusinessConstants.BILLS_STATUS_SKIPING;\n                    }\n                }\n            }\n        }\n        return res;\n    }"
+    },
+    "B383": {
+      "path": "src/main/resources/mapper/DepotItemMapperEx.xml",
+      "sha256": "b0ae29d06e8f3c03f730a79be5bccdc2602129924faaa566c26cf178ac4e071b",
+      "text": "<select id=\"getLinkBillDetailMaterialSum\" resultMap=\"materialSumMap\">\n        select di.material_extend_id, sum(di.oper_number) oper_number from jsh_depot_head dh\n        left join jsh_depot_item di on dh.id=di.header_id and ifnull(di.delete_flag,'0') !='1'\n        where dh.number=#{linkStr}\n          and ifnull(dh.delete_flag,'0') !='1'\n        group by di.material_extend_id\n    </select>"
+    },
+    "B406": {
+      "path": "src/main/resources/mapper/DepotItemMapperEx.xml",
+      "sha256": "867ca511c4d8f4f74cc13c82a19e715a5f7a83855e347dbbcf4a32eafa756da4",
+      "text": "<select id=\"getBatchBillDetailMaterialSum\" resultMap=\"materialSumMap\">\n        select di.material_extend_id, sum(di.oper_number) oper_number from jsh_depot_head dh\n        left join jsh_depot_item di on dh.id=di.header_id and ifnull(di.delete_flag,'0') !='1'\n        where dh.type=#{type}\n        <if test=\"linkType == 'normal'\">\n            and dh.link_number=#{linkStr}\n        </if>\n        <if test=\"linkType == 'apply'\">\n            and dh.link_apply=#{linkStr}\n        </if>\n        and ifnull(dh.delete_flag,'0') !='1'\n        group by di.material_extend_id\n    </select>"
+    }
+  }
+}

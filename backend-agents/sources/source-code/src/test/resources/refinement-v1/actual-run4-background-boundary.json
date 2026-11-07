@@ -1,0 +1,172 @@
+{
+  "schemaVersion": "business-view-experiment-v1",
+  "fixtureKind": "SOURCE_DERIVED_REAL_SNIPPET",
+  "sourceBasis": {
+    "sourceFile": ".workspace/ontology-business-relation-explanation-experiment-20261021/run-4/final-output/business-ontology.json",
+    "sourceSha256": "d7a8dc2bb516dcea5e3c3ddabcbea9bad42297a1e6cc5369ce2a35c36005f27b",
+    "note": "Clipped actual records for display-separation traceability; not full semantic proof."
+  },
+  "objects": [
+    {
+      "existingRef": "",
+      "identity": "jsh_depot_item.id",
+      "key": "o382",
+      "meaning": "出入库单中的商品明细，记录商品、仓库、数量、价格、批号、序列号及来源明细等业务信息。",
+      "name": "出入库单明细",
+      "properties": [
+        {
+          "key": "p705",
+          "meaning": "本次操作数量及按基本单位换算后的数量",
+          "name": "操作数量",
+          "support": [
+            {
+              "quote": "depotItem.setOperNumber(rowObj.getBigDecimal(\"operNumber\"));",
+              "sourceKey": "src26346"
+            },
+            {
+              "quote": "depotItem.setBasicNumber(oNumber);",
+              "sourceKey": "src26346"
+            }
+          ],
+          "valueType": "数量",
+          "review": {
+            "status": "REVIEWED_CANDIDATE",
+            "acceptedByModel": true,
+            "dispositions": ["acceptedRefs"]
+          },
+          "acceptedReview": false,
+          "experiment": {
+            "publicationStatus": "CANDIDATE",
+            "formalAdmission": 0,
+            "contextOnly": false,
+            "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+            "warnings": []
+          }
+        },
+        {
+          "key": "p706",
+          "meaning": "商品所在出库或入库仓库，以及调拨目标仓库",
+          "name": "仓库归属",
+          "support": [
+            {
+              "quote": "depotItem.setDepotId(rowObj.getLong(\"depotId\"));",
+              "sourceKey": "src26346"
+            },
+            {
+              "quote": "depotItem.setAnotherDepotId(rowObj.getLong(\"anotherDepotId\"));",
+              "sourceKey": "src26346"
+            }
+          ],
+          "valueType": "仓库标识",
+          "review": {
+            "status": "REVIEWED_CANDIDATE",
+            "acceptedByModel": true,
+            "dispositions": ["acceptedRefs"]
+          },
+          "acceptedReview": false,
+          "experiment": {
+            "publicationStatus": "CANDIDATE",
+            "formalAdmission": 0,
+            "contextOnly": false,
+            "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+            "warnings": []
+          }
+        },
+        {
+          "key": "p707",
+          "meaning": "用于批次、序列号和SKU等库存追踪的明细属性",
+          "name": "追踪属性",
+          "support": [
+            {
+              "quote": "depotItem.setSnList(rowObj.getString(\"snList\"));",
+              "sourceKey": "src26346"
+            },
+            {
+              "quote": "depotItem.setBatchNumber(rowObj.getString(\"batchNumber\"));",
+              "sourceKey": "src26346"
+            }
+          ],
+          "valueType": "追踪信息",
+          "review": {
+            "status": "REVIEWED_CANDIDATE",
+            "acceptedByModel": true,
+            "dispositions": ["acceptedRefs"]
+          },
+          "acceptedReview": false,
+          "experiment": {
+            "publicationStatus": "CANDIDATE",
+            "formalAdmission": 0,
+            "contextOnly": false,
+            "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+            "warnings": []
+          }
+        }
+      ],
+      "support": [
+        {
+          "quote": "insert into jsh_depot_item (header_id, material_id, material_extend_id, material_unit, sku, oper_number,",
+          "sourceKey": "src26377"
+        }
+      ],
+      "viewRole": "DETAIL",
+      "presentation": {"defaultVisible": false},
+      "review": {
+        "status": "REVIEWED_CANDIDATE",
+        "acceptedByModel": true,
+        "dispositions": ["acceptedRefs"]
+      },
+      "acceptedReview": false,
+      "experiment": {
+        "publicationStatus": "CANDIDATE",
+        "formalAdmission": 0,
+        "contextOnly": false,
+        "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+        "warnings": []
+      },
+      "mechanismBackground": true
+    }
+  ],
+  "links": [
+    {
+      "conditions": [
+        {
+          "kind": "SOURCE_AUDITED_SCOPE",
+          "when": "公共背景机制不单独证明某一种业务生命周期或将不同业务合并。",
+          "support": []
+        }
+      ],
+      "existingRef": "d397",
+      "from": "o379",
+      "key": "l308",
+      "meaning": "公共出入库明细以 material_id 对应商品；这是共享实现的字段联系。具体采购、销售等业务仍使用各自具体实体，不以公共明细替代它们。",
+      "mechanism": "jsh_depot_item.material_id → jsh_material.id（共享实现中的商品引用）",
+      "name": "商品由公共出入库明细机制引用",
+      "support": [
+        {
+          "quote": "left join jsh_material m on m.id=di.material_id",
+          "sourceKey": "src26341"
+        },
+        {
+          "quote": "and di.material_id = #{mId}",
+          "sourceKey": "src26343"
+        }
+      ],
+      "to": "o382",
+      "review": {
+        "status": "NOT_CONFIRMED",
+        "acceptedByModel": false,
+        "dispositions": []
+      },
+      "acceptedReview": false,
+      "candidateRelation": true,
+      "experiment": {
+        "publicationStatus": "CANDIDATE",
+        "formalAdmission": 0,
+        "contextOnly": false,
+        "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+        "warnings": []
+      },
+      "mechanismBackground": true
+    }
+  ]
+}

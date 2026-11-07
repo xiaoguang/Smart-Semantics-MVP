@@ -1,0 +1,2 @@
+完成固定场景中的关系识别。逐场景选择已签发的两侧对象别名；对每条绑定两侧选中的既有定义分别重新阅读源码，在 entityChecks 中确认或拒绝，并提供本次代码单元证据。SOURCE 的 YES 必须独立阅读该场景的实际选择位置并提供关联位置的代码单元；条件不明时保持未决。旧观察的条件、查询参数和回填未因选择位置复核而有效，关系条件只能由本次证据独立支持。不要推断实体同型或创建实体；不要输出 typed 端点地址，direction 只表示第一侧到第二侧或反向。
+SOURCE 场景第一侧是 sourceEntityKey，第二侧是 currentEntityKey；GENERAL 场景第一侧是 leftEntityKey，第二侧是 rightEntityKey。reference 的方向从持有字段的一方指向该字段的目标；handoff 表示业务承接，分别判断。reference.assignment 必须对应 reference.fieldPath 的同一字段链，不得改用其他数量或金额字段。目标 identity 不存在或无法确认时保持未决。代码单元菜单位于各 bodyStore 项的 referenceEvidenceUnits 中。

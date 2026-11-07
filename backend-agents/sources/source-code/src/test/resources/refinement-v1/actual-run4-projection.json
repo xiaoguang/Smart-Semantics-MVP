@@ -1,0 +1,334 @@
+{
+  "schemaVersion": "business-view-experiment-v1",
+  "fixtureKind": "SOURCE_DERIVED_REAL_SNIPPET",
+  "layoutMapping": {
+    "origin": "EXPLICIT_LAYOUT_TEST_INPUT",
+    "decisionKind": "PATCH_FIELDS",
+    "note": "Only the two VERIFIED parent/detail decisions below receive DOCUMENT/DETAIL_LINE fields in this bounded test input."
+  },
+  "sourceBasis": {
+    "sourceVersionId": "snapshot:528e8d2811372396dab1954c02855c9cad0d958f4a16de5e12456de374cdd60f",
+    "manifestSHA": "76e48c0f4568236e10efe0bbc4bfa0ce131307489f2b189f93949bfe3a46b2e5",
+    "captureReceiptSHA": "3488ef3d392eaf290fe62968d7b251d9e539a34e4450ed783890fe5b04cbd943"
+  },
+  "sourceFiles": [
+    {
+      "sourceRelativePath": "jshERP-web/src/views/bill/modules/PurchaseOrderModal.vue",
+      "fileSHA": "e270a1c1681f889dcad6ba5e649786b0eacf0a20fd76501d72c80a7759abd87b"
+    },
+    {
+      "sourceRelativePath": "jshERP-web/src/views/bill/modules/PurchaseInModal.vue",
+      "fileSHA": "68ced273e9d6dd24dcb9bd6150de277aba3f59c88399fcffcc295f1d01a5f5fb"
+    },
+    {
+      "sourceRelativePath": "jshERP-boot/src/main/java/com/jsh/erp/service/DepotHeadService.java",
+      "fileSHA": "e15d22b6aa8282b3af2719e1faa827cf8ccd5f65346b440f19f83f40e5e4fa49"
+    },
+    {
+      "sourceRelativePath": "jshERP-boot/src/main/java/com/jsh/erp/service/DepotItemService.java",
+      "fileSHA": "57e79c73a71ef57f253fcfa6067ffdf40d498a4f230f784b0cfe96caa7490234"
+    },
+    {
+      "sourceRelativePath": "jshERP-boot/src/main/resources/mapper_xml/DepotItemMapperEx.xml",
+      "fileSHA": "1a93c021f80273216ea3eabf08ac6be3973343b2f233f9e64833a648257b2c72"
+    },
+    {
+      "sourceRelativePath": "jshERP-web/src/views/bill/modules/PurchaseBackModal.vue",
+      "fileSHA": "203cbe121ac30d083c877184dfbd7652c52a0af59e2d48fb0bf4e1e52a50af2f"
+    },
+    {
+      "sourceRelativePath": "jshERP-web/src/views/bill/dialog/LinkBillList.vue",
+      "fileSHA": "d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149"
+    }
+  ],
+  "objects": [
+    {
+      "key": "o146",
+      "existingRef": "d586",
+      "name": "采购订单",
+      "identity": "以type='其它'且subType='采购订单'归类，并以number作为业务编号定位。",
+      "viewRole": "CORE",
+      "kind": "DOCUMENT",
+      "detailLineRefs": ["o161"],
+      "layoutBasis": {
+        "relationRef": "l144",
+        "assessment": "VERIFIED",
+        "witnessRefs": ["w-order-page", "w-head-save", "w-detail-save", "wflo-item-list"]
+      },
+      "facets": [
+        {
+          "objectRef": "o146",
+          "scopeKey": "b-d565",
+          "contextOnly": false,
+          "evidenceStatus": "EVIDENCE_PENDING",
+          "record": {
+            "key": "o2",
+            "existingRef": "d586",
+            "name": "采购订单",
+            "meaning": "记录供应商、商品、金额、结算及来源关联的采购订单主记录。",
+            "viewRole": "CORE",
+            "properties": [
+              {
+                "key": "p4",
+                "name": "type/subType",
+                "support": [
+                  {"quote": "billMain.type = '其它'", "sourceKey": "s17"},
+                  {"quote": "billMain.subType = '采购订单'", "sourceKey": "s17"}
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "key": "o161",
+      "existingRef": "d587",
+      "name": "采购订单明细",
+      "identity": "采购订单明细通过自身id定位，并通过headerId归属采购订单。",
+      "viewRole": "DETAIL",
+      "kind": "DETAIL_LINE",
+      "documentRef": "o146",
+      "facets": [
+        {
+          "objectRef": "o161",
+          "scopeKey": "b-d575",
+          "contextOnly": false,
+          "evidenceStatus": "EVIDENCE_PENDING",
+          "record": {
+            "key": "o6",
+            "existingRef": "d587",
+            "name": "采购订单明细",
+            "identity": "来源采购订单明细id及其header_id",
+            "viewRole": "DETAIL",
+            "support": [{"quote": "采购订单中的商品明细作为来源明细", "sourceKey": "s19"}]
+          }
+        }
+      ]
+    },
+    {
+      "key": "o188",
+      "existingRef": "d592",
+      "name": "采购入库单",
+      "identity": "主键id；业务编号number；业务类型type/subType",
+      "viewRole": "CORE",
+      "kind": "DOCUMENT",
+      "detailLineRefs": ["o209"],
+      "layoutBasis": {
+        "relationRef": "l185",
+        "assessment": "VERIFIED",
+        "witnessRefs": ["w-receipt-page", "w-head-save", "w-detail-save", "wflo-item-list"]
+      },
+      "facets": null
+    },
+    {
+      "key": "o209",
+      "existingRef": "d593",
+      "name": "采购入库明细",
+      "identity": "通过id定位；通过header_id归属采购入库单，material_id和material_extend_id定位商品及商品扩展",
+      "viewRole": "DETAIL",
+      "kind": "DETAIL_LINE",
+      "documentRef": "o188",
+      "facets": [
+        {
+          "objectRef": "o209",
+          "scopeKey": "b-d557",
+          "contextOnly": false,
+          "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+          "record": {
+            "key": "o3",
+            "existingRef": "d593",
+            "name": "库存单据明细",
+            "identity": "jsh_depot_item.id；header_id归属单据主记录",
+            "viewRole": "DETAIL",
+            "properties": [
+              {
+                "key": "p9",
+                "name": "depotId",
+                "support": [{"quote": "<result column=\"depot_id\"", "sourceKey": "s50"}]
+              }
+            ],
+            "support": [{"quote": "insert into jsh_depot_item", "sourceKey": "s53"}]
+          }
+        }
+      ]
+    },
+    {
+      "key": "o224",
+      "existingRef": "d594",
+      "name": "采购退货单",
+      "identity": "id定位主单；number用于业务识别和重复校验",
+      "viewRole": "CORE",
+      "review": {"status": "REVIEWED_CANDIDATE", "acceptedByModel": true},
+      "facets": []
+    },
+    {
+      "key": "o232",
+      "existingRef": "d595",
+      "name": "采购退货明细",
+      "identity": "采购退货明细id；通过header_id定位主单，通过link_id定位来源明细",
+      "viewRole": "CORE",
+      "review": {"status": "REVIEWED_CANDIDATE", "acceptedByModel": true},
+      "facets": []
+    },
+    {
+      "key": "o379",
+      "existingRef": "d556",
+      "name": "商品",
+      "identity": "jsh_material.id",
+      "viewRole": "CORE",
+      "facets": [
+        {
+          "objectRef": "o379",
+          "scopeKey": "b-d556-cross-group-1",
+          "contextOnly": false,
+          "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+          "record": {
+            "key": "o1",
+            "existingRef": "d556",
+            "name": "商品",
+            "identity": "jsh_material.id",
+            "viewRole": "CORE",
+            "support": [{"quote": "<id column=\"id\"", "sourceKey": "s9"}]
+          }
+        }
+      ]
+    },
+    {
+      "key": "o324",
+      "existingRef": "d608",
+      "name": "仓库",
+      "identity": "jsh_depot记录的id；明细通过depot_id引用，调拨目标通过another_depot_id引用。",
+      "viewRole": "CORE",
+      "facets": [
+        {
+          "objectRef": "o324",
+          "scopeKey": "b-d556-cross-group-2",
+          "contextOnly": false,
+          "evidenceStatus": "EVIDENCE_PENDING",
+          "record": {
+            "key": "o2",
+            "existingRef": "d608",
+            "name": "仓库",
+            "identity": "仓库记录id；由jsh_depot表表示",
+            "viewRole": "CORE",
+            "support": [{"quote": "<result column=\"id\"", "sourceKey": "s283"}]
+          }
+        }
+      ]
+    },
+    {
+      "key": "o20",
+      "existingRef": "d557",
+      "name": "商品扩展记录",
+      "identity": "MaterialExtend.id；通过material_id关联商品主数据",
+      "viewRole": "DETAIL",
+      "facets": []
+    }
+  ],
+  "links": [
+    {
+      "key": "l144",
+      "existingRef": "d376",
+      "name": "采购订单包含采购订单明细",
+      "from": "o146",
+      "to": "o161",
+      "meaning": "采购订单主记录包含其采购订单商品明细，明细通过headerId归属主单。",
+      "decision": {"assessment": "VERIFIED", "scopeRefs": ["b-d586-cross-group-1", "b-d587"]},
+      "contentRelation": true
+    },
+    {
+      "key": "l185",
+      "existingRef": "d337",
+      "name": "采购入库单包含采购入库明细",
+      "from": "o188",
+      "to": "o209",
+      "meaning": "采购入库单持久化承载其采购入库明细；明细通过header_id归属主单。",
+      "support": [
+        {"quote": "select header_id, sum(oper_number) materialCount from jsh_depot_item", "sourceKey": "src13815"},
+        {"quote": "left join jsh_depot_item di on dh.id = di.header_id", "sourceKey": "src13811"}
+      ],
+      "decision": {"assessment": "VERIFIED", "scopeRefs": ["b-d592-cross-group-7", "b-d593-cross-group-2"]},
+      "contentRelation": true
+    },
+    {
+      "key": "l20",
+      "existingRef": "r259",
+      "name": "采购订单明细引用商品",
+      "from": "o161",
+      "to": "o379",
+      "meaning": "采购订单明细通过条码解析保存商品主标识和商品扩展标识；本关系只说明订单商品身份。",
+      "lineRef": "o161",
+      "decision": {"assessment": "VERIFIED", "scopeRefs": ["b-d556-cross-group-3"]}
+    },
+    {
+      "key": "l27",
+      "existingRef": "d21",
+      "name": "采购入库明细引用商品及商品扩展",
+      "from": "o209",
+      "to": "o379",
+      "meaning": "采购入库明细记录本项办理的商品：按 barCode 定位未删除的商品扩展记录，将其 materialId 和 id 分别保存为 material_id、material_extend_id；本项数量、价格等属于该业务明细。",
+      "lineRef": "o209",
+      "decision": {"assessment": "VERIFIED", "scopeRefs": ["b-d557"]}
+    },
+    {
+      "key": "l186",
+      "existingRef": "d454",
+      "name": "采购入库明细关联仓库",
+      "from": "o209",
+      "to": "o324",
+      "meaning": "采购入库明细指定本项发生或归属的仓库；可按仓库定位本次业务项。",
+      "lineRef": "o209",
+      "support": [
+        {"quote": "depotItem.setDepotId(rowObj.getLong(\"depotId\"));", "sourceKey": "src13824"},
+        {"quote": "left join (select id,name as dName,delete_Flag from jsh_depot ) d on d.id=di.depot_id", "sourceKey": "src13828"}
+      ],
+      "decision": {"assessment": "VERIFIED", "scopeRefs": ["b-d593-cross-group-2"]}
+    },
+    {
+      "key": "l193",
+      "existingRef": "d334",
+      "name": "采购退货来源引用",
+      "from": "o224",
+      "to": "o188",
+      "meaning": "采购退货单引用作为来源的采购入库单；主单通过来源编号关联，明细通过来源明细标识关联。",
+      "decision": {"assessment": "VERIFIED", "scopeRefs": ["b-d594"]}
+    },
+    {
+      "key": "l170",
+      "existingRef": "r261",
+      "name": "采购退货明细引用采购入库来源明细",
+      "from": "o232",
+      "to": "o209",
+      "meaning": "采购退货明细从采购入库明细带入时，将所选来源行id复制到linkId并保存为link_id；该字段指向具体来源明细，主单来源编号另由link_number保存。",
+      "decision": {"assessment": "VERIFIED", "scopeRefs": ["b-d592-cross-group-7"]}
+    },
+    {
+      "key": "l198",
+      "existingRef": "d349",
+      "name": "引用退货商品",
+      "from": "o232",
+      "to": "o379",
+      "meaning": "采购退货明细引用商品主数据，并同时保存商品扩展记录标识用于条码和属性定位。",
+      "support": [
+        {"quote": "materialExtendService.getInfoByBarCode(barCode)", "sourceKey": "src14509"},
+        {"quote": "depotItem.setMaterialExtendId(materialExtend.getId());", "sourceKey": "src14509"}
+      ],
+      "decision": {"assessment": "VERIFIED", "scopeRefs": ["b-d595"]}
+    },
+    {
+      "key": "l199",
+      "existingRef": "d350",
+      "name": "归属退货仓库",
+      "from": "o232",
+      "to": "o324",
+      "meaning": "采购退货明细将本项仓库的标识保存在 depot_id；这是该业务行的仓库引用，实际库存计入另受状态和配置条件控制。",
+      "support": [
+        {"quote": "仓库不能为空", "sourceKey": "src14726"},
+        {"quote": "and depot_id = #{depotId}", "sourceKey": "src14520"}
+      ],
+      "decision": {"assessment": "VERIFIED", "scopeRefs": ["b-d595"]}
+    }
+  ],
+  "issues": []
+}

@@ -1,0 +1,917 @@
+{
+  "fixtureKind": "BOUNDED_ACTUAL_E_PAYLOAD_AND_GUARD_SAMPLE",
+  "note": "Focused payload and selected guard excerpts from the frozen E experiment. Test provenance/witness identities are fixtures; this sample does not authenticate the experiment source chain.",
+  "catalogRecords": [
+    {
+      "id": "p194",
+      "kind": "properties",
+      "name": "条码",
+      "meaning": "商品扩展记录：商品扩展的业务条码；用于条码查找扩展记录，不能等同扩展内部id。",
+      "owners": [
+        "o20"
+      ],
+      "valueType": "String",
+      "fields": [
+        {
+          "source": "MaterialExtend.barCode ← jsh_material_extend.bar_code",
+          "target": "商品扩展记录",
+          "meaning": "商品扩展记录：商品扩展的业务条码；用于条码查找扩展记录，不能等同扩展内部id。"
+        }
+      ],
+      "conditions": [
+        "商品扩展；material_id属于商品主记录，条码、单位及价格为扩展字段。"
+      ]
+    },
+    {
+      "id": "p489",
+      "kind": "properties",
+      "name": "条码",
+      "meaning": "商品扩展记录：商品扩展的业务条码；用于条码查找扩展记录，不能等同扩展内部id。",
+      "owners": [
+        "o20"
+      ],
+      "valueType": "String",
+      "fields": [
+        {
+          "source": "MaterialExtend.barCode ← jsh_material_extend.bar_code",
+          "target": "商品扩展记录",
+          "meaning": "商品扩展记录：商品扩展的业务条码；用于条码查找扩展记录，不能等同扩展内部id。"
+        }
+      ],
+      "conditions": [
+        "商品扩展；material_id属于商品主记录，条码、单位及价格为扩展字段。"
+      ]
+    },
+    {
+      "id": "p1",
+      "kind": "properties",
+      "name": "current_number",
+      "meaning": "商品仓库当前库存记录：指定商品与仓库的当前账面库存数量；库存保存服务写回该字段",
+      "owners": [
+        "o23"
+      ],
+      "valueType": "BigDecimal/商品基本单位数量",
+      "fields": [
+        {
+          "source": "MaterialCurrentStock.currentNumber ← current_number",
+          "target": "商品仓库当前库存记录",
+          "meaning": "商品仓库当前库存记录：指定商品与仓库的当前账面库存数量；库存保存服务写回该字段"
+        }
+      ],
+      "conditions": [
+        "商品与仓库当前库存记录"
+      ]
+    },
+    {
+      "id": "p16",
+      "kind": "properties",
+      "name": "current_number",
+      "meaning": "商品仓库当前库存记录：指定商品与仓库的当前账面库存数量；库存保存服务写回该字段",
+      "owners": [
+        "o23"
+      ],
+      "valueType": "BigDecimal/商品基本单位数量",
+      "fields": [
+        {
+          "source": "MaterialCurrentStock.currentNumber ← current_number",
+          "target": "商品仓库当前库存记录",
+          "meaning": "商品仓库当前库存记录：指定商品与仓库的当前账面库存数量；库存保存服务写回该字段"
+        }
+      ],
+      "conditions": [
+        "商品与仓库当前库存记录"
+      ]
+    },
+    {
+      "id": "p522",
+      "kind": "properties",
+      "name": "current_number",
+      "meaning": "商品仓库当前库存记录：指定商品与仓库的当前账面库存数量；库存保存服务写回该字段",
+      "owners": [
+        "o23"
+      ],
+      "valueType": "BigDecimal/商品基本单位数量",
+      "fields": [
+        {
+          "source": "MaterialCurrentStock.currentNumber ← current_number",
+          "target": "商品仓库当前库存记录",
+          "meaning": "商品仓库当前库存记录：指定商品与仓库的当前账面库存数量；库存保存服务写回该字段"
+        }
+      ],
+      "conditions": [
+        "商品与仓库当前库存记录"
+      ]
+    },
+    {
+      "id": "dim50",
+      "kind": "dimensions",
+      "name": "收款单号",
+      "meaning": "收款单号：新增/更新以billNo在所有未删除财务主单范围查重；查询和明细查找使用业务单号。",
+      "owners": [
+        "o86"
+      ],
+      "field": "jsh_account_head.bill_no",
+      "fields": [
+        {
+          "source": "jsh_account_head.bill_no",
+          "target": "新增/更新以billNo在所有未删除财务主单范围查重；查询和明细查找使用业务单号。",
+          "meaning": "收款单号"
+        }
+      ],
+      "conditions": [
+        "更新排除当前id；同号范围不按付款/收入/收款/转账分开，代码检查不等于数据库唯一约束。"
+      ],
+      "usage": "新增/更新以billNo在所有未删除财务主单范围查重；查询和明细查找使用业务单号。",
+      "action": "定位并校验本条具体财务单据业务编号",
+      "result": "供列表/详情展示和保存重复检查。"
+    },
+    {
+      "id": "dim68",
+      "kind": "dimensions",
+      "name": "收款单号",
+      "meaning": "收款单号：新增/更新以billNo在所有未删除财务主单范围查重；查询和明细查找使用业务单号。",
+      "owners": [
+        "o86"
+      ],
+      "field": "jsh_account_head.bill_no",
+      "fields": [
+        {
+          "source": "jsh_account_head.bill_no",
+          "target": "新增/更新以billNo在所有未删除财务主单范围查重；查询和明细查找使用业务单号。",
+          "meaning": "收款单号"
+        }
+      ],
+      "conditions": [
+        "更新排除当前id；同号范围不按付款/收入/收款/转账分开，代码检查不等于数据库唯一约束。"
+      ],
+      "usage": "新增/更新以billNo在所有未删除财务主单范围查重；查询和明细查找使用业务单号。",
+      "action": "定位并校验本条具体财务单据业务编号",
+      "result": "供列表/详情展示和保存重复检查。"
+    },
+    {
+      "id": "dim137",
+      "kind": "dimensions",
+      "name": "销售出库单编号",
+      "meaning": "销售出库单编号：主单number供列表/详情、按号读取、保存前查重和来源编号匹配；未删除主单范围共有重复校验。",
+      "owners": [
+        "o239"
+      ],
+      "field": "jsh_depot_head.number",
+      "fields": [
+        {
+          "source": "jsh_depot_head.number",
+          "target": "主单number供列表/详情、按号读取、保存前查重和来源编号匹配；未删除主单范围共有重复校验。",
+          "meaning": "销售出库单编号"
+        }
+      ],
+      "conditions": [
+        "保持本记录的具体业务；更新排除自身，不从服务端检查推断数据库全局唯一性。"
+      ],
+      "usage": "主单number供列表/详情、按号读取、保存前查重和来源编号匹配；未删除主单范围共有重复校验。",
+      "action": "定位本条具体库存业务单据编号",
+      "result": "可展示、查询和作为来源引用目标，不说明业务已完成。"
+    },
+    {
+      "id": "dim207",
+      "kind": "dimensions",
+      "name": "销售出库单编号",
+      "meaning": "销售出库单编号：主单number供列表/详情、按号读取、保存前查重和来源编号匹配；未删除主单范围共有重复校验。",
+      "owners": [
+        "o239"
+      ],
+      "field": "jsh_depot_head.number",
+      "fields": [
+        {
+          "source": "jsh_depot_head.number",
+          "target": "主单number供列表/详情、按号读取、保存前查重和来源编号匹配；未删除主单范围共有重复校验。",
+          "meaning": "销售出库单编号"
+        }
+      ],
+      "conditions": [
+        "保持本记录的具体业务；更新排除自身，不从服务端检查推断数据库全局唯一性。"
+      ],
+      "usage": "主单number供列表/详情、按号读取、保存前查重和来源编号匹配；未删除主单范围共有重复校验。",
+      "action": "定位本条具体库存业务单据编号",
+      "result": "可展示、查询和作为来源引用目标，不说明业务已完成。"
+    }
+  ],
+  "evidence": [
+    {
+      "kind": "properties",
+      "id": "p194",
+      "rawRecord": {
+        "key": "p194",
+        "meaning": "商品条码",
+        "name": "条码",
+        "support": [
+          {
+            "quote": "andBarCodeEqualTo(barCode)",
+            "sourceKey": "src5372"
+          }
+        ],
+        "valueType": "字符串",
+        "review": {
+          "status": "REVIEWED_CANDIDATE",
+          "acceptedByModel": true,
+          "dispositions": [
+            "acceptedRefs"
+          ]
+        },
+        "acceptedReview": false,
+        "experiment": {
+          "publicationStatus": "CANDIDATE",
+          "formalAdmission": 0,
+          "contextOnly": false,
+          "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+          "warnings": []
+        }
+      },
+      "facet": {
+        "kind": "properties",
+        "recordRef": "p194",
+        "status": "VERIFIED",
+        "originalAssessment": "VERIFIED",
+        "confirmedError": false,
+        "ownerRef": "o20",
+        "ownerRefs": null,
+        "effectiveOwnerRef": "o20",
+        "effectiveOwnerRefs": null,
+        "missingEvidence": {
+          "required": false,
+          "classification": "NONE"
+        },
+        "historicalCitation": {
+          "present": false,
+          "status": null,
+          "verificationStatus": "ALL_ORIGINAL_QUOTES_EXACTLY_PRESENT"
+        }
+      },
+      "sourceBasis": {
+        "sourceVersionId": "snapshot:528e8d2811372396dab1954c02855c9cad0d958f4a16de5e12456de374cdd60f",
+        "manifestSHA": "76e48c0f4568236e10efe0bbc4bfa0ce131307489f2b189f93949bfe3a46b2e5"
+      },
+      "provenance": {
+        "buildTask": "build-b-d575-packed-v1",
+        "recordPointer": "/objects/3/properties/0",
+        "originalKey": "p11",
+        "requestPath": "fixture/p194/request.json",
+        "responsePath": "fixture/p194/response.json",
+        "sourceMapPath": "fixture/p194/source-map.json",
+        "responseFingerprint": "fixture-response-p194"
+      },
+      "witnesses": [
+        {
+          "key": "bounded-e-witness-p194",
+          "sourceRelativePath": "fixtures/evidence/p194.java",
+          "fileSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "textSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    },
+    {
+      "kind": "properties",
+      "id": "p489",
+      "rawRecord": {
+        "key": "p489",
+        "meaning": "商品条码。",
+        "name": "条码",
+        "support": [
+          {
+            "quote": "andBarCodeEqualTo(barCode)",
+            "sourceKey": "src20491"
+          },
+          {
+            "quote": "<result column=\"bar_code\" jdbcType=\"VARCHAR\" property=\"barCode\" />",
+            "sourceKey": "src20588"
+          }
+        ],
+        "valueType": "字符串",
+        "review": {
+          "status": "REVIEWED_CANDIDATE",
+          "acceptedByModel": true,
+          "dispositions": [
+            "acceptedRefs"
+          ]
+        },
+        "acceptedReview": false,
+        "experiment": {
+          "publicationStatus": "CANDIDATE",
+          "formalAdmission": 0,
+          "contextOnly": false,
+          "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+          "warnings": []
+        }
+      },
+      "facet": {
+        "kind": "properties",
+        "recordRef": "p489",
+        "status": "VERIFIED",
+        "originalAssessment": "VERIFIED",
+        "confirmedError": false,
+        "ownerRef": "o20",
+        "ownerRefs": null,
+        "effectiveOwnerRef": "o20",
+        "effectiveOwnerRefs": null,
+        "missingEvidence": {
+          "required": false,
+          "classification": "NONE"
+        },
+        "historicalCitation": {
+          "present": false,
+          "status": null,
+          "verificationStatus": "ALL_ORIGINAL_QUOTES_EXACTLY_PRESENT"
+        }
+      },
+      "sourceBasis": {
+        "sourceVersionId": "snapshot:528e8d2811372396dab1954c02855c9cad0d958f4a16de5e12456de374cdd60f",
+        "manifestSHA": "76e48c0f4568236e10efe0bbc4bfa0ce131307489f2b189f93949bfe3a46b2e5"
+      },
+      "provenance": {
+        "buildTask": "build-b-d599-packed-v1",
+        "recordPointer": "/objects/4/properties/0",
+        "originalKey": "p9",
+        "requestPath": "fixture/p489/request.json",
+        "responsePath": "fixture/p489/response.json",
+        "sourceMapPath": "fixture/p489/source-map.json",
+        "responseFingerprint": "fixture-response-p489"
+      },
+      "witnesses": [
+        {
+          "key": "bounded-e-witness-p489",
+          "sourceRelativePath": "fixtures/evidence/p489.java",
+          "fileSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "textSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    },
+    {
+      "kind": "properties",
+      "id": "p1",
+      "rawRecord": {
+        "key": "p1",
+        "meaning": "当前库存数量",
+        "name": "current_number",
+        "support": [
+          {
+            "quote": "<result column=\"current_number\" jdbcType=\"DECIMAL\" property=\"currentNumber\" />",
+            "sourceKey": "src214"
+          }
+        ],
+        "valueType": "DECIMAL",
+        "review": {
+          "status": "REVIEWED_CANDIDATE",
+          "acceptedByModel": true,
+          "dispositions": [
+            "acceptedRefs"
+          ]
+        },
+        "acceptedReview": false,
+        "experiment": {
+          "publicationStatus": "CANDIDATE",
+          "formalAdmission": 0,
+          "contextOnly": false,
+          "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+          "warnings": []
+        }
+      },
+      "facet": {
+        "kind": "properties",
+        "recordRef": "p1",
+        "status": "VERIFIED",
+        "originalAssessment": "VERIFIED",
+        "confirmedError": false,
+        "ownerRef": "o23",
+        "ownerRefs": null,
+        "effectiveOwnerRef": "o23",
+        "effectiveOwnerRefs": null,
+        "missingEvidence": {
+          "required": false,
+          "classification": "NONE"
+        },
+        "historicalCitation": {
+          "present": false,
+          "status": null,
+          "verificationStatus": "ALL_ORIGINAL_QUOTES_EXACTLY_PRESENT"
+        }
+      },
+      "sourceBasis": {
+        "sourceVersionId": "snapshot:528e8d2811372396dab1954c02855c9cad0d958f4a16de5e12456de374cdd60f",
+        "manifestSHA": "76e48c0f4568236e10efe0bbc4bfa0ce131307489f2b189f93949bfe3a46b2e5"
+      },
+      "provenance": {
+        "buildTask": "build-b-d556-cross-group-1-scope-v2",
+        "recordPointer": "/objects/1/properties/0",
+        "originalKey": "p1",
+        "requestPath": "fixture/p1/request.json",
+        "responsePath": "fixture/p1/response.json",
+        "sourceMapPath": "fixture/p1/source-map.json",
+        "responseFingerprint": "fixture-response-p1"
+      },
+      "witnesses": [
+        {
+          "key": "bounded-e-witness-p1",
+          "sourceRelativePath": "fixtures/evidence/p1.java",
+          "fileSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "textSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    },
+    {
+      "kind": "properties",
+      "id": "p16",
+      "rawRecord": {
+        "key": "p16",
+        "meaning": "当前库存数量",
+        "name": "current_number",
+        "support": [
+          {
+            "quote": "<result column=\"current_number\" jdbcType=\"DECIMAL\" property=\"currentNumber\" />",
+            "sourceKey": "src1803"
+          }
+        ],
+        "valueType": "物理数量",
+        "review": {
+          "status": "REVIEWED_CANDIDATE",
+          "acceptedByModel": true,
+          "dispositions": [
+            "acceptedRefs"
+          ]
+        },
+        "acceptedReview": false,
+        "experiment": {
+          "publicationStatus": "CANDIDATE",
+          "formalAdmission": 0,
+          "contextOnly": false,
+          "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+          "warnings": []
+        }
+      },
+      "facet": {
+        "kind": "properties",
+        "recordRef": "p16",
+        "status": "VERIFIED",
+        "originalAssessment": "VERIFIED",
+        "confirmedError": false,
+        "ownerRef": "o23",
+        "ownerRefs": null,
+        "effectiveOwnerRef": "o23",
+        "effectiveOwnerRefs": null,
+        "missingEvidence": {
+          "required": false,
+          "classification": "NONE"
+        },
+        "historicalCitation": {
+          "present": false,
+          "status": null,
+          "verificationStatus": "ALL_ORIGINAL_QUOTES_EXACTLY_PRESENT"
+        }
+      },
+      "sourceBasis": {
+        "sourceVersionId": "snapshot:528e8d2811372396dab1954c02855c9cad0d958f4a16de5e12456de374cdd60f",
+        "manifestSHA": "76e48c0f4568236e10efe0bbc4bfa0ce131307489f2b189f93949bfe3a46b2e5"
+      },
+      "provenance": {
+        "buildTask": "build-b-d559-self-scope-v2",
+        "recordPointer": "/objects/0/properties/2",
+        "originalKey": "p3",
+        "requestPath": "fixture/p16/request.json",
+        "responsePath": "fixture/p16/response.json",
+        "sourceMapPath": "fixture/p16/source-map.json",
+        "responseFingerprint": "fixture-response-p16"
+      },
+      "witnesses": [
+        {
+          "key": "bounded-e-witness-p16",
+          "sourceRelativePath": "fixtures/evidence/p16.java",
+          "fileSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "textSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    },
+    {
+      "kind": "properties",
+      "id": "p522",
+      "rawRecord": {
+        "key": "p522",
+        "meaning": "当前库存数量",
+        "name": "current_number",
+        "support": [
+          {
+            "quote": "materialCurrentStock.setCurrentNumber(getStockByParam(dId,mId,null,null))",
+            "sourceKey": "src21032"
+          }
+        ],
+        "valueType": "PHYSICAL_QUANTITY",
+        "review": {
+          "status": "NOT_CONFIRMED",
+          "acceptedByModel": false,
+          "dispositions": []
+        },
+        "acceptedReview": false,
+        "experiment": {
+          "publicationStatus": "CANDIDATE",
+          "formalAdmission": 0,
+          "contextOnly": false,
+          "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+          "warnings": []
+        }
+      },
+      "facet": {
+        "kind": "properties",
+        "recordRef": "p522",
+        "status": "VERIFIED",
+        "originalAssessment": "VERIFIED",
+        "confirmedError": false,
+        "ownerRef": "o23",
+        "ownerRefs": null,
+        "effectiveOwnerRef": "o23",
+        "effectiveOwnerRefs": null,
+        "missingEvidence": {
+          "required": false,
+          "classification": "NONE"
+        },
+        "historicalCitation": {
+          "present": false,
+          "status": null,
+          "verificationStatus": "ALL_ORIGINAL_QUOTES_EXACTLY_PRESENT"
+        }
+      },
+      "sourceBasis": {
+        "sourceVersionId": "snapshot:528e8d2811372396dab1954c02855c9cad0d958f4a16de5e12456de374cdd60f",
+        "manifestSHA": "76e48c0f4568236e10efe0bbc4bfa0ce131307489f2b189f93949bfe3a46b2e5"
+      },
+      "provenance": {
+        "buildTask": "build-b-d601-packed-v1",
+        "recordPointer": "/objects/3/properties/0",
+        "originalKey": "p12",
+        "requestPath": "fixture/p522/request.json",
+        "responsePath": "fixture/p522/response.json",
+        "sourceMapPath": "fixture/p522/source-map.json",
+        "responseFingerprint": "fixture-response-p522"
+      },
+      "witnesses": [
+        {
+          "key": "bounded-e-witness-p522",
+          "sourceRelativePath": "fixtures/evidence/p522.java",
+          "fileSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "textSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    },
+    {
+      "kind": "dimensions",
+      "id": "dim50",
+      "rawRecord": {
+        "field": "jsh_account_head.bill_no",
+        "key": "dim50",
+        "meaning": "收款单号：新增/更新以billNo在所有未删除财务主单范围查重；查询和明细查找使用业务单号。",
+        "name": "收款单号",
+        "owners": [
+          "o86"
+        ],
+        "support": [
+          {
+            "quote": "andBillNoEqualTo(billNo).andDeleteFlagNotEqualTo",
+            "sourceKey": "src4734"
+          }
+        ],
+        "targetRefs": [
+          "o86"
+        ],
+        "usage": "新增/更新以billNo在所有未删除财务主单范围查重；查询和明细查找使用业务单号。",
+        "evidenceStatus": "EVIDENCE_PENDING",
+        "review": {
+          "status": "REVIEWED_CANDIDATE",
+          "acceptedByModel": true,
+          "dispositions": [
+            "acceptedRefs"
+          ]
+        },
+        "acceptedReview": false,
+        "experiment": {
+          "publicationStatus": "CANDIDATE",
+          "formalAdmission": 0,
+          "contextOnly": false,
+          "evidenceStatus": "EVIDENCE_PENDING",
+          "warnings": [
+            "AMBIGUOUS_QUOTE_LOCATION"
+          ]
+        }
+      },
+      "facet": {
+        "kind": "dimensions",
+        "recordRef": "dim50",
+        "status": "VERIFIED",
+        "originalAssessment": null,
+        "confirmedError": false,
+        "ownerRef": null,
+        "ownerRefs": [
+          "o86"
+        ],
+        "effectiveOwnerRef": null,
+        "effectiveOwnerRefs": null,
+        "missingEvidence": {
+          "required": false,
+          "classification": null
+        },
+        "historicalCitation": {
+          "present": true,
+          "status": "CONFIRMED_CITATION_PROBLEM",
+          "verificationStatus": null
+        }
+      },
+      "sourceBasis": {
+        "sourceVersionId": "snapshot:528e8d2811372396dab1954c02855c9cad0d958f4a16de5e12456de374cdd60f",
+        "manifestSHA": "76e48c0f4568236e10efe0bbc4bfa0ce131307489f2b189f93949bfe3a46b2e5"
+      },
+      "provenance": {
+        "buildTask": "build-b-d572-packed-v1",
+        "recordPointer": "/dimensions/0",
+        "originalKey": "l1",
+        "requestPath": "fixture/dim50/request.json",
+        "responsePath": "fixture/dim50/response.json",
+        "sourceMapPath": "fixture/dim50/source-map.json",
+        "responseFingerprint": "fixture-response-dim50"
+      },
+      "witnesses": [
+        {
+          "key": "bounded-e-witness-dim50",
+          "sourceRelativePath": "fixtures/evidence/dim50.java",
+          "fileSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "textSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    },
+    {
+      "kind": "dimensions",
+      "id": "dim68",
+      "rawRecord": {
+        "field": "jsh_account_head.bill_no",
+        "key": "dim68",
+        "meaning": "收款单号：新增/更新以billNo在所有未删除财务主单范围查重；查询和明细查找使用业务单号。",
+        "name": "收款单号",
+        "owners": [
+          "o86"
+        ],
+        "support": [
+          {
+            "quote": "andBillNoEqualTo(billNo)",
+            "sourceKey": "src6118"
+          },
+          {
+            "quote": "单据编号",
+            "sourceKey": "src6109"
+          }
+        ],
+        "targetRefs": [
+          "o86"
+        ],
+        "usage": "新增/更新以billNo在所有未删除财务主单范围查重；查询和明细查找使用业务单号。",
+        "review": {
+          "status": "REVIEWED_CANDIDATE",
+          "acceptedByModel": true,
+          "dispositions": [
+            "acceptedRefs"
+          ]
+        },
+        "acceptedReview": false,
+        "experiment": {
+          "publicationStatus": "CANDIDATE",
+          "formalAdmission": 0,
+          "contextOnly": false,
+          "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+          "warnings": []
+        }
+      },
+      "facet": {
+        "kind": "dimensions",
+        "recordRef": "dim68",
+        "status": "VERIFIED",
+        "originalAssessment": null,
+        "confirmedError": false,
+        "ownerRef": null,
+        "ownerRefs": [
+          "o86"
+        ],
+        "effectiveOwnerRef": null,
+        "effectiveOwnerRefs": null,
+        "missingEvidence": {
+          "required": false,
+          "classification": null
+        },
+        "historicalCitation": {
+          "present": false,
+          "status": "EXACT_IN_ORIGINAL_REQUEST",
+          "verificationStatus": null
+        }
+      },
+      "sourceBasis": {
+        "sourceVersionId": "snapshot:528e8d2811372396dab1954c02855c9cad0d958f4a16de5e12456de374cdd60f",
+        "manifestSHA": "76e48c0f4568236e10efe0bbc4bfa0ce131307489f2b189f93949bfe3a46b2e5"
+      },
+      "provenance": {
+        "buildTask": "build-b-d578-packed-v1",
+        "recordPointer": "/dimensions/0",
+        "originalKey": "l1",
+        "requestPath": "fixture/dim68/request.json",
+        "responsePath": "fixture/dim68/response.json",
+        "sourceMapPath": "fixture/dim68/source-map.json",
+        "responseFingerprint": "fixture-response-dim68"
+      },
+      "witnesses": [
+        {
+          "key": "bounded-e-witness-dim68",
+          "sourceRelativePath": "fixtures/evidence/dim68.java",
+          "fileSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "textSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    },
+    {
+      "kind": "dimensions",
+      "id": "dim137",
+      "rawRecord": {
+        "field": "jsh_depot_head.number",
+        "key": "dim137",
+        "meaning": "销售出库单编号：主单number供列表/详情、按号读取、保存前查重和来源编号匹配；未删除主单范围共有重复校验。",
+        "name": "销售出库单编号",
+        "owners": [
+          "o239"
+        ],
+        "support": [
+          {
+            "quote": "andNumberEqualTo(number)",
+            "sourceKey": "src14751"
+          },
+          {
+            "quote": "校验单号是否重复",
+            "sourceKey": "src14898"
+          }
+        ],
+        "targetRefs": [
+          "o239"
+        ],
+        "usage": "主单number供列表/详情、按号读取、保存前查重和来源编号匹配；未删除主单范围共有重复校验。",
+        "review": {
+          "status": "REVIEWED_CANDIDATE",
+          "acceptedByModel": true,
+          "dispositions": [
+            "acceptedRefs"
+          ]
+        },
+        "acceptedReview": false,
+        "experiment": {
+          "publicationStatus": "CANDIDATE",
+          "formalAdmission": 0,
+          "contextOnly": false,
+          "evidenceStatus": "NOT_SEMANTICALLY_ACCEPTED",
+          "warnings": []
+        }
+      },
+      "facet": {
+        "kind": "dimensions",
+        "recordRef": "dim137",
+        "status": "VERIFIED",
+        "originalAssessment": null,
+        "confirmedError": false,
+        "ownerRef": null,
+        "ownerRefs": [
+          "o239"
+        ],
+        "effectiveOwnerRef": null,
+        "effectiveOwnerRefs": null,
+        "missingEvidence": {
+          "required": false,
+          "classification": null
+        },
+        "historicalCitation": {
+          "present": false,
+          "status": "EXACT_IN_ORIGINAL_REQUEST",
+          "verificationStatus": null
+        }
+      },
+      "sourceBasis": {
+        "sourceVersionId": "snapshot:528e8d2811372396dab1954c02855c9cad0d958f4a16de5e12456de374cdd60f",
+        "manifestSHA": "76e48c0f4568236e10efe0bbc4bfa0ce131307489f2b189f93949bfe3a46b2e5"
+      },
+      "provenance": {
+        "buildTask": "build-b-d596-self-scope-v2",
+        "recordPointer": "/dimensions/0",
+        "originalKey": "l1",
+        "requestPath": "fixture/dim137/request.json",
+        "responsePath": "fixture/dim137/response.json",
+        "sourceMapPath": "fixture/dim137/source-map.json",
+        "responseFingerprint": "fixture-response-dim137"
+      },
+      "witnesses": [
+        {
+          "key": "bounded-e-witness-dim137",
+          "sourceRelativePath": "fixtures/evidence/dim137.java",
+          "fileSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "textSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    },
+    {
+      "kind": "dimensions",
+      "id": "dim207",
+      "rawRecord": {
+        "field": "jsh_depot_head.number",
+        "key": "dim207",
+        "meaning": "销售出库单编号：主单number供列表/详情、按号读取、保存前查重和来源编号匹配；未删除主单范围共有重复校验。",
+        "name": "销售出库单编号",
+        "owners": [
+          "o239"
+        ],
+        "support": [
+          {
+            "quote": "andNumberEqualTo(number)",
+            "sourceKey": "src25496"
+          }
+        ],
+        "targetRefs": [
+          "o239"
+        ],
+        "usage": "主单number供列表/详情、按号读取、保存前查重和来源编号匹配；未删除主单范围共有重复校验。",
+        "evidenceStatus": "EVIDENCE_PENDING",
+        "review": {
+          "status": "NOT_CONFIRMED",
+          "acceptedByModel": false,
+          "dispositions": []
+        },
+        "acceptedReview": false,
+        "experiment": {
+          "publicationStatus": "CANDIDATE",
+          "formalAdmission": 0,
+          "contextOnly": false,
+          "evidenceStatus": "EVIDENCE_PENDING",
+          "warnings": [
+            "AMBIGUOUS_QUOTE_LOCATION",
+            "MODEL_REVIEW_FINDING"
+          ]
+        }
+      },
+      "facet": {
+        "kind": "dimensions",
+        "recordRef": "dim207",
+        "status": "VERIFIED",
+        "originalAssessment": null,
+        "confirmedError": false,
+        "ownerRef": null,
+        "ownerRefs": [
+          "o239"
+        ],
+        "effectiveOwnerRef": null,
+        "effectiveOwnerRefs": null,
+        "missingEvidence": {
+          "required": false,
+          "classification": null
+        },
+        "historicalCitation": {
+          "present": true,
+          "status": "CONFIRMED_CITATION_PROBLEM",
+          "verificationStatus": null
+        }
+      },
+      "sourceBasis": {
+        "sourceVersionId": "snapshot:528e8d2811372396dab1954c02855c9cad0d958f4a16de5e12456de374cdd60f",
+        "manifestSHA": "76e48c0f4568236e10efe0bbc4bfa0ce131307489f2b189f93949bfe3a46b2e5"
+      },
+      "provenance": {
+        "buildTask": "build-b-d596-x-d594-source-v3",
+        "recordPointer": "/dimensions/0",
+        "originalKey": "l1",
+        "requestPath": "fixture/dim207/request.json",
+        "responsePath": "fixture/dim207/response.json",
+        "sourceMapPath": "fixture/dim207/source-map.json",
+        "responseFingerprint": "fixture-response-dim207"
+      },
+      "witnesses": [
+        {
+          "key": "bounded-e-witness-dim207",
+          "sourceRelativePath": "fixtures/evidence/dim207.java",
+          "fileSHA": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "textSHA": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "startLine": 1,
+          "endLine": 1
+        }
+      ]
+    }
+  ]
+}

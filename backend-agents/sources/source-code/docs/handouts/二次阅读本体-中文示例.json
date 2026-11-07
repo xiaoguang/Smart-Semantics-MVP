@@ -1,0 +1,490 @@
+{
+  "主题": "第二次阅读结果：采购业务节选",
+  "说明": "摘自正式累计结果。保留本体内容及连接字段、前端调用、Service、MyBatis与SQL口径；历史成果和新阅读采用分开，不重做身份判同。",
+  "本体": [
+    {
+      "名称": "请购单",
+      "含义": "记录采购申请，可作为采购订单的需求来源。",
+      "属性": [
+        "业务编号",
+        "日期",
+        "状态"
+      ],
+      "明细": {
+        "名称": "请购商品行",
+        "归属": "请购单",
+        "内容": [
+          "商品",
+          "申请数量",
+          "单位",
+          "可选仓库"
+        ]
+      }
+    },
+    {
+      "名称": "采购订单",
+      "含义": "记录采购安排，可以保留来源请购单及来源商品行。",
+      "属性": [
+        "业务编号",
+        "供应商",
+        "日期",
+        "状态",
+        "来源请购编号"
+      ],
+      "明细": {
+        "名称": "采购订单商品行",
+        "归属": "采购订单",
+        "内容": [
+          "商品",
+          "订购数量",
+          "单位",
+          "价格",
+          "来源商品行"
+        ]
+      }
+    },
+    {
+      "名称": "采购入库单",
+      "含义": "记录本次采购商品入库，可以保留来源订单。",
+      "属性": [
+        "业务编号",
+        "供应商",
+        "日期",
+        "状态",
+        "来源订单编号",
+        "金额",
+        "结算账户"
+      ],
+      "明细": {
+        "名称": "采购入库商品行",
+        "归属": "采购入库单",
+        "内容": [
+          "商品",
+          "本次入库数量",
+          "单位",
+          "仓库",
+          "来源订单商品行"
+        ]
+      }
+    },
+    {
+      "名称": "采购退货单",
+      "含义": "记录采购退货业务；在采购统计中，其金额与采购入库金额分别计算。"
+    },
+    {
+      "名称": "商品",
+      "含义": "各单据商品行所引用的商品。"
+    },
+    {
+      "名称": "仓库",
+      "含义": "商品入库及库存观察所使用的仓储范围。"
+    }
+  ],
+  "关系": [
+    {
+      "起点": "请购单",
+      "关系": "需求由采购订单承接",
+      "终点": "采购订单",
+      "连接方式": "采购订单保存来源请购单的业务编号，订单商品行保存来源请购商品行的标识。",
+      "条件": "操作者选择可处理的请购单及商品行，再保存订单；来源关联是可选操作。",
+      "动作": "选择请购来源，回填商品和数量，保存采购订单。",
+      "结果": "可以追溯需求被哪些采购订单承接。",
+      "方向说明": "业务从请购推进到订单，但引用由采购订单指回请购单。",
+      "连接字段": [
+        {
+          "说明": "当前订单保存来源请购编号",
+          "字段来源": "采购订单页面 linkApply → jsh_depot_head.link_apply",
+          "字段指向": "请购单 jsh_depot_head.number"
+        },
+        {
+          "说明": "本项采购对应哪项需求",
+          "字段来源": "采购订单商品行 linkId → jsh_depot_item.link_id",
+          "字段指向": "请购明细 jsh_depot_item.id"
+        }
+      ],
+      "已保存条件": [
+        "采购订单页面选择“其它/请购单”，可选状态1、3；适用于来源情况。",
+        "关联请购是可选操作；选择后回填来源编号与来源行标识，保存才建立持久化引用。",
+        "后端拒绝同时填写linkNumber与linkApply，不能把两个来源情况混成一条。"
+      ],
+      "已保存动作": [
+        {
+          "操作者": "采购订单页面操作者",
+          "动作": "从请购需求生成采购订单",
+          "触发": "选择可处理的请购单及商品项",
+          "结果": "回填来源、数量等并保存采购订单"
+        }
+      ],
+      "已保存结果": [
+        "订单保留请购来源；保存后按实际状态算法核算请购办理进度。"
+      ],
+      "前端调用": {
+        "方法": "PurchaseOrderModal.onSearchLinkApply()",
+        "调用": "purchaseShow(\"其它\",\"请购单\",\"客户\",\"1,3\")",
+        "回调": "linkBillListOk(selectBillDetailRows,linkNumber,organId)",
+        "后续查类型": "findBillDetailByNumber({number:linkNumber})",
+        "字段选择": "subType为请购单时写linkApply，否则写linkNumber；每行linkId取来源商品行id。",
+        "保存": "classifyIntoFormData → request → httpAction → axios → 新增单据接口",
+        "边界": "包装调用已保存；运行时HTTP基地址到Controller对应仍为候选。"
+      }
+    },
+    {
+      "起点": "采购订单",
+      "关系": "提供采购入库来源",
+      "终点": "采购入库单",
+      "连接方式": "采购入库单保存来源订单的业务编号，入库商品行保存来源订单商品行的标识。",
+      "条件": "选择可处理的订单商品，填写本次数量和仓库，再保存入库；来源关联是可选操作。",
+      "动作": "根据采购订单办理本次入库。",
+      "结果": "可以追溯同一订单分几次、由哪些入库单办理。",
+      "方向说明": "业务从订单推进到入库，但引用由入库单指回采购订单。",
+      "连接字段": [
+        {
+          "说明": "入库单保存来源订单编号",
+          "字段来源": "采购入库单 jsh_depot_head.link_number",
+          "字段指向": "采购订单 jsh_depot_head.number"
+        },
+        {
+          "说明": "入库项追溯来源订单项",
+          "字段来源": "采购入库商品行 jsh_depot_item.link_id",
+          "字段指向": "采购订单商品行 jsh_depot_item.id"
+        }
+      ],
+      "已保存条件": [
+        "入库页面的订单选择限定“其它/采购订单”及可处理状态；适用于来源路径。",
+        "选择来源、回填后保存；订单关联可选"
+      ],
+      "已保存动作": [
+        {
+          "操作者": "采购入库页面操作者",
+          "动作": "根据采购订单办理入库",
+          "触发": "选择订单商品并填写本次量及仓库",
+          "结果": "保存本次入库及订单引用"
+        }
+      ],
+      "已保存结果": [
+        "可追溯订单分几次被哪些入库单办理；订单办理状态与请购办理状态分别计算。"
+      ],
+      "前端调用": {
+        "方法": "PurchaseInModal.onSearchLinkNumber()",
+        "调用": "show(\"其它\",\"采购订单\",\"供应商\",\"1,3\")",
+        "回调": "linkBillListOk(selectBillDetailRows,linkNumber,organId,discount,deposit,remark,depotId,accountId)",
+        "字段回填": [
+          "来源订单number → 当前linkNumber",
+          "来源商品行id → 当前linkId",
+          "默认仓库defaultDepotId → 回调depotId → 明细仓库"
+        ],
+        "保存": "同一新增入口，由入库/采购类型控制具体业务分支。"
+      }
+    }
+  ],
+  "基础量": [
+    {
+      "名称": "明细申请数量",
+      "归属": "请购商品行",
+      "含义": "当前这一行申请的商品数量。",
+      "单位": "该行录入的商品单位。",
+      "源码口径": {
+        "源码公式": "operNumber = 输入operNumber（不在此字段内做单位换算）",
+        "过滤范围": "当前单据明细行；非当前库存查询或按仓库聚合",
+        "计算粒度": "单据明细行",
+        "时间口径": "请购单保存时",
+        "单位": "明细material_unit对应的操作单位；跨单位直接相加无换算保证",
+        "已保存条件": [
+          "请求operNumber存在才赋值；barCode解析商品扩展及商品；unit独立保存为materialUnit。具体业务由相应页面type/subType及主单确定；本卡只该实体当前行的操作数量字段。"
+        ],
+        "边界说明": ""
+      },
+      "字段传递": [
+        {
+          "来源": "rowObj.operNumber → DepotItem.operNumber → jsh_depot_item.oper_number",
+          "指向": "当前明细行操作数量",
+          "含义": "单个明细的申请数量"
+        }
+      ]
+    },
+    {
+      "名称": "请购单列表商品数量",
+      "关联本体": [
+        "请购单",
+        "请购商品行"
+      ],
+      "口径": "按所属请购单汇总未删除明细的操作数量。",
+      "边界": "不同单位直接相加没有可比性保证。",
+      "源码口径": {
+        "源码公式": "SUM(oper_number) GROUP BY header_id",
+        "过滤范围": "header_id=请购单主记录id；delete_flag不为1",
+        "计算粒度": "单个header_id下的当前明细集合",
+        "时间口径": "当前查询结果，无期间聚合",
+        "单位": "明细material_unit对应的操作单位；跨单位直接相加无换算保证",
+        "已保存条件": [
+          "idList非空才限定header_id集合；delete_flag!=1；GROUP BY header_id；与主单列表联接由调用方执行。"
+        ],
+        "边界说明": ""
+      },
+      "字段传递": [
+        {
+          "来源": "查询结果materialCount，属于列表观察口径",
+          "指向": "请购单列表商品数量",
+          "含义": "请购单关联列表展示的未删除明细商品数量合计。"
+        }
+      ]
+    },
+    {
+      "名称": "本次入库数量",
+      "归属": "采购入库商品行",
+      "含义": "本次提交的商品数量，不是来源订单原数量，也不是累计已入库数量。",
+      "源码口径": {
+        "源码公式": "operNumber = 输入operNumber（不在此字段内做单位换算）",
+        "过滤范围": "当前单据明细行；非当前库存查询或按仓库聚合",
+        "计算粒度": "单据明细行",
+        "时间口径": "采购入库操作时间",
+        "单位": "明细material_unit对应的操作单位；跨单位直接相加无换算保证",
+        "已保存条件": [
+          "请求operNumber存在才赋值；barCode解析商品扩展及商品；unit独立保存为materialUnit。具体业务由相应页面type/subType及主单确定；本卡只该实体当前行的操作数量字段。"
+        ],
+        "边界说明": ""
+      },
+      "字段传递": [
+        {
+          "来源": "rowObj.operNumber → DepotItem.operNumber → jsh_depot_item.oper_number",
+          "指向": "当前明细行操作数量",
+          "含义": "本次采购入库的商品数量"
+        }
+      ]
+    },
+    {
+      "名称": "采购入库金额",
+      "归属": "采购入库单",
+      "口径": "采购统计范围内，采购入库明细金额的合计。",
+      "源码口径": {
+        "源码公式": "SUM(all_price)，type='入库'且sub_type='采购'",
+        "过滤范围": "type='入库'且subType='采购'；按统计期间、商品和商品扩展标识过滤",
+        "计算粒度": "material_extend_id×所选期间",
+        "时间口径": "dh.oper_time",
+        "单位": "金额",
+        "已保存条件": [
+          "日期转日初/日末且SQL两端包含；number=SUM(basic_number)，price=SUM(all_price)，二者不同。forceFlag为真时status∈{1,2,3}；主单/明细删除排除。creatorArray已有值优先，organizationId只在creatorArray为空时补入；mpList虽声明未用于这些统计方法。"
+        ],
+        "边界说明": ""
+      },
+      "字段传递": [
+        {
+          "来源": "buyOrSalePrice：SUM(all_price)，type=入库、sub_type=采购",
+          "指向": "采购入库金额",
+          "含义": "采购入库金额，来源于采购统计中采购入库单的price口径。"
+        }
+      ]
+    }
+  ],
+  "指标": [
+    {
+      "名称": "实际采购金额",
+      "关联本体": [
+        "采购入库单",
+        "采购退货单"
+      ],
+      "业务问题": "统计范围内扣除采购退货后，采购金额是多少？",
+      "公式": "采购入库金额合计－采购退货金额合计",
+      "范围": "使用完整统计筛选范围计算，不是当前页合计。排除已删除单据和明细；日期、人员及审核筛选沿用各自条件。",
+      "边界": "这是业务金额，不是采购现金净支出；跨币种可比性没有因此得到证明。",
+      "源码口径": {
+        "源码公式": "实际采购金额 = 采购入库金额 - 采购退货金额",
+        "过滤范围": "beginTime、endTime、materialParam、organId、depotId、categoryId及实际creatorArray权限范围；organizationId仅在creatorArray为空时补入；mpList声明但未实际用于本方法过滤",
+        "计算粒度": "采购统计全筛选范围总计",
+        "时间口径": "oper_time",
+        "单位": "金额",
+        "已保存条件": [
+          "日期转日初/日末且SQL两端包含；number=SUM(basic_number)，price=SUM(all_price)，二者不同。forceFlag为真时status∈{1,2,3}；主单/明细删除排除。creatorArray已有值优先，organizationId只在creatorArray为空时补入；mpList虽声明未用于这些统计方法。 两个总计独立对全筛选范围all_price聚合，不是行数量也不是页和。"
+        ],
+        "边界说明": "仅采购入库减采购退货；受日期、商品、供应商、仓库、组织、操作员和审核状态过滤"
+      },
+      "SQL对应": {
+        "语句": "DepotItemMapperEx.buyOrSalePriceTotal",
+        "位置": "DepotItemMapperEx.xml:643-689",
+        "原始聚合": "SUM(di.all_price)",
+        "查询表": [
+          "jsh_depot_item di",
+          "jsh_depot_head dh",
+          "jsh_material_extend me",
+          "jsh_material m"
+        ],
+        "连接": [
+          "dh.id=di.header_id",
+          "me.id=di.material_extend_id",
+          "m.id=di.material_id"
+        ],
+        "参数": [
+          "type",
+          "subType",
+          "beginTime",
+          "endTime",
+          "categoryList",
+          "materialParam",
+          "creatorArray",
+          "organId",
+          "organArray",
+          "depotList",
+          "forceFlag"
+        ],
+        "原文": "共享附件内保留完整select与所有if、foreach条件。",
+        "调用边界": "本例保留当前目录口径及现有XML原文，未补造该统计入口尚未在本例认证的Controller到Service链。"
+      }
+    }
+  ],
+  "维度": [
+    {
+      "名称": "商品",
+      "关联本体": [
+        "商品",
+        "请购商品行",
+        "采购入库商品行"
+      ],
+      "用途": "定位、查询和观察具体商品的明细。"
+    },
+    {
+      "名称": "适用仓库",
+      "关联本体": [
+        "仓库",
+        "请购商品行"
+      ],
+      "用途": "按明细保存的仓库读取或筛选相关数据。",
+      "边界": "请购单允许不填仓库，不能把库存处理的仓库必填条件直接套用到请购单。"
+    }
+  ],
+  "规则": [
+    {
+      "名称": "请购来源数量上限",
+      "关联本体": [
+        "采购订单",
+        "采购订单商品行",
+        "请购商品行"
+      ],
+      "条件": "已提供来源编号和必要数量信息时，比较本次数量加已办理数量与来源原数量。",
+      "处理": "超过来源数量且配置不允许超关联时，拒绝保存。",
+      "边界": "新增使用请求中的已办理数量；修改重新计算并排除当前单据。缺少前置字段时不会进入这项检查。",
+      "已保存的完整条件": [
+        "linkStr优先取非空linkNumber，否则取linkApply；只有linkStr非空且行中preNumber、finishNumber都存在才进入。新增比较operNumber+传入finishNumber>传入preNumber；更新重新读取来源明细原数量，并按当前子类型、扩展ID、linkId、来源/当前主单及单位计算排除当前单据的realFinishNumber后比较。超量且overLinkBillFlag关闭才抛异常。",
+        "overLinkBillFlag开启只跳过数量超限异常；来源号或前置数量字段缺失则不进入该检查。更新使用后台重算量，不能把所有路径都写成仅比较请求finishNumber；缺失来源原数量有单据已变更拒绝情况。"
+      ],
+      "服务比较": "新增：operNumber+finishNumber>preNumber；修改重新读取来源并排除当前单据再算realFinishNumber；超量且overLinkBillFlag关闭才拒绝。"
+    },
+    {
+      "名称": "请购明细的商品与数量检查",
+      "归属": "请购商品行",
+      "处理": "请购页面要求条码和数量；后台另检查条码是否能找到有效商品。",
+      "边界": "页面必填不等于所有后端调用都具有同样的数量缺失拒绝规则。",
+      "已保存的完整条件": [
+        "请购页面把barCode和operNumber列标为required，提交先通过表单/表格校验；后台逐行必须按barCode取到未删除商品扩展，否则拒绝。",
+        "后台saveDetials仅在operNumber存在时赋数量，未统一实现“operNumber缺失即业务异常”的检查；required属于页面提交路径。"
+      ],
+      "字段检查": "页面barCode和operNumber required；后台getInfoByBarCode(barCode)必须得到有效商品扩展，但operNumber缺失没有统一业务异常。"
+    },
+    {
+      "名称": "结算账户缺失检查",
+      "归属": "采购入库单",
+      "条件": "采购等指定交易类型保存或更新时，单账户和多账户方式同时缺失。",
+      "处理": "拒绝新增或更新。至少提供一种账户方式，不触发这一项缺失拒绝。",
+      "边界": "不是所有单据的普遍要求；通过这一项不代表账户有效、金额正确或已经结算。",
+      "已保存的完整条件": [
+        "主单subType属于采购、采购退货、销售、销售退货，并且accountIdList为空且accountId为null。两个缺失条件必须同时成立；只缺单账户或只缺多账户列表并不触发该拒绝。",
+        "其它子类型不执行这项账户必填；提供单账户或非空多账户列表可通过此项检查，不能单凭通过证明账户有效、金额正确或已结算。"
+      ],
+      "代码字段": [
+        "DepotHead.subType",
+        "DepotHead.accountIdList",
+        "DepotHead.accountId"
+      ],
+      "原文位置": [
+        "jshERP-boot/src/main/java/com/jsh/erp/service/DepotHeadService.java:1211-1312",
+        "jshERP-boot/src/main/java/com/jsh/erp/service/DepotHeadService.java:1321-1423"
+      ]
+    }
+  ],
+  "本次新阅读确认的内容": [
+    "请购单自己的业务编号，才是下游采购订单保存来源请购引用时使用的值；不能与请购单自己的来源字段混淆。",
+    "结算账户缺失规则只适用于指定交易类型，并要求两种账户方式同时缺失才拒绝。"
+  ],
+  "结果边界": [
+    "本文件是有限采购节选，不是全目录导出；未重新合并其他对象或关系。",
+    "整体结果仍未获得全面业务准入，不能把局部采用当成全部结论已经正确。",
+    "跨来源对象是否完全相同、跨单位和币种的可比性、完整生命周期及全部算法仍有未决范围。"
+  ],
+  "保存的后端链": [
+    {
+      "阶段": "Controller接收",
+      "接口": "POST /depotHead/addDepotHeadAndDetail",
+      "方法": "DepotHeadController.addDepotHeadAndDetail(body,request)",
+      "参数": [
+        "body.getInfo() → beanJson",
+        "body.getRows() → rows"
+      ],
+      "调用": "depotHeadService.addDepotHeadAndDetail(beanJson,rows,request)",
+      "位置": "DepotHeadController.java:606-621"
+    },
+    {
+      "阶段": "主单Service",
+      "方法": "DepotHeadService.addDepotHeadAndDetail(beanJson,rows,request)",
+      "解析": "JSONObject.parseObject(beanJson,DepotHead.class) → depotHead",
+      "调用": [
+        "checkExistByRedis(userInfo,depotHead)",
+        "checkIsBillNumberExist(0L,depotHead.getNumber())",
+        "depotHeadMapper.insertSelective(depotHead)",
+        "depotHeadMapper.selectByExample(dhExample)",
+        "depotItemService.saveDetials(rows,headId,\"add\",null,request)"
+      ],
+      "条件": "dhExample按单号且排除已删除主单；查回首条id作为headId。插入前还有来源互斥、账户、金额等条件。",
+      "位置": "DepotHeadService.java:1204-1312",
+      "事务": "方法声明@Transactional；未执行数据库事务验证。"
+    },
+    {
+      "阶段": "明细Service",
+      "方法": "DepotItemService.saveDetials(rows,headerId,actionType,preDepotHead,request)",
+      "本入口参数": "rows,headId,\"add\",null,request",
+      "调用": [
+        "depotHeadMapper.selectByPrimaryKey(headerId)",
+        "deleteOrCancelSerialNumber(actionType,depotHead,headerId)",
+        "deleteDepotItemHeadId(headerId)",
+        "materialExtendService.getInfoByBarCode(barCode)",
+        "depotItemMapperEx.batchInsert(depotItemList)"
+      ],
+      "字段": [
+        "headerId → DepotItem.headerId",
+        "barCode → 查询MaterialExtend → materialId、materialExtendId",
+        "operNumber和unit → operNumber、materialUnit、basicNumber",
+        "linkId → DepotItem.linkId"
+      ],
+      "位置": "DepotItemService.java:380-738"
+    },
+    {
+      "阶段": "MyBatis与SQL",
+      "主表": "DepotHeadMapper.insertSelective(DepotHead record) → DepotHeadMapper.xml#insertSelective → insert into jsh_depot_head",
+      "明细": "DepotItemMapperEx.batchInsert(List<DepotItem> depotItemList) → DepotItemMapperEx.xml#batchInsert → insert into jsh_depot_item",
+      "条件": "主表属性非null才生成列和值；明细foreach collection=\"list\"逐行生成值。",
+      "边界": "Mapper到XML是按命名空间和方法名匹配的候选；没有运行时参数分派或数据库执行。"
+    },
+    {
+      "阶段": "后续处理",
+      "调用": [
+        "updateCurrentStock(depotItem)",
+        "updateCurrentUnitPrice(depotItem)",
+        "updateMaterialExtendPrice(materialExtendId,subType,billType,unitPrice)",
+        "getBillStatusByParam(depotHead,来源编号,\"normal\"或\"apply\")",
+        "changeBillStatus(来源编号,billStatus)",
+        "updateLastDebtByBillId(depotHead.getDebt(),headId)",
+        "updateLastDepositByNumber(depotHead.getLinkNumber())"
+      ],
+      "条件": "各自受单据类型、操作方式、来源和配置控制，不能说所有单据全部执行。",
+      "边界": "部分算法未展开，保留调用及实参，不补写下游SQL。"
+    }
+  ],
+  "源码附件": {
+    "文件": "采购示例-调用与源码.json",
+    "链接": "file:///Users/yexiaoguang/Documents/ErpMock/ontology-from-source/docs/handouts/%E9%87%87%E8%B4%AD%E7%A4%BA%E4%BE%8B-%E8%B0%83%E7%94%A8%E4%B8%8E%E6%BA%90%E7%A0%81.json",
+    "内容": "完整选中源码、方法实参、调用条件及7份完整Mapper XML；正文集中存一份。"
+  },
+  "本次新阅读的字段对应": {
+    "请购编号": "请购单number → 采购订单页面linkApply → DepotHead.linkApply → jsh_depot_head.link_apply；不能把请购单自己的linkApply当成其身份。",
+    "结算账户": "保存与更新方法分别核accountIdList为空且accountId为null的拒绝分支。",
+    "来源说明": "这些是本次真实阅读、独立核对及采用留下的结果，其他业务内容继承现有累计目录。"
+  }
+}

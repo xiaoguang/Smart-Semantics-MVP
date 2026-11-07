@@ -1,0 +1,33 @@
+"""Exact-file checks reused by send and assessment; no business interpretation."""
+import hashlib
+import json
+from pathlib import Path
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+def verify_gate(gate, root, here):
+    assert gate['ready'] is True
+    assert sha(gate['promptFile']) == gate['promptSHA256'], 'Prompt drift'
+    for name, digest in gate['codeFiles'].items():
+        assert sha(here / name) == digest, 'Execution code drift: ' + name
+    for name, digest in gate['upstreamCodeSHA256'].items():
+        assert sha(root / name) == digest, 'Upstream drift: ' + name
+    for name, digest in gate.get('priorStageFiles', {}).items():
+        assert sha(here / name) == digest, 'Prior-stage drift: ' + name
+
+def verify_sent(directory, root, here):
+    gate = json.loads((directory / 'engineering-gate-sent.json').read_text())
+    run = json.loads((directory / 'run.json').read_text())
+    verify_gate(gate, root, here)
+    assert sha(directory / 'engineering-gate-sent.json') == run['engineeringGateSHA256'], 'Sent gate drift'
+    assert gate['adapterSHA256'] == run['adapterSHA256'] == sha(here / 'stage_adapter.py')
+    for name, digest in gate['requestFiles'][run['entry']].items():
+        assert sha(directory / name) == digest, 'Sent request drift: ' + name
+    for name, digest in gate['preparedFiles'].items():
+        assert sha(directory / name) == digest, 'Prepared snapshot drift: ' + name
+    assert sha(directory / 'response-schema.json') == run['schemaSHA256']
+    assert sha(directory / 'request.txt') == run['requestSHA256']
+    if 'responseSHA256' in run:
+        assert sha(directory / 'response.txt') == run['responseSHA256'], 'Raw response drift'
+    return gate

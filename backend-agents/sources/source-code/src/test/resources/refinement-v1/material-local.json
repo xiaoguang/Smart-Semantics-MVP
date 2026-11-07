@@ -1,0 +1,204 @@
+{
+  "input": {
+    "bodyStore": [
+      {
+        "bodyRef": "B1359~1",
+        "originalBodyRef": "B1359",
+        "language": "JAVASCRIPT",
+        "text": "<template>\r\n  <div ref=\"container\">\r\n    <a-modal\r\n      :title=\"title\"\r\n      :width=\"1300\"\r\n      :visible=\"visible\"\r\n      :getContainer=\"() => $refs.container\"\r\n      :maskStyle=\"{'top':'93px','left':'154px'}\"\r\n      :wrapClassName=\"wrapClassNameInfo()\"\r\n      :mask=\"isDesktop()\"\r\n      :maskClosable=\"false\"\r\n      @ok=\"handleOk\"\r\n      @cancel=\"handleCancel\"\r\n      cancelText=\"关闭\"\r\n      "
+      },
+      {
+        "bodyRef": "B1359~2",
+        "originalBodyRef": "B1359",
+        "language": "JAVASCRIPT",
+        "text": ">\r\n      <template slot=\"footer\">\r\n        <a-button @click=\"handleCancel\">关闭(ESC)</a-button>\r\n        <a-button @click=\"handleBackBill\" v-if=\"selectType === 'detail'\">返回单据列表</a-button>\r\n        <a-button type=\"primary\" @click=\"handleOk\">确定</a-button>\r\n      </template>\r\n      <!-- 查询区域 -->\r\n      <div "
+      }
+    ],
+    "sourceUnits": [
+      {
+        "role": "FUNCTION",
+        "selectionRefs": [],
+        "unitRef": "S5027",
+        "useRefs": ["U122"],
+        "blocks": [
+          {"blockRef": "part-1", "bodyRef": "B1359~1"},
+          {"blockRef": "part-2", "bodyRef": "B1359~2"}
+        ]
+      },
+      {
+        "role": "FUNCTION",
+        "selectionRefs": ["K5"],
+        "unitRef": "S5028",
+        "useRefs": ["U137"],
+        "blocks": [
+          {"blockRef": "part-1", "bodyRef": "B1359~1"},
+          {"blockRef": "part-2", "bodyRef": "B1359~2"}
+        ]
+      }
+    ],
+    "actualLocalDiagnostics": {
+      "status": "DIAGNOSTIC_ONLY",
+      "referenceIssues": [{"code": "QUOTE_OUTSIDE_SELECTED_BODY"}]
+    },
+    "actualDeclaredRecords": [
+      {"key": "registration-1", "category": "actions", "businessName": "登记状态"}
+    ]
+  },
+  "sourceMap": {
+    "sourceKey": "source-basis:b01dfa01f022c25f9ffe43bd556c4b5b94db0dfaf2eff3d3c3f9f24eb56ef269",
+    "originalBodies": [
+      {
+        "bodyRef": "B1359",
+        "language": "JAVASCRIPT",
+        "text": "<template>\r\n  <div ref=\"container\">\r\n    <a-modal\r\n      :title=\"title\"\r\n      :width=\"1300\"\r\n      :visible=\"visible\"\r\n      :getContainer=\"() => $refs.container\"\r\n      :maskStyle=\"{'top':'93px','left':'154px'}\"\r\n      :wrapClassName=\"wrapClassNameInfo()\"\r\n      :mask=\"isDesktop()\"\r\n      :maskClosable=\"false\"\r\n      @ok=\"handleOk\"\r\n      @cancel=\"handleCancel\"\r\n      cancelText=\"关闭\"\r\n      >\r\n      <template slot=\"footer\">\r\n        <a-button @click=\"handleCancel\">关闭(ESC)</a-button>\r\n        <a-button @click=\"handleBackBill\" v-if=\"selectType === 'detail'\">返回单据列表</a-button>\r\n        <a-button type=\"primary\" @click=\"handleOk\">确定</a-button>\r\n      </template>\r\n      <!-- 查询区域 -->\r\n      <div "
+      },
+      {
+        "bodyRef": "B-condition",
+        "language": "JAVA",
+        "text": "if (priceLimit.contains(\"4\")) {\r\n  return BigDecimal.ZERO;\r\n}\r\nreturn price;"
+      }
+    ],
+    "readingBlocks": [
+      {
+        "sourceRef": "S5027",
+        "blockRef": "part-1",
+        "bodyRef": "B1359~1",
+        "originalBodyRef": "B1359",
+        "sourceRange": {
+          "bodyRef": "B1359",
+          "projectedStartOffsetUtf16": 0,
+          "lengthUtf16": 396,
+          "sourceStartOffsetUtf16": 0,
+          "path": "jshERP-web/src/views/bill/dialog/LinkBillList.vue",
+          "sha256": "d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149",
+          "alternatives": []
+        }
+      },
+      {
+        "sourceRef": "S5027",
+        "blockRef": "part-2",
+        "bodyRef": "B1359~2",
+        "originalBodyRef": "B1359",
+        "sourceRange": {
+          "bodyRef": "B1359",
+          "projectedStartOffsetUtf16": 396,
+          "lengthUtf16": 304,
+          "sourceStartOffsetUtf16": 425,
+          "path": "jshERP-web/src/views/bill/dialog/LinkBillList.vue",
+          "sha256": "d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149",
+          "alternatives": []
+        }
+      },
+      {
+        "sourceRef": "S5028",
+        "blockRef": "part-1",
+        "bodyRef": "B1359~1",
+        "originalBodyRef": "B1359",
+        "sourceRange": {
+          "bodyRef": "B1359",
+          "projectedStartOffsetUtf16": 0,
+          "lengthUtf16": 396,
+          "sourceStartOffsetUtf16": 0,
+          "path": "jshERP-web/src/views/bill/dialog/LinkBillList.vue",
+          "sha256": "d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149",
+          "alternatives": []
+        }
+      },
+      {
+        "sourceRef": "S5028",
+        "blockRef": "part-2",
+        "bodyRef": "B1359~2",
+        "originalBodyRef": "B1359",
+        "sourceRange": {
+          "bodyRef": "B1359",
+          "projectedStartOffsetUtf16": 396,
+          "lengthUtf16": 304,
+          "sourceStartOffsetUtf16": 425,
+          "path": "jshERP-web/src/views/bill/dialog/LinkBillList.vue",
+          "sha256": "d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149",
+          "alternatives": []
+        }
+      },
+      {
+        "sourceRef": "S-condition",
+        "blockRef": "part-1",
+        "bodyRef": "B-condition~1",
+        "originalBodyRef": "B-condition",
+        "sourceRange": {
+          "bodyRef": "B-condition",
+          "projectedStartOffsetUtf16": 0,
+          "lengthUtf16": 76,
+          "sourceStartOffsetUtf16": 0,
+          "path": "src/Neutral.java",
+          "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "alternatives": []
+        }
+      }
+    ],
+    "projectionSegments": [
+      {
+        "bodyRef": "B1359",
+        "projectedStartOffsetUtf16": 0,
+        "lengthUtf16": 396,
+        "sourceStartOffsetUtf16": 0,
+        "path": "jshERP-web/src/views/bill/dialog/LinkBillList.vue",
+        "sha256": "d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149",
+        "alternatives": []
+      },
+      {
+        "bodyRef": "B1359",
+        "projectedStartOffsetUtf16": 396,
+        "lengthUtf16": 304,
+        "sourceStartOffsetUtf16": 425,
+        "path": "jshERP-web/src/views/bill/dialog/LinkBillList.vue",
+        "sha256": "d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149",
+        "alternatives": []
+      },
+      {
+        "bodyRef": "B-condition",
+        "projectedStartOffsetUtf16": 0,
+        "lengthUtf16": 76,
+        "sourceStartOffsetUtf16": 0,
+        "path": "src/Neutral.java",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "alternatives": []
+      }
+    ],
+    "sourceLocators": [
+      {
+        "unitRef": "S5027",
+        "originalIdentity": "entry:50b7073a3ca2bce8612df51fdaa2d22cb22e33c7d5b1bf28c23c532e661c65a7\\u0000jshERP-web/src/views/bill/dialog/LinkBillList.vue@d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149:11589:1280:FUNCTION",
+        "path": "jshERP-web/src/views/bill/dialog/LinkBillList.vue",
+        "sha256": "d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149",
+        "range": {"startOffsetUtf16": 0, "lengthUtf16": 17427, "startLine": 1, "endLine": 463}
+      },
+      {
+        "unitRef": "S5028",
+        "originalIdentity": "entry:50b7073a3ca2bce8612df51fdaa2d22cb22e33c7d5b1bf28c23c532e661c65a7\\u0000jshERP-web/src/views/bill/dialog/LinkBillList.vue@d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149:9047:425:FUNCTION",
+        "path": "jshERP-web/src/views/bill/dialog/LinkBillList.vue",
+        "sha256": "d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149",
+        "range": {"startOffsetUtf16": 0, "lengthUtf16": 17427, "startLine": 1, "endLine": 463}
+      },
+      {
+        "unitRef": "S-condition",
+        "originalIdentity": "entry:condition-fixture",
+        "path": "src/Neutral.java",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "range": {"startOffsetUtf16": 0, "lengthUtf16": 76, "startLine": 1, "endLine": 4}
+      }
+    ],
+    "projectionUnsupported": [
+      {
+        "bodyRef": "B1359",
+        "code": "NON_LITERAL_ASSIGNMENT",
+        "detail": "Computed or indirect member assignment is not a finite literal candidate.",
+        "path": "jshERP-web/src/views/bill/dialog/LinkBillList.vue",
+        "sha256": "d74bc8a15fdb1ebd160b803401d571b7d4fb3db6af2a9ae8b78e8e03d9cfa149",
+        "sourceSpan": {"startOffsetUtf16": 9097, "lengthUtf16": 24}
+      }
+    ],
+    "inputTechnicalGaps": [
+      {"code": "PARTIAL_NAVIGATION", "count": 1, "preparationImpact": "PARTIAL_INDEX"}
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+# Protected v18 history round-two E2E test
+
+## Current scope
+
+`OntologyBusinessViewNonzeroV2RuntimeE2ETest#protectedV18HistoryRoundTwoUsesActualWithheldAttemptWithoutResettingLedger` reuses the real scripted v8 parent fixture. It runs an actual round-one v18 PATCH and publication, confirms the candidate's formal admission remains `WITHHELD`, then creates a second policy with consecutive recipes and a distinct task key. The second policy's `historicalAttempts` entry is built from the first run's actual private started/outcome/raw records, including the persisted input fingerprint and canonical/raw digests.
+
+`OntologyBusinessViewNonzeroV2RuntimeE2ETest#protectedV18HistoryRoundTwoAuthenticatesInvalidJsonTerminalAndRetriesWithoutResettingLedger` is a separate fixture variant. Its first real PATCH process writes malformed JSON to the captured response file; the test checks the persisted STARTED record, terminal `INVALID_JSON` outcome, and complete raw capture byte-for-byte before accepting the command's expected exit 2 / `CONFIGURATION_INVALID`. A missing Provider call, raw, or terminal outcome fails earlier. It then builds the round-two history entry from those persisted artifacts and retries from the unchanged original v8 parent. This variant does not require a first-round v10 publication or admission artifact.
+
+Both runs retain separate frozen policy and plan files. Round two deliberately uses the unchanged original v8 checkpoint and effective catalog as its current parent; the first v10 result remains an off-chain candidate and is not silently adopted. Existing executor assertions require exactly one additional provider request for the selected task. The added assertions check that the second run has its own response, does not inherit round one's response as a parent raw artifact, preserves the original v8 raw/sibling checks already enforced by the shared executor helper, and reopens as a protected-v10 catalog. The stable record-attempt snapshot must report occupied rounds `[1, 2]`.
+
+## Verification status
+
+The original withheld-publication selector passed before this invalid-JSON variant was added. The new selector reached its first execute call and observed exit 2 / `CONFIGURATION_INVALID`; it initially failed too early on an incorrect success-exit expectation, before checking the saved private job. The assertion now checks actual one-call/raw/terminal evidence first and accepts only that exact CLI status. Root has not rerun the selector yet. No production code was changed; invalid-JSON history retry remains unverified until the serialized run verifies the persisted failure, second dispatch, and ledger assertions.

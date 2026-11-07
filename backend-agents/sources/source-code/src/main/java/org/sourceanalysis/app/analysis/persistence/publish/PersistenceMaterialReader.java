@@ -95,45 +95,45 @@ public final class PersistenceMaterialReader {
    */
   public PersistenceMaterialIndex reopenTechnical(
       AnalysisStepPublicationReference reference,
-      AnalysisRunId expectedR2,
-      VerifiedSourceInventoryReference expectedR0,
-      ApplicationDiscoveryReference expectedR1Discovery,
-      ProgramGraphsReference expectedR1Navigation,
-      ArtifactControls r1Controls,
-      ArtifactControls r2Controls) {
+      AnalysisRunId expectedPersistenceRun,
+      VerifiedSourceInventoryReference expectedSourceReference,
+      ApplicationDiscoveryReference expectedDiscoveryReference,
+      ProgramGraphsReference expectedNavigationReference,
+      ArtifactControls collectionControls,
+      ArtifactControls persistenceControls) {
     try {
       Objects.requireNonNull(reference, "persistence publication");
-      Objects.requireNonNull(expectedR2, "R2 run ID");
-      Objects.requireNonNull(expectedR0, "R0 source");
-      Objects.requireNonNull(expectedR1Discovery, "R1 discovery");
-      Objects.requireNonNull(expectedR1Navigation, "R1 navigation");
-      Objects.requireNonNull(r1Controls, "R1 controls");
-      Objects.requireNonNull(r2Controls, "R2 controls");
-      ReopenedAnalysisStepPublication source = sourceSteps.reopen(expectedR0.publication());
-      ReopenedAnalysisStepPublication discovery = steps.reopen(expectedR1Discovery.publication());
-      ReopenedAnalysisStepPublication navigation = steps.reopen(expectedR1Navigation.publication());
+      Objects.requireNonNull(expectedPersistenceRun, "R2 run ID");
+      Objects.requireNonNull(expectedSourceReference, "R0 source");
+      Objects.requireNonNull(expectedDiscoveryReference, "R1 discovery");
+      Objects.requireNonNull(expectedNavigationReference, "R1 navigation");
+      Objects.requireNonNull(collectionControls, "R1 controls");
+      Objects.requireNonNull(persistenceControls, "R2 controls");
+      ReopenedAnalysisStepPublication source = sourceSteps.reopen(expectedSourceReference.publication());
+      ReopenedAnalysisStepPublication discovery = steps.reopen(expectedDiscoveryReference.publication());
+      ReopenedAnalysisStepPublication navigation = steps.reopen(expectedNavigationReference.publication());
       ReopenedAnalysisStepPublication persistence = steps.reopen(reference);
-      if (!source.reference().equals(expectedR0.publication())
+      if (!source.reference().equals(expectedSourceReference.publication())
           || source.reference().address().analysisStepKey()
               != AnalysisStepKey.VERIFIED_SOURCE_INVENTORY
-          || !discovery.reference().equals(expectedR1Discovery.publication())
+          || !discovery.reference().equals(expectedDiscoveryReference.publication())
           || discovery.reference().address().analysisStepKey()
               != AnalysisStepKey.APPLICATION_DISCOVERY
-          || !navigation.reference().equals(expectedR1Navigation.publication())
+          || !navigation.reference().equals(expectedNavigationReference.publication())
           || navigation.reference().address().analysisStepKey() != AnalysisStepKey.PROGRAM_GRAPHS
           || !persistence.reference().equals(reference)
-          || !reference.address().runId().equals(expectedR2)
-          || !persistence.receipt().controls().equals(r2Controls)
-          || !discovery.receipt().controls().equals(r1Controls)
-          || !navigation.receipt().controls().equals(r1Controls)
+          || !reference.address().runId().equals(expectedPersistenceRun)
+          || !persistence.receipt().controls().equals(persistenceControls)
+          || !discovery.receipt().controls().equals(collectionControls)
+          || !navigation.receipt().controls().equals(collectionControls)
           || source.reference().address().runId().equals(discovery.reference().address().runId())
           || !discovery
               .reference()
               .address()
               .runId()
               .equals(navigation.reference().address().runId())
-          || expectedR2.equals(source.reference().address().runId())
-          || expectedR2.equals(discovery.reference().address().runId())
+          || expectedPersistenceRun.equals(source.reference().address().runId())
+          || expectedPersistenceRun.equals(discovery.reference().address().runId())
           || !discovery
               .receipt()
               .upstreamAnalysisStepReferences()
@@ -158,39 +158,77 @@ public final class PersistenceMaterialReader {
     }
   }
 
+  /** Reopens the exact supported descriptor/producer pair for ontology technical support. */
+  public PersistenceMaterialIndex reopenOntologyTechnicalSupport(
+      AnalysisStepPublicationReference reference,
+      AnalysisRunId expectedPersistenceRun,
+      VerifiedSourceInventoryReference expectedSourceReference,
+      ApplicationDiscoveryReference expectedDiscoveryReference,
+      ProgramGraphsReference expectedNavigationReference,
+      ArtifactControls collectionControls,
+      ArtifactControls persistenceControls,
+      String expectedSnapshotId) {
+    try {
+      ReopenedAnalysisStepPublication source = sourceSteps.reopen(expectedSourceReference.publication());
+      ReopenedAnalysisStepPublication discovery = steps.reopen(expectedDiscoveryReference.publication());
+      ReopenedAnalysisStepPublication navigation = steps.reopen(expectedNavigationReference.publication());
+      ReopenedAnalysisStepPublication persistence = steps.reopen(reference);
+      requireTechnicalPredecessors(reference, expectedPersistenceRun, source, expectedSourceReference, discovery,
+          expectedDiscoveryReference, navigation, expectedNavigationReference, persistence, collectionControls, persistenceControls);
+      if (persistence.semanticPayloads().size() != 1) throw invalid();
+      String schema = persistence.semanticPayloads().get(0).descriptor().schemaVersion();
+      Set<String> producers;
+      if (PersistenceMaterialPublisher.SCHEMA_VERSION.equals(schema)) {
+        producers = Set.of("persistence-analysis-v2");
+      } else if (PersistenceMaterialPublisher.TECHNICAL_SCHEMA_VERSION.equals(schema)) {
+        producers = TECHNICAL_V3_PRODUCERS;
+      } else {
+        throw invalid();
+      }
+      PersistenceMaterialIndex index = reopen(reference, persistence, schema, producers);
+      if (!Objects.equals(expectedSnapshotId, index.header().sourceSnapshotId())
+          || !expectedNavigationReference.equals(index.header().navigationPublication())) throw invalid();
+      return index;
+    } catch (RuntimeException failure) {
+      if (failure instanceof IllegalArgumentException
+          && "PERSISTENCE_MATERIAL_INDEX_INVALID".equals(failure.getMessage())) throw failure;
+      throw invalid(failure);
+    }
+  }
+
   /** Reopens only the v3 technical producer, whose persisted persistence index is schema v2. */
   public PersistenceMaterialIndex reopenTechnicalV3(
       AnalysisStepPublicationReference reference,
-      AnalysisRunId expectedR2,
-      VerifiedSourceInventoryReference expectedR0,
-      ApplicationDiscoveryReference expectedR1Discovery,
-      ProgramGraphsReference expectedR1Navigation,
-      ArtifactControls r1Controls,
-      ArtifactControls r2Controls) {
+      AnalysisRunId expectedPersistenceRun,
+      VerifiedSourceInventoryReference expectedSourceReference,
+      ApplicationDiscoveryReference expectedDiscoveryReference,
+      ProgramGraphsReference expectedNavigationReference,
+      ArtifactControls collectionControls,
+      ArtifactControls persistenceControls) {
     try {
       Objects.requireNonNull(reference, "persistence publication");
-      Objects.requireNonNull(expectedR2, "R2 run ID");
-      Objects.requireNonNull(expectedR0, "R0 source");
-      Objects.requireNonNull(expectedR1Discovery, "R1 discovery");
-      Objects.requireNonNull(expectedR1Navigation, "R1 navigation");
-      Objects.requireNonNull(r1Controls, "R1 controls");
-      Objects.requireNonNull(r2Controls, "R2 controls");
-      ReopenedAnalysisStepPublication source = sourceSteps.reopen(expectedR0.publication());
-      ReopenedAnalysisStepPublication discovery = steps.reopen(expectedR1Discovery.publication());
-      ReopenedAnalysisStepPublication navigation = steps.reopen(expectedR1Navigation.publication());
+      Objects.requireNonNull(expectedPersistenceRun, "R2 run ID");
+      Objects.requireNonNull(expectedSourceReference, "R0 source");
+      Objects.requireNonNull(expectedDiscoveryReference, "R1 discovery");
+      Objects.requireNonNull(expectedNavigationReference, "R1 navigation");
+      Objects.requireNonNull(collectionControls, "R1 controls");
+      Objects.requireNonNull(persistenceControls, "R2 controls");
+      ReopenedAnalysisStepPublication source = sourceSteps.reopen(expectedSourceReference.publication());
+      ReopenedAnalysisStepPublication discovery = steps.reopen(expectedDiscoveryReference.publication());
+      ReopenedAnalysisStepPublication navigation = steps.reopen(expectedNavigationReference.publication());
       ReopenedAnalysisStepPublication persistence = steps.reopen(reference);
       requireTechnicalPredecessors(
           reference,
-          expectedR2,
+          expectedPersistenceRun,
           source,
-          expectedR0,
+          expectedSourceReference,
           discovery,
-          expectedR1Discovery,
+          expectedDiscoveryReference,
           navigation,
-          expectedR1Navigation,
+          expectedNavigationReference,
           persistence,
-          r1Controls,
-          r2Controls);
+          collectionControls,
+          persistenceControls);
       return reopen(
           reference,
           persistence,
@@ -207,33 +245,33 @@ public final class PersistenceMaterialReader {
 
   private static void requireTechnicalPredecessors(
       AnalysisStepPublicationReference reference,
-      AnalysisRunId expectedR2,
+      AnalysisRunId expectedPersistenceRun,
       ReopenedAnalysisStepPublication source,
-      VerifiedSourceInventoryReference expectedR0,
+      VerifiedSourceInventoryReference expectedSourceReference,
       ReopenedAnalysisStepPublication discovery,
-      ApplicationDiscoveryReference expectedR1Discovery,
+      ApplicationDiscoveryReference expectedDiscoveryReference,
       ReopenedAnalysisStepPublication navigation,
-      ProgramGraphsReference expectedR1Navigation,
+      ProgramGraphsReference expectedNavigationReference,
       ReopenedAnalysisStepPublication persistence,
-      ArtifactControls r1Controls,
-      ArtifactControls r2Controls) {
-    if (!source.reference().equals(expectedR0.publication())
+      ArtifactControls collectionControls,
+      ArtifactControls persistenceControls) {
+    if (!source.reference().equals(expectedSourceReference.publication())
         || source.reference().address().analysisStepKey()
             != AnalysisStepKey.VERIFIED_SOURCE_INVENTORY
-        || !discovery.reference().equals(expectedR1Discovery.publication())
+        || !discovery.reference().equals(expectedDiscoveryReference.publication())
         || discovery.reference().address().analysisStepKey()
             != AnalysisStepKey.APPLICATION_DISCOVERY
-        || !navigation.reference().equals(expectedR1Navigation.publication())
+        || !navigation.reference().equals(expectedNavigationReference.publication())
         || navigation.reference().address().analysisStepKey() != AnalysisStepKey.PROGRAM_GRAPHS
         || !persistence.reference().equals(reference)
-        || !reference.address().runId().equals(expectedR2)
-        || !persistence.receipt().controls().equals(r2Controls)
-        || !discovery.receipt().controls().equals(r1Controls)
-        || !navigation.receipt().controls().equals(r1Controls)
+        || !reference.address().runId().equals(expectedPersistenceRun)
+        || !persistence.receipt().controls().equals(persistenceControls)
+        || !discovery.receipt().controls().equals(collectionControls)
+        || !navigation.receipt().controls().equals(collectionControls)
         || source.reference().address().runId().equals(discovery.reference().address().runId())
         || !discovery.reference().address().runId().equals(navigation.reference().address().runId())
-        || expectedR2.equals(source.reference().address().runId())
-        || expectedR2.equals(discovery.reference().address().runId())
+        || expectedPersistenceRun.equals(source.reference().address().runId())
+        || expectedPersistenceRun.equals(discovery.reference().address().runId())
         || !discovery.receipt().upstreamAnalysisStepReferences().equals(List.of(source.reference()))
         || !navigation
             .receipt()

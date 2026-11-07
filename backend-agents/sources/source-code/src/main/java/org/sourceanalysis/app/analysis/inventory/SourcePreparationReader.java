@@ -48,6 +48,19 @@ public final class SourcePreparationReader {
    * later.
    */
   public SavedSourcePreparation reopen(AnalysisStepPublicationReference reportReference) {
+    return reopenAuthenticated(reportReference, ContentVerification.ALL_CONTENT);
+  }
+
+  /**
+   * Authenticates the complete publication and inventory without opening source bodies. Consumers
+   * must separately verify every body they use; this does not verify unselected source content.
+   */
+  public SavedSourcePreparation reopenMetadata(AnalysisStepPublicationReference reportReference) {
+    return reopenAuthenticated(reportReference, ContentVerification.METADATA_ONLY);
+  }
+
+  private SavedSourcePreparation reopenAuthenticated(
+      AnalysisStepPublicationReference reportReference, ContentVerification verification) {
     String check = "report reference";
     try {
       if (reportReference == null
@@ -65,8 +78,12 @@ public final class SourcePreparationReader {
       check = "publisher module receipt";
       ReopenedModulePublication publisher =
           modules.reopen(provenance.publisherSpecificationModuleReference());
-      if (!"v3".equals(publisher.receipt().moduleVersion())
-          || !publisher.reference().equals(provenance.publisherSpecificationModuleReference())
+      var format = SourcePreparationPublisher.PublicationFormat.forProducer(
+          publisher.receipt().moduleVersion());
+      if (format != SourcePreparationPublisher.PublicationFormat.LEGACY_PREPARED_SOURCE
+          && !SourcePreparationPublisher.semanticPolicies(json).reference()
+              .equals(publisher.receipt().controls().artifactPolicyRegistryRef())) throw invalid();
+      if (!publisher.reference().equals(provenance.publisherSpecificationModuleReference())
           || publisher.receipt().status() != report.receipt().status()
           || !publisher.receipt().gapRefs().equals(report.receipt().gapRefs())) {
         throw invalid();
@@ -76,25 +93,31 @@ public final class SourcePreparationReader {
       verifyPayload(
           payloads.get("source-input.json"),
           SourcePreparationPublisher.INPUT_TYPE,
-          SourcePreparationPublisher.INPUT_SCHEMA);
+          format.schemaFor(SourcePreparationPublisher.INPUT_TYPE));
       verifyPayload(
           payloads.get("source-inventory.jsonl"),
           SourcePreparationPublisher.INVENTORY_TYPE,
-          SourcePreparationPublisher.INVENTORY_SCHEMA);
+          format.schemaFor(SourcePreparationPublisher.INVENTORY_TYPE));
       verifyPayload(
           payloads.get("source-issues.jsonl"),
           SourcePreparationPublisher.ISSUES_TYPE,
-          SourcePreparationPublisher.ISSUES_SCHEMA);
+          format.schemaFor(SourcePreparationPublisher.ISSUES_TYPE));
       verifyPayload(
           payloads.get("source-preparation-result.json"),
           SourcePreparationPublisher.RESULT_TYPE,
-          SourcePreparationPublisher.RESULT_SCHEMA);
+          format.schemaFor(SourcePreparationPublisher.RESULT_TYPE));
       ObjectNode input = object(payloads.get("source-input.json"));
       ObjectNode result = object(payloads.get("source-preparation-result.json"));
       String sourceVersionId = text(input, "sourceVersionId");
       check = "private archive";
       PreparedSourceArchive.StoredCapture stored =
-          archive.reopen(org.sourceanalysis.app.artifact.ArtifactId.parse(sourceVersionId));
+          switch (verification) {
+            case ALL_CONTENT ->
+                archive.reopen(org.sourceanalysis.app.artifact.ArtifactId.parse(sourceVersionId));
+            case METADATA_ONLY ->
+                archive.reopenMetadata(
+                    org.sourceanalysis.app.artifact.ArtifactId.parse(sourceVersionId));
+          };
       check = "saved controls and receipt gaps";
       boolean safelyRegistered =
           stored.assessment().readiness() != SourcePreparationReadiness.BLOCKED;
@@ -131,24 +154,30 @@ public final class SourcePreparationReader {
       }
       check = "private M1/M2 publication links";
       PreparedSourceArchive.PublicationLinks links =
-          archive.reopenPublicationLinks(stored.sourceVersionId(), reportReference.address());
+          switch (verification) {
+            case ALL_CONTENT ->
+                archive.reopenPublicationLinks(stored.sourceVersionId(), reportReference.address());
+            case METADATA_ONLY ->
+                archive.reopenPublicationLinksMetadata(
+                    stored.sourceVersionId(), reportReference.address());
+          };
       check = "M1 receipt";
       ReopenedModulePublication m1 = modules.reopen(links.requestAdmission());
       check = "M2 receipt";
       ReopenedModulePublication m2 = modules.reopen(links.sourceIndex());
       check = "M1/M2/M3 publication closure";
       verifyPrerequisiteModules(
-          reportReference, report, publisher, links, m1, m2, stored, safelyRegistered);
+          reportReference, report, publisher, links, m1, m2, stored, safelyRegistered, format);
       check = "saved standalone payload projections";
       verifyStandaloneProjection(
           input,
           SourcePreparationPublisher.INPUT_TYPE,
-          SourcePreparationPublisher.INPUT_SCHEMA,
+          format.schemaFor(SourcePreparationPublisher.INPUT_TYPE),
           SourcePreparationPublisher.inputBody(stored));
       verifyStandaloneProjection(
           result,
           SourcePreparationPublisher.RESULT_TYPE,
-          SourcePreparationPublisher.RESULT_SCHEMA,
+          format.schemaFor(SourcePreparationPublisher.RESULT_TYPE),
           SourcePreparationPublisher.resultBody(stored));
       check = "saved JSONL payload projections";
       requireJsonlProjection(
@@ -227,7 +256,8 @@ public final class SourcePreparationReader {
       ReopenedModulePublication m1,
       ReopenedModulePublication m2,
       PreparedSourceArchive.StoredCapture stored,
-      boolean safelyRegistered) {
+      boolean safelyRegistered,
+      SourcePreparationPublisher.PublicationFormat format) {
     AnalysisStepModuleAddress m1Address = moduleAddress(reportReference, 1, "request-admission");
     AnalysisStepModuleAddress m2Address = moduleAddress(reportReference, 2, "source-index");
     AnalysisStepModuleAddress m3Address = moduleAddress(reportReference, 3, "publish");
@@ -246,13 +276,13 @@ public final class SourcePreparationReader {
         stored.controls(),
         ModuleCompletionStatus.SUCCEEDED,
         List.of(),
-        m1Upstream);
+        m1Upstream, format.producer());
     ArtifactReference m1Payload =
         requireModulePayload(
             m1,
             "admitted-source-request.json",
             SourcePreparationPublisher.ADMITTED_TYPE,
-            SourcePreparationPublisher.ADMITTED_SCHEMA,
+            format.schemaFor(SourcePreparationPublisher.ADMITTED_TYPE),
             SourcePreparationPublisher.admittedBody(stored.request(), stored));
 
     List<ArtifactReference> m2Upstream =
@@ -266,13 +296,13 @@ public final class SourcePreparationReader {
         stored.controls(),
         report.receipt().status(),
         report.receipt().gapRefs(),
-        m2Upstream);
+        m2Upstream, format.producer());
     ArtifactReference m2Payload =
         requireModulePayload(
             m2,
             "verified-source-index.json",
             SourcePreparationPublisher.INDEX_TYPE,
-            SourcePreparationPublisher.INDEX_SCHEMA,
+            format.schemaFor(SourcePreparationPublisher.INDEX_TYPE),
             SourcePreparationPublisher.indexBody(m1Payload, stored, safelyRegistered));
 
     requireModuleReceipt(
@@ -282,7 +312,7 @@ public final class SourcePreparationReader {
         stored.controls(),
         report.receipt().status(),
         report.receipt().gapRefs(),
-        sortedReferences(List.of(m1Payload, m2Payload)));
+        sortedReferences(List.of(m1Payload, m2Payload)), format.producer());
     if (!reportReference.address().equals(links.reportAddress())) {
       throw invalid();
     }
@@ -304,9 +334,10 @@ public final class SourcePreparationReader {
       org.sourceanalysis.app.artifact.ArtifactControls expectedControls,
       ModuleCompletionStatus expectedStatus,
       List<String> expectedGaps,
-      List<ArtifactReference> expectedUpstream) {
+      List<ArtifactReference> expectedUpstream,
+      String expectedProducer) {
     if (!publication.reference().equals(expectedReference)
-        || !"v3".equals(publication.receipt().moduleVersion())
+        || !expectedProducer.equals(publication.receipt().moduleVersion())
         || !expectedAddress.equals(publication.receipt().address())
         || !expectedReference
             .moduleArtifactRoot()
@@ -478,5 +509,10 @@ public final class SourcePreparationReader {
 
   private static IllegalArgumentException invalid() {
     return new IllegalArgumentException("prepared source publication cannot be reopened");
+  }
+
+  private enum ContentVerification {
+    ALL_CONTENT,
+    METADATA_ONLY
   }
 }

@@ -2,6 +2,21 @@
 
 状态：2026-09-26，本轮准备记录、请求、身份、普通目录/固定Git读取、v3四文件发布/严格重开、具名刷新/排除、请求v3、输出v7及准备版只读源码视图已实现并通过直接测试。`repository-run-config-v4` 来源选择及 Step05/M10 新执行门禁已接线：历史材料由实际 Step01 publication 的元数据身份提供 LEGACY basis；旧材料在 `PREPARED_SOURCE` 下因缺准备版材料级来源及有效排除证明而拒绝。真实发布/重开fixture证明排除的Java/XML不进入Java项目及持久化请求/视图。最终定向168/168、质量BUILD SUCCESS；资源上限仅允许NEW全范围恢复，3项新增测试通过；不宣称跨版本材料复用或从准备版直接生产新Step05材料。本文是字段和状态的唯一 owner；[模块设计](README.md)定义算法，[命令设计](cli-and-skill.md)定义用户操作。
 
+## 语义发布合同
+
+源码准备保留 `source-preparation-config-v1` 及其原生产者、文件、策略和摘要。显式 `source-preparation-config-with-readiness-and-exclusions` 选择 `SourcePreparationPublisher.PublicationFormat.VERIFIED_SOURCE_WITH_READINESS_AND_EXCLUSIONS`，采用独立 canonical 策略和生产者 `verified-source-with-readiness-and-exclusions`。新策略与旧策略分别核验，未知生产者或混用文件格式拒绝。
+
+| 角色 | 语义格式 |
+| --- | --- |
+| 准备输入 | `prepared-source-input` |
+| 冻结文件清单 | `prepared-source-inventory` |
+| 问题清单 | `prepared-source-issues` |
+| 准备状态 | `prepared-source-readiness` |
+| 已接纳请求 | `admitted-prepared-source-request` |
+| 已核源码索引 | `verified-prepared-source-index` |
+
+四个公开文件、三个内部模块地址、源码 blob、排除规则和能力状态继续按原流程产生。Reader 根据已核发布者选择准确格式，再核每份载荷、来源归档、三个模块及控制摘要。后继仍使用准确 `PreparedSourceReference` 与已选来源范围，不从名称猜测新旧。此分支的接线和定向验证状态见[语义命名执行记录](../../../progress/semantic-naming-production-execution.md)。
+
 ## 1. 三个不同的问题
 
 结果必须分别回答：
@@ -160,7 +175,8 @@
 
 组合捕获服务在创建暂存目录之前检查源码和输出目录不能重叠。不能先在客户目录中建立暂存文件，再靠 reader 的后续检查拒绝该配置。
 
-### 6.2 v3 模块载荷和真实工具身份
+<a id="62-v3-模块载荷和真实工具身份"></a>
+### 6.2 准备载荷与真实工具身份
 
 以下是已实现的新写合同。三个模块沿用 Step01 的地址和单一 canonical store：M1 `request-admission` 的 `admitted-source-request.json` 使用既有 artifact type `VERIFIED_SOURCE_INVENTORY_ADMITTED_SOURCE_REQUEST` 和新 schema `verified-source-inventory-admitted-source-request-v3`；M2 `source-index` 的 `verified-source-index.json` 使用既有 type `VERIFIED_SOURCE_INVENTORY_VERIFIED_SOURCE_INDEX` 和新 schema `verified-source-inventory-verified-source-index-v3`。两者均为标准 `MODULE_ARTIFACT_JSON` envelope、producer `moduleVersion=v3`。旧 v2 schema、字段和字节不改。
 
@@ -240,6 +256,12 @@ scope/readiness和来源ref贯通ApplicationProfile的透传、JavaCodeIndex的s
 
 已接通的最小只读入口是 `analysis.inventory.PreparedVerifiedSourceTextReader(SourcePreparationReader, PreparedSourceArchive)` 实现既有 `VerifiedSourceTextReader.reopen(VerifiedSourceInventoryReference)`，但只接受准确的 v3 准备发布引用。它从 `SourcePreparationReader.reopen` 取得已核验结果，仅在 `READY` 或 `READY_WITH_EXCLUSIONS` 时逐条打开 `VERIFIED_TEXT` 的冻结 blob，按上表构造 `VerifiedSourceTextSet`；`EXCLUDED_BY_USER` 即使历史条目保留 `blobRef` 也不得进入 documents。既有 `PersistedVerifiedSourceTextReader` 继续只读准确 v2，不按字段缺失猜分支。`VerifiedSourceTextDocument.gitMode` 对普通目录为 null，只有 Git 来源可为 `100644/100755`；不为普通目录伪造 Git mode。调用方须在选择具体 reader 和建立项目、Provider 前执行来源绑定检查；只读 reader 本身不能从待消费材料反推 expected。
 
+当前记录纠正的定向读取增量已实现：`PreparedVerifiedSourceTextReader.reopen(VerifiedSourceInventoryReference, List<String> selectedRelativePaths)` 接受非空、无重复的准确已登记相对路径，不做 glob、目录展开或路径别名归一化。所有选择先与完整已认证 inventory 匹配；缺项、排除、非文本或重复选择整体拒绝。返回 documents 只含选中文本，按无符号 UTF-8 路径排序；snapshot、scope、repositoryCompletionEligible、descriptor refs 和 controls 保持完整来源的原值，因此 scope/eligible 描述来源 inventory，不证明该次 documents 覆盖全库。
+
+为避免定向读取仍核全库正文，新增明确命名的内部跨包接缝 `SourcePreparationReader.reopenMetadata(reportReference)` 与 `PreparedSourceArchive.reopenMetadata(sourceVersionId)`；私有 prerequisite links 由 `archive.reopenPublicationLinksMetadata(sourceVersionId, reportAddress)` 沿相同元数据边界认证。Reader 与完整 reopen 共用全部 M1→M2→M3→Step、私有事实/manifest、source identity、inventory 投影和 controls 核验，仅不遍历 blob；archive 元数据入口不表示全库正文已核。只有选中条目再经现有 `archive.open` 完整核对登记身份、长度及 SHA-256、严格 UTF-8 后返回正文；未选正文读取为零。原 `reopen` 的全正文核验及失败语义保持。这些明确入口不增加 Agent/CLI、wire、模型调用或来源扫描能力。
+
+直接验证由 `SourcePreparationRevisionTest` 的三个选读用例及既有 exclusion closure 用例覆盖：未选 blob 删除后，准确选读保持可用，完整重开仍拒绝；所选内容 hash、私有 manifest 或 prerequisite links 损坏均拒绝，排除范围及全部来源 refs/controls 保持。它们不证明未选正文完整，也不代替调用方的完整来源绑定检查。
+
 为免只读入口猜测 payload 身份，新的内部 `SavedSourcePreparation` 另携带不可空的 `PreparedSourcePublicationFacts`：准确 `capabilityProfileRef`、四文件中 `source-inventory.jsonl` 和 `source-preparation-result.json` 的 descriptor refs、以及已核验 receipt controls。Publisher 从刚安装的真实 descriptors/私有 controls 构造，Reader 从严格重开的四文件 descriptors/receipt 和已核验私有 refs 构造；两侧一致性由现有 strict reopen 核验。它不新增正式文件或外部 wire。Prepared reader只消费这些已核验 facts，不重新打开未经验证的目录或根据文件名自己计算引用。
 
 未来技术运行的工具/profile controls仍由技术运行配置产生，不要求等于准备工具controls；比较的是各准确上游引用及其owner的真实controls，不替换历史controls。本轮用fixture验证这些Java消费者的适配；不启动客户技术分析、不新增后续CLI或悄悄改变现有plan-materials执行范围。
@@ -265,3 +287,9 @@ scope/readiness和来源ref贯通ApplicationProfile的透传、JavaCodeIndex的s
 人类输出必须与结构化值一致：“检查结束；99个文本文件可用，1个文件无法读取；报告已保存，尚不能把这份范围交给后续分析。可以修复后重新准备该文件，或明确排除。”不能写“全部成功”或仅写FAILED。
 
 自动化必须验证完整wire而非仅此投影；hash/fileId均由fixture真实字节计算。
+
+语义配置的 `policyRegistry` 仍使用现有 policy-set 输入合同。配套文件为 `tools/repository-run/prepared-source-with-readiness-and-exclusions-policy-set.json`，由现有 CLI 适配器生成的规范注册表必须与内置语义策略摘要完全一致。不能把规范注册表文档当作 policy-set 传入。
+
+语义准备格式的直接回归还在删除原目录后启动独立 Java 进程，通过正式 CLI 读取 readiness。该断言核对保存结果，既不依赖原目录，也不复用写入进程中的对象。
+
+技术下游按已经认证的源码准备收据及准确策略拥有者选择 inventory/readiness 格式。应用发现和 Java 索引发布分别核对同一准备引用的实物，旧格式只匹配原字段，语义格式只匹配命名字段。格式选择辅助方法不授予来源权限；同源准备 Reader、原收据、上游绑定与摘要核验继续执行。该交接由同一无客户工具 CLI 夹具覆盖两种格式。

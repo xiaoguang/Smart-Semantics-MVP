@@ -653,6 +653,145 @@ class SourcePreparationRevisionTest {
   }
 
   @Test
+  void reopensOnlySelectedPreparedTextAndKeepsCompleteInventoryBasis() throws Exception {
+    Path sourceRoot = Files.createDirectory(temporaryDirectory.resolve("selected-text-source"));
+    byte[] selectedBytes = "class Selected { int value = 7; }\n".getBytes(StandardCharsets.UTF_8);
+    write(sourceRoot, "src/Selected.java", selectedBytes);
+    write(sourceRoot, "src/Unselected.java", "class Unselected {}\n");
+    try (RevisionFixture fixture =
+        new RevisionFixture(temporaryDirectory.resolve("selected-text-output"), true)) {
+      SavedSourcePreparation saved = fixture.seedDirectory(sourceRoot);
+      VerifiedSourceInventoryReference reference =
+          new VerifiedSourceInventoryReference(saved.reportReference());
+      PreparedVerifiedSourceTextReader reader =
+          new PreparedVerifiedSourceTextReader(fixture.reader, fixture.archive);
+      VerifiedSourceTextSet complete = reader.reopen(reference);
+      assertThat(complete.documents()).hasSize(2);
+      deleteTree(sourceRoot);
+      SourceEntry unselected = entry(saved, "src/Unselected.java");
+      Path unselectedBlob =
+          fixture.archiveRoot
+              .resolve(saved.sourceVersionReference().sourceVersionId().value())
+              .resolve("blobs")
+              .resolve(unselected.blobRef().sha256().value());
+      Files.delete(unselectedBlob);
+
+      VerifiedSourceTextSet selected =
+          reader.reopen(reference, List.of("src/Selected.java"));
+
+      assertThat(selected.documents()).hasSize(1);
+      assertThat(selected.documents().get(0).path()).isEqualTo("src/Selected.java");
+      assertThat(selected.documents().get(0).fileId())
+          .isEqualTo(entry(saved, "src/Selected.java").fileId());
+      assertThat(selected.documents().get(0).rawUtf8().copyToByteArray()).isEqualTo(selectedBytes);
+      assertThat(selected.snapshotId()).isEqualTo(complete.snapshotId());
+      assertThat(selected.inventoryScopeKind()).isEqualTo("COMPLETE_CAPTURE");
+      assertThat(selected.repositoryCompletionEligible()).isTrue();
+      assertThat(selected.capabilityProfileRef()).isEqualTo(complete.capabilityProfileRef());
+      assertThat(selected.sourceInventoryRef()).isEqualTo(complete.sourceInventoryRef());
+      assertThat(selected.verifiedSnapshotRef()).isEqualTo(complete.verifiedSnapshotRef());
+      assertThat(selected.controls()).isEqualTo(complete.controls());
+      assertThatThrownBy(() -> reader.reopen(reference)).isInstanceOf(IllegalArgumentException.class);
+      fixture.assertNoOriginAccess();
+    }
+  }
+
+  @Test
+  void selectedPreparedTextRejectsInvalidSelectionsAndPreservesExclusionScope() throws Exception {
+    Path sourceRoot = Files.createDirectory(temporaryDirectory.resolve("selected-scope-source"));
+    write(sourceRoot, "src/Z.java", "class Z {}\n");
+    write(sourceRoot, "src/A.java", "class A {}\n");
+    write(sourceRoot, "src/Excluded.java", "class Excluded {}\n");
+    write(sourceRoot, "assets/image.bin", new byte[] {0, (byte) 0xff, 1});
+    try (RevisionFixture fixture =
+        new RevisionFixture(temporaryDirectory.resolve("selected-scope-output"), true)) {
+      SavedSourcePreparation base = fixture.seedDirectory(sourceRoot);
+      SourcePreparationTarget exclusion = fileTarget("src/Excluded.java");
+      SavedSourcePreparation saved =
+          fixture.prepare(
+              fixture.request(
+                  SourcePreparationOperation.EXCLUDE,
+                  base.request().origin(),
+                  base.sourceVersionReference(),
+                  List.of(exclusion),
+                  List.of(),
+                  List.of(exclusion)));
+      VerifiedSourceInventoryReference reference =
+          new VerifiedSourceInventoryReference(saved.reportReference());
+      PreparedVerifiedSourceTextReader reader =
+          new PreparedVerifiedSourceTextReader(fixture.reader, fixture.archive);
+      assertThat(entry(saved, "assets/image.bin").disposition())
+          .isEqualTo(SourceEntry.Disposition.VERIFIED_MEDIA);
+      VerifiedSourceTextSet selected = reader.reopen(reference, List.of("src/Z.java", "src/A.java"));
+      assertThat(selected.documents().stream().map(document -> document.path()).toList())
+          .containsExactly("src/A.java", "src/Z.java");
+      assertThat(selected.inventoryScopeKind()).isEqualTo("BOUNDED_PATH_SET");
+      assertThat(selected.repositoryCompletionEligible()).isFalse();
+      assertThat(selected.sourceInventoryRef())
+          .isEqualTo(saved.publicationFacts().sourceInventoryRef());
+      for (List<String> invalidSelection :
+          List.of(
+              List.<String>of(),
+              List.of("src/A.java", "src/A.java"),
+              List.of("src/Missing.java"),
+              List.of("src/A.java", "src/Excluded.java"),
+              List.of("assets/image.bin"),
+              List.of("src"),
+              List.of("src/./A.java"),
+              List.of("src/*.java"),
+              java.util.Arrays.asList((String) null))) {
+        assertThatThrownBy(() -> reader.reopen(reference, invalidSelection))
+            .as("invalid exact selection: %s", invalidSelection)
+            .isInstanceOf(IllegalArgumentException.class);
+      }
+      assertThatThrownBy(() -> reader.reopen(reference, null))
+          .isInstanceOf(IllegalArgumentException.class);
+      fixture.assertNoOriginAccess();
+    }
+  }
+
+  @Test
+  void selectedPreparedTextRejectsChangedSelectedBodyAndMetadata() throws Exception {
+    Path sourceRoot = Files.createDirectory(temporaryDirectory.resolve("selected-integrity-source"));
+    byte[] originalBytes = "class A {}\n".getBytes(StandardCharsets.UTF_8);
+    write(sourceRoot, "src/A.java", originalBytes);
+    try (RevisionFixture fixture =
+        new RevisionFixture(temporaryDirectory.resolve("selected-integrity-output"), true)) {
+      SavedSourcePreparation saved = fixture.seedDirectory(sourceRoot);
+      VerifiedSourceInventoryReference reference =
+          new VerifiedSourceInventoryReference(saved.reportReference());
+      PreparedVerifiedSourceTextReader reader =
+          new PreparedVerifiedSourceTextReader(fixture.reader, fixture.archive);
+      Path archiveDirectory =
+          fixture.archiveRoot.resolve(saved.sourceVersionReference().sourceVersionId().value());
+      Path selectedBlob =
+          archiveDirectory.resolve("blobs").resolve(entry(saved, "src/A.java").sha256().value());
+      Files.writeString(selectedBlob, "class B {}\n", StandardCharsets.UTF_8);
+      assertThat(fixture.reader.reopenMetadata(saved.reportReference()).result())
+          .isEqualTo(saved.result());
+      assertThatThrownBy(() -> reader.reopen(reference, List.of("src/A.java")))
+          .isInstanceOf(IllegalArgumentException.class);
+      Files.write(selectedBlob, originalBytes);
+      assertThat(reader.reopen(reference, List.of("src/A.java")).documents()).hasSize(1);
+
+      Path manifest = archiveDirectory.resolve("facts").resolve("source-snapshot-manifest.json");
+      byte[] originalManifest = Files.readAllBytes(manifest);
+      Files.writeString(manifest, "{}", StandardCharsets.UTF_8);
+      assertThatThrownBy(() -> reader.reopen(reference, List.of("src/A.java")))
+          .isInstanceOf(IllegalArgumentException.class);
+      Files.write(manifest, originalManifest);
+      Path linksDirectory = archiveDirectory.resolve("publication-links");
+      try (var links = Files.walk(linksDirectory)) {
+        Path link = links.filter(Files::isRegularFile).findFirst().orElseThrow();
+        Files.delete(link);
+      }
+      assertThatThrownBy(() -> reader.reopen(reference, List.of("src/A.java")))
+          .isInstanceOf(IllegalArgumentException.class);
+      fixture.assertNoOriginAccess();
+    }
+  }
+
+  @Test
   void offlineExclusionMakesGoodInheritedFileReadableAndLeavesProblemBaseUnchanged()
       throws Exception {
     Path sourceRoot = Files.createDirectory(temporaryDirectory.resolve("read-closure-source"));

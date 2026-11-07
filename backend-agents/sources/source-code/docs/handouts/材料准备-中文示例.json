@@ -1,0 +1,350 @@
+{
+  "主题": "材料准备：为单据保存业务备齐了什么",
+  "说明": "从真实入口材料整理。保留前端、Controller、Service、MyBatis、SQL、字段和原文位置；材料线索与业务识别结论分开。",
+  "输入": [
+    "固定版本的前后端源码",
+    "页面、请求和后端入口目录",
+    "Java方法及调用索引",
+    "数据库映射文件和查询、写入语句"
+  ],
+  "准备结果": {
+    "入口用途": "接收单据主信息和商品明细，交给后端保存。",
+    "主信息": "以一组数据提交单据字段。",
+    "明细": "以另一组数据提交商品行。",
+    "业务范围": "这是多种单据共用的保存入口，需要结合具体页面和提交的业务类型区分用途。"
+  },
+  "页面材料": [
+    {
+      "页面": "采购订单",
+      "已经提供": [
+        "采购订单主信息和商品明细的提交代码",
+        "选择请购单的入口",
+        "来源商品、来源明细标识和剩余数量的回填代码"
+      ],
+      "可交给模型核对": "订单如何承接请购需求，来源信息如何随保存请求传到后端。"
+    },
+    {
+      "页面": "采购入库",
+      "已经提供": [
+        "采购入库主信息和商品明细的提交代码",
+        "选择采购订单的入口",
+        "供应商、来源单号、未完成商品明细、账户和仓库的回填代码"
+      ],
+      "可交给模型核对": "入库如何承接订单，商品、数量和仓库如何进入本次保存。"
+    },
+    {
+      "页面": "请购单",
+      "已经提供": [
+        "可能调用该保存入口的请求线索"
+      ],
+      "材料边界": "这份入口材料没有收齐请购页面自身的表单原文和独立页面上下文，不能据此声称完整请购用途已经准备好。"
+    }
+  ],
+  "后端材料": [
+    {
+      "用途": "保存单据主信息",
+      "已经提供": "解析主信息，检查重复提交、重复编号、来源编号和适用的账户条件，设置创建人、时间和默认状态，保存主单后交给明细方法。"
+    },
+    {
+      "用途": "保存商品明细",
+      "已经提供": "解析商品，处理数量和单位，按具体单据条件检查仓库、序列号、批号及来源数量，保存明细并调用后续处理。",
+      "阅读重点": "共享方法包含多种业务分支，不能把所有库存、价格和状态处理都套到每一种单据。"
+    },
+    {
+      "用途": "防止重复提交",
+      "已经提供": "按登录用户和单据编号检查短时间内的重复提交。"
+    }
+  ],
+  "数据库材料": {
+    "已经提供": [
+      "单据主表的新增和查询",
+      "商品明细的删除、查询和批量新增",
+      "商品扩展、序列号、系统配置和用户相关语句"
+    ],
+    "保留内容": "原始映射文件、动态条件、参数和语句原文。",
+    "材料边界": "部分动态和批量语句没有完成结构解析；方法到数据库语句的对应仍有候选，不能视为已经确认的运行时调用。"
+  },
+  "留给第一次阅读的问题": {
+    "本体": "这些页面分别处理什么业务对象，怎样区分它们？",
+    "关系": "来源选择、回填和保存是否共同支持具体对象之间的联系？",
+    "属性": "哪些字段属于主单，哪些属于商品明细？",
+    "基础量与指标": "数量、金额从哪里来，按什么范围计算，怎样区分本次量和累计量？",
+    "维度": "可以按商品、仓库、日期等哪些角度查询？具体依据在哪里？",
+    "规则": "什么条件允许、拒绝或改变处理，分别适用于哪种业务？"
+  },
+  "来源": "材料保留冻结源码版本、文件位置、行号和原文，后续结论可以回查。",
+  "尚未确认": [
+    "页面请求的基地址由运行时配置产生；这份材料里的页面到后端联系仍是候选，不能说全部已经确认。",
+    "部分方法调用无法完整展开，部分数据库语句尚未完成结构解析。",
+    "这是一份入口材料的节选说明，不代表所有业务材料都已齐全。"
+  ],
+  "调用链": [
+    {
+      "阶段": "前端表单校验",
+      "方法": "JEditableTableMixin.handleOk()",
+      "调用": [
+        "getAllTable()",
+        "validateFormAndTables(this.form,tables)",
+        "classifyIntoFormData(allValues)",
+        "request(formData)"
+      ],
+      "位置": "JEditableTableMixin.js:129-149"
+    },
+    {
+      "阶段": "前端组装和发送",
+      "方法": "classifyIntoFormData → JEditableTableMixin.request(formData)",
+      "载荷": "{info: JSON.stringify(billMain), rows: JSON.stringify(detailArr)}",
+      "调用": "httpAction(url,formData,method) → axios({url,method,data:parameter})",
+      "条件": "无model.id用this.url.add和post；有id改用this.url.edit和put。本例后端入口为新增。",
+      "位置": "JEditableTableMixin.js:95-113；manage.js:25-31",
+      "边界": "最终基地址由运行时配置决定，跨端HTTP对应仍为候选；包装函数及其参数是真实已保存内容。"
+    },
+    {
+      "阶段": "Controller接收",
+      "接口": "POST /depotHead/addDepotHeadAndDetail",
+      "方法": "DepotHeadController.addDepotHeadAndDetail(body,request)",
+      "参数": [
+        "body.getInfo() → beanJson",
+        "body.getRows() → rows"
+      ],
+      "调用": "depotHeadService.addDepotHeadAndDetail(beanJson,rows,request)",
+      "位置": "DepotHeadController.java:606-621"
+    },
+    {
+      "阶段": "主单Service",
+      "方法": "DepotHeadService.addDepotHeadAndDetail(beanJson,rows,request)",
+      "解析": "JSONObject.parseObject(beanJson,DepotHead.class) → depotHead",
+      "调用": [
+        "checkExistByRedis(userInfo,depotHead)",
+        "checkIsBillNumberExist(0L,depotHead.getNumber())",
+        "depotHeadMapper.insertSelective(depotHead)",
+        "depotHeadMapper.selectByExample(dhExample)",
+        "depotItemService.saveDetials(rows,headId,\"add\",null,request)"
+      ],
+      "条件": "dhExample按单号且排除已删除主单；查回首条id作为headId。插入前还有来源互斥、账户、金额等条件。",
+      "位置": "DepotHeadService.java:1204-1312",
+      "事务": "方法声明@Transactional；未执行数据库事务验证。"
+    },
+    {
+      "阶段": "明细Service",
+      "方法": "DepotItemService.saveDetials(rows,headerId,actionType,preDepotHead,request)",
+      "本入口参数": "rows,headId,\"add\",null,request",
+      "调用": [
+        "depotHeadMapper.selectByPrimaryKey(headerId)",
+        "deleteOrCancelSerialNumber(actionType,depotHead,headerId)",
+        "deleteDepotItemHeadId(headerId)",
+        "materialExtendService.getInfoByBarCode(barCode)",
+        "depotItemMapperEx.batchInsert(depotItemList)"
+      ],
+      "字段": [
+        "headerId → DepotItem.headerId",
+        "barCode → 查询MaterialExtend → materialId、materialExtendId",
+        "operNumber和unit → operNumber、materialUnit、basicNumber",
+        "linkId → DepotItem.linkId"
+      ],
+      "位置": "DepotItemService.java:380-738"
+    },
+    {
+      "阶段": "MyBatis与SQL",
+      "主表": "DepotHeadMapper.insertSelective(DepotHead record) → DepotHeadMapper.xml#insertSelective → insert into jsh_depot_head",
+      "明细": "DepotItemMapperEx.batchInsert(List<DepotItem> depotItemList) → DepotItemMapperEx.xml#batchInsert → insert into jsh_depot_item",
+      "条件": "主表属性非null才生成列和值；明细foreach collection=\"list\"逐行生成值。",
+      "边界": "Mapper到XML是按命名空间和方法名匹配的候选；没有运行时参数分派或数据库执行。"
+    },
+    {
+      "阶段": "后续处理",
+      "调用": [
+        "updateCurrentStock(depotItem)",
+        "updateCurrentUnitPrice(depotItem)",
+        "updateMaterialExtendPrice(materialExtendId,subType,billType,unitPrice)",
+        "getBillStatusByParam(depotHead,来源编号,\"normal\"或\"apply\")",
+        "changeBillStatus(来源编号,billStatus)",
+        "updateLastDebtByBillId(depotHead.getDebt(),headId)",
+        "updateLastDepositByNumber(depotHead.getLinkNumber())"
+      ],
+      "条件": "各自受单据类型、操作方式、来源和配置控制，不能说所有单据全部执行。",
+      "边界": "部分算法未展开，保留调用及实参，不补写下游SQL。"
+    }
+  ],
+  "源码附件": {
+    "文件": "采购示例-调用与源码.json",
+    "链接": "file:///Users/yexiaoguang/Documents/ErpMock/ontology-from-source/docs/handouts/%E9%87%87%E8%B4%AD%E7%A4%BA%E4%BE%8B-%E8%B0%83%E7%94%A8%E4%B8%8E%E6%BA%90%E7%A0%81.json",
+    "内容": "完整选中源码、方法实参、调用条件及7份完整Mapper XML；正文集中存一份。"
+  },
+  "前端来源选择与回填": [
+    {
+      "页面": "采购订单",
+      "入口": "PurchaseOrderModal.onSearchLinkApply()",
+      "调用": "linkBillList.purchaseShow(\"其它\",\"请购单\",\"客户\",\"1,3\")",
+      "参数边界": "第五个purchaseStatus未传，不能补成销售订单入口使用的\"0,3\"。",
+      "事件": "$emit(\"ok\",selectBillDetailRows,linkNumber,organId,discount,deposit,remark,defaultDepotId,accountId,salesMan)",
+      "回调": "linkBillListOk(selectBillDetailRows,linkNumber,organId)",
+      "回填": [
+        "info.id → linkId",
+        "preNumber有值时：operNumber=preNumber-finishNumber",
+        "findBillDetailByNumber({number:linkNumber})",
+        "响应subType为请购单：写linkApply；否则写linkNumber"
+      ],
+      "注意": "回调仅声明3个形参，organId未使用；不能写成来源客户自动成为供应商。",
+      "位置": "PurchaseOrderModal.vue:420-478；LinkBillList.vue:234-246、295-325"
+    },
+    {
+      "页面": "采购入库",
+      "入口": "PurchaseInModal.onSearchLinkNumber()",
+      "调用": "linkBillList.show(\"其它\",\"采购订单\",\"供应商\",\"1,3\")",
+      "回调": "linkBillListOk(selectBillDetailRows,linkNumber,organId,discount,deposit,remark,depotId,accountId)",
+      "参数边界": "组件传9个实参；第7个defaultDepotId绑定depotId，第9个salesMan未被8形参回调接收。",
+      "回填": [
+        "来源单号 → linkNumber",
+        "来源商品行id → linkId",
+        "finishNumber>0时重算剩余量；只将正数量行加入明细",
+        "回填供应商、优惠、订金、账户、备注；有depotId时设置仓库"
+      ],
+      "位置": "PurchaseInModal.vue:459-540；LinkBillList.vue:222-233、295-325"
+    }
+  ],
+  "字段传递": [
+    {
+      "内容": "主信息",
+      "前端": "info",
+      "Controller": "body.getInfo()",
+      "Service": "beanJson → DepotHead",
+      "数据库": "jsh_depot_head"
+    },
+    {
+      "内容": "明细",
+      "前端": "rows",
+      "Controller": "body.getRows()",
+      "Service": "JSONArray.parseArray(rows) → List<DepotItem>",
+      "数据库": "jsh_depot_item"
+    },
+    {
+      "内容": "来源请购",
+      "前端": "采购订单linkApply",
+      "对象": "DepotHead.linkApply",
+      "数据库列": "jsh_depot_head.link_apply",
+      "来源值": "请购单.number"
+    },
+    {
+      "内容": "来源订单",
+      "前端": "采购入库linkNumber",
+      "对象": "DepotHead.linkNumber",
+      "数据库列": "jsh_depot_head.link_number",
+      "来源值": "采购订单.number"
+    },
+    {
+      "内容": "明细归属",
+      "Service": "headerId → DepotItem.headerId",
+      "数据库列": "jsh_depot_item.header_id"
+    },
+    {
+      "内容": "来源行",
+      "前端": "来源行id → linkId",
+      "对象": "DepotItem.linkId",
+      "数据库列": "jsh_depot_item.link_id"
+    },
+    {
+      "内容": "数量",
+      "前端": "operNumber、unit",
+      "对象": "operNumber保留操作数量；basicNumber按单位换算",
+      "数据库列": [
+        "oper_number",
+        "basic_number",
+        "material_unit"
+      ]
+    }
+  ],
+  "重要分支": [
+    {
+      "用途": "重复提交",
+      "调用": "getCacheObject(loginName+\"_\"+number)；无重复时storageKeyWithTime(keyNo,number,2L)",
+      "边界": "没有storageKeyWithTime实现，不能凭2L推断时间单位。"
+    },
+    {
+      "用途": "来源数量",
+      "新增": "来源非空且有preNumber、finishNumber时，比较operNumber+finishNumber>preNumber；超量且overLinkBillFlag关闭才拒绝。",
+      "修改": "update分支才重读来源并调用getRealFinishNumber，本新增入口不走。"
+    },
+    {
+      "用途": "请购状态",
+      "调用": "采购订单且linkApply非空 → getBillStatusByParam(depotHead,linkApply,\"apply\") → changeBillStatus(linkApply,billStatus)",
+      "边界": "这份材料没有完整状态算法方法体，不能把调用存在写成算法已核。"
+    }
+  ],
+  "MyBatis与SQL": {
+    "主单新增": {
+      "Mapper": "DepotHeadMapper.insertSelective(DepotHead record)",
+      "实参": "depotHead",
+      "SQL骨架": "insert into jsh_depot_head (...) values (...)",
+      "动态结构": "每个属性!=null时，同时生成对应列和#{属性}值。",
+      "列示例": [
+        "number",
+        "type",
+        "sub_type",
+        "link_number",
+        "link_apply",
+        "status"
+      ],
+      "位置": "DepotHeadMapper.xml:162-378"
+    },
+    "新增后查回主单": {
+      "Mapper": "DepotHeadMapper.selectByExample(dhExample)",
+      "调用实参条件": [
+        "number = depotHead.getNumber()",
+        "deleteFlag != DELETE_FLAG_DELETED"
+      ],
+      "XML": "通过Example_Where_Clause展开oredCriteria；Base_Column_List给出返回列。",
+      "位置": "DepotHeadMapper.xml:106-119；依赖41-69、99-105"
+    },
+    "明细批量保存": {
+      "Mapper": "DepotItemMapperEx.batchInsert(List<DepotItem> depotItemList)",
+      "实参": "depotItemList",
+      "SQL骨架": "insert into jsh_depot_item (...) values ...",
+      "动态结构": "foreach collection=\"list\" item=\"item\" separator=\",\"",
+      "列": [
+        "header_id",
+        "material_id",
+        "material_extend_id",
+        "material_unit",
+        "sku",
+        "oper_number",
+        "basic_number",
+        "unit_price",
+        "purchase_unit_price",
+        "tax_unit_price",
+        "all_price",
+        "remark",
+        "depot_id",
+        "another_depot_id",
+        "tax_rate",
+        "tax_money",
+        "tax_last_money",
+        "material_type",
+        "sn_list",
+        "batch_number",
+        "expiration_date",
+        "link_id"
+      ],
+      "边界": "没有写id、tenant_id、delete_flag，本例不推断它们是否由数据库或插件补齐。",
+      "位置": "DepotItemMapperEx.xml:113-128"
+    },
+    "明细删除": {
+      "Mapper": "DepotItemMapper.deleteByExample(example)",
+      "SQL骨架": "delete from jsh_depot_item ...",
+      "实参条件": "deleteDepotItemHeadId中只按headerId构造删除Example。",
+      "区别": "删除前读取明细另带未删除条件；SQL是物理删除，不写成软删。",
+      "位置": "DepotItemService.java:838-854；DepotItemMapper.xml:119-124"
+    },
+    "条码查询": {
+      "Service": "MaterialExtendService.getInfoByBarCode(barCode)",
+      "调用": "materialExtendMapper.selectByExample(example)",
+      "条件": [
+        "barCode=传入条码",
+        "deleteFlag不是已删除"
+      ],
+      "返回": "有结果取首条，否则null；不能据取首条反推数据库全局唯一。",
+      "位置": "MaterialExtendService.java:389-399"
+    },
+    "候选对应和全文": "共享附件保留10个Mapper对应、7份完整XML，含动态分支及依赖；没有将候选伪装成运行时执行证明。"
+  }
+}

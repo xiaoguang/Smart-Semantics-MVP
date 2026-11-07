@@ -8,6 +8,8 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -65,13 +67,18 @@ import org.sourceanalysis.app.analysis.inventory.VerifiedSourceInventoryReferenc
 import org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextDocument;
 import org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextSet;
 import org.sourceanalysis.app.analysis.material.CodeReadingMaterialMarkdown;
+import org.sourceanalysis.app.analysis.material.CodeReadingMaterialProfile;
+import org.sourceanalysis.app.analysis.material.CodeReadingMaterialRequest;
 import org.sourceanalysis.app.analysis.material.CodeReadingMaterialSet;
+import org.sourceanalysis.app.analysis.material.DefaultCodeReadingMaterialBuilder;
 import org.sourceanalysis.app.analysis.material.EntryEvidenceAssembler;
-import org.sourceanalysis.app.analysis.material.EntryEvidenceHttpMapping;
 import org.sourceanalysis.app.analysis.material.EntryEvidenceProfile;
 import org.sourceanalysis.app.analysis.material.EntryEvidenceRequest;
+import org.sourceanalysis.app.analysis.material.EntryEvidenceSavedInputs;
 import org.sourceanalysis.app.analysis.material.EntryEvidenceSet;
+import org.sourceanalysis.app.analysis.material.publish.CodeReadingMaterialPublisher;
 import org.sourceanalysis.app.analysis.material.publish.CodeReadingMaterialReader;
+import org.sourceanalysis.app.analysis.material.publish.EntryEvidenceContract;
 import org.sourceanalysis.app.analysis.material.publish.EntryEvidencePublisher;
 import org.sourceanalysis.app.analysis.material.publish.EntryEvidenceReader;
 import org.sourceanalysis.app.analysis.persistence.DefaultPersistenceAnalyzer;
@@ -139,17 +146,19 @@ import org.sourceanalysis.app.runtime.TechnicalRunOutput;
 final class TechnicalAnalysisConfiguredRuntime {
 
   private static final String CONFIG_SCHEMA = "technical-analysis-config-v2";
-  private static final String FOUR_OPERATION_CONFIG_SCHEMA = "technical-analysis-config-v3";
+  private static final String ENTRY_EVIDENCE_CONFIG_SCHEMA = "technical-analysis-config-v3";
+  private static final String FRONTEND_CONTEXT_CONFIG_SCHEMA = "technical-analysis-config-with-entry-evidence";
   private static final Set<String> SUPPORTED_CONFIGURATION_SCHEMAS =
-      Set.of("technical-analysis-config-v1", CONFIG_SCHEMA, FOUR_OPERATION_CONFIG_SCHEMA);
-  private static final ArtifactStoreLimits R0_REOPEN_LIMITS =
+      Set.of("technical-analysis-config-v1", CONFIG_SCHEMA, ENTRY_EVIDENCE_CONFIG_SCHEMA,
+          FRONTEND_CONTEXT_CONFIG_SCHEMA);
+  private static final ArtifactStoreLimits PREPARED_SOURCE_REOPEN_LIMITS =
       new ArtifactStoreLimits(64, 64L * 1024L * 1024L, 256L * 1024L * 1024L, 4_096);
   private static final ArtifactStoreLimits TECHNICAL_STORE_LIMITS =
       new ArtifactStoreLimits(64, 256L * 1024L * 1024L, 512L * 1024L * 1024L, 4_096);
   private static final Duration FRONTEND_SYNTAX_TIMEOUT = Duration.ofSeconds(10);
   private static final int FRONTEND_SYNTAX_MAX_STDOUT_BYTES = 2 * 1024 * 1024;
   private static final List<String> TECHNICAL_OPERATIONS =
-      List.of("collect-frontend", "collect-code", "analyze-persistence", "assemble-materials");
+      List.of("collect-code", "analyze-persistence", "assemble-materials");
 
   private TechnicalAnalysisConfiguredRuntime() {}
 
@@ -236,21 +245,20 @@ final class TechnicalAnalysisConfiguredRuntime {
     Objects.requireNonNull(errors, "technical configured errors");
     try {
       Invocation invocation = Invocation.parse(operation, options);
-      Configuration configuration = Configuration.load(configurationPath, invocation.operation());
+      Configuration configuration = Configuration.load(configurationPath, invocation);
       if ("inspect".equals(invocation.operation())) {
-        invocation.requireRequiredOptions();
         configuration.inspect(invocation, output);
         output.flush();
         return 0;
       }
       if ("artifact".equals(invocation.operation())) {
-        invocation.requireRequiredOptions();
         configuration.artifact(invocation, output);
         output.flush();
         return 0;
       }
-      configuration.requireFourOperationConfigurationForProduction();
-      invocation.requireRequiredOptions();
+      if (invocation.operation().equals("collect-code")) {
+        configuration.requireOfficialCompilationInputForCollection();
+      }
       List<String> missingSections = configuration.missingSections();
       if (!missingSections.isEmpty()) {
         errors.println(
@@ -260,14 +268,11 @@ final class TechnicalAnalysisConfiguredRuntime {
         ReadySourcePreparation readySource = configuration.reopenSavedSourcePreparationReady();
         configuration.requireRequestedRunBinding(invocation, readySource.selectedSourceBasis());
         configuration.requireSelectedUpstreamReady(invocation, readySource.selectedSourceBasis());
-        if (invocation.operation().equals("collect-frontend")) {
-          return configuration.executeCollectFrontend(
-              invocation, readySource, output, injectedFrontendSyntaxToolSupplier);
-        }
         if (invocation.operation().equals("collect-code")) {
           Function<JavaCompilationEnvironment, JavaCodeSession> sessionOpener =
               injectedSessionOpener == null ? configuration::openJdtSession : injectedSessionOpener;
-          return configuration.executeCollectCode(invocation, readySource, output, sessionOpener);
+          return configuration.executeCollectCode(
+              invocation, readySource, output, sessionOpener, injectedFrontendSyntaxToolSupplier);
         }
         if (invocation.operation().equals("analyze-persistence")) {
           return configuration.executeAnalyzePersistence(invocation, readySource, output);
@@ -279,8 +284,10 @@ final class TechnicalAnalysisConfiguredRuntime {
       }
     } catch (TechnicalArgumentsException invalid) {
       errors.println("SOURCE_ANALYSIS_FAILED:TECHNICAL_ARGUMENTS_INVALID");
-    } catch (TechnicalConfigurationSchemaRetiredException retired) {
-      errors.println("SOURCE_ANALYSIS_FAILED:TECHNICAL_CONFIGURATION_SCHEMA_RETIRED");
+    } catch (OfficialCompilationInputRequiredException migration) {
+      errors.println(
+          "SOURCE_ANALYSIS_FAILED:TECHNICAL_V2_COMPILATION_INPUT_REQUIRED: "
+              + "collect-code requires java.compilationInput in technical-analysis-config-v2");
     } catch (SourcePreparationNotReadyException notReady) {
       errors.println("SOURCE_ANALYSIS_FAILED:SOURCE_PREPARATION_NOT_READY");
     } catch (TechnicalUpstreamNotReadyException upstreamNotReady) {
@@ -302,6 +309,22 @@ final class TechnicalAnalysisConfiguredRuntime {
     return 2;
   }
 
+  private static String entryEvidenceConfiguration(AnalysisRunRequest.MaterialProduct product) {
+    return switch (product) {
+      case ENTRY_EVIDENCE_V2 -> ENTRY_EVIDENCE_CONFIG_SCHEMA;
+      case ENTRY_EVIDENCE_WITH_FRONTEND_REQUEST_CONTEXT -> FRONTEND_CONTEXT_CONFIG_SCHEMA;
+      default -> throw new IllegalArgumentException("entry-evidence product is required");
+    };
+  }
+
+  private static String entryEvidenceSchema(AnalysisRunRequest.MaterialProduct product) {
+    return switch (product) {
+      case ENTRY_EVIDENCE_V2 -> EntryEvidenceContract.V2_ENTRY_SCHEMA;
+      case ENTRY_EVIDENCE_WITH_FRONTEND_REQUEST_CONTEXT -> EntryEvidenceContract.FRONTEND_CONTEXT_ENTRY_SCHEMA;
+      default -> throw new IllegalArgumentException("entry-evidence product is required");
+    };
+  }
+
   private record Configuration(
       AnalysisRunId preparationRunId,
       Storage storage,
@@ -315,13 +338,19 @@ final class TechnicalAnalysisConfiguredRuntime {
       document = Objects.requireNonNull(document, "technical configuration document").deepCopy();
     }
 
-    private static Configuration load(Path configurationPath, String operation) {
+    private static Configuration load(Path configurationPath, Invocation invocation) {
       ObjectNode configuration =
           SourceAnalysisExecution.readConfiguration(configurationPath, new CanonicalJsonCodec());
       JsonNode schema = configuration.get("schemaVersion");
       if (schema == null
           || !schema.isTextual()
-          || !SUPPORTED_CONFIGURATION_SCHEMAS.contains(schema.textValue())) {
+          || !SUPPORTED_CONFIGURATION_SCHEMAS.contains(schema.textValue())
+          || (!"artifact".equals(invocation.operation())
+              && !"inspect".equals(invocation.operation())
+              && (invocation.materialProduct().publishesEntryEvidence()
+                  ? !entryEvidenceConfiguration(invocation.materialProduct()).equals(schema.textValue())
+                  : ENTRY_EVIDENCE_CONFIG_SCHEMA.equals(schema.textValue())
+                      || FRONTEND_CONTEXT_CONFIG_SCHEMA.equals(schema.textValue())))) {
         throw new IllegalArgumentException("technical configuration schema is invalid");
       }
 
@@ -346,16 +375,15 @@ final class TechnicalAnalysisConfiguredRuntime {
               absolute(storage, "artifactPolicyRegistry"));
 
       List<String> missing = new ArrayList<>();
-      for (String field : requiredOperationSections(operation)) {
+      for (String field :
+          invocation.materialProduct().publishesEntryEvidence()
+              ? List.of("entryEvidence")
+              : requiredOperationSections(invocation.operation())) {
         if (!(configuration.get(field) instanceof ObjectNode)) {
           missing.add(field);
         }
       }
       return new Configuration(preparationRunId, paths, missing, configuration);
-    }
-
-    private boolean isFourOperationConfiguration() {
-      return FOUR_OPERATION_CONFIG_SCHEMA.equals(document.path("schemaVersion").asText());
     }
 
     /**
@@ -444,223 +472,45 @@ final class TechnicalAnalysisConfiguredRuntime {
       }
     }
 
-    /** Executes the v3 frontend branch without opening Java, Maven, or persistence tooling. */
-    private int executeCollectFrontend(
-        Invocation invocation,
-        ReadySourcePreparation readySource,
-        PrintWriter output,
-        Supplier<FrontendSyntaxTool> injectedFrontendSyntaxToolSupplier) {
-      if (!isFourOperationConfiguration()) {
-        throw new TechnicalArgumentsException();
-      }
-      try (RunStoreHandle store = RunStoreBootstrap.open(storage.runStore())) {
-        CanonicalJsonCodec json = new CanonicalJsonCodec();
-        CanonicalArtifactPolicyRegistry policies =
-            SourceAnalysisExecution.loadPolicies(storage.artifactPolicyRegistry(), json);
-        TechnicalFrontendConfig frontend = technicalFrontendConfig(readySource.sourceTexts());
-        Supplier<FrontendSyntaxTool> syntaxToolSupplier =
-            frontend.enabled()
-                ? injectedFrontendSyntaxToolSupplier == null
-                    ? () -> openFrontendSyntaxTool(frontend)
-                    : injectedFrontendSyntaxToolSupplier
-                : null;
-        AnalysisRunRequest request =
-            collectFrontendRequest(readySource, policies.reference(), json, frontend);
-        RepositoryAnalysisRunCoordinator coordinator =
-            RepositoryAnalysisRunCoordinator.configured(
-                execution ->
-                    executeCollectFrontendRun(
-                        execution, store, policies, json, frontend, syntaxToolSupplier));
-        LocalRepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(store, coordinator);
-        AnalysisRunReference queued = selectCollectFrontendRun(invocation, request, store, agent);
-        AnalysisRunReference completed =
-            agent.executeStep(
-                new AnalysisStepExecutionRequest(
-                    queued.runId(), AnalysisExecutionIntent.COLLECT_FRONTEND, null, null));
-        TechnicalRunOutput technical =
-            RunStoreBootstrap.reopenAnalysisRunOutput(store, completed.runId())
-                .orElseThrow(TechnicalExecutionNotConnectedException::new)
-                .technicalOutput();
-        if (technical == null
-            || technical.operation() != AnalysisRunRequest.TechnicalOperation.COLLECT_FRONTEND) {
-          throw new TechnicalExecutionNotConnectedException();
-        }
-        writeFrontendEnvelope(output, completed, technical, frontend.enabled(), json);
-        output.flush();
-        return 0;
-      }
-    }
-
-    private AnalysisRunRequest collectFrontendRequest(
-        ReadySourcePreparation readySource,
-        ArtifactPolicyRegistryReference policyReference,
-        CanonicalJsonCodec json,
-        TechnicalFrontendConfig frontend) {
-      ObjectNode profile = JsonNodeFactory.instance.objectNode();
-      profile.put("schemaVersion", FOUR_OPERATION_CONFIG_SCHEMA);
-      profile.put("operation", AnalysisRunRequest.TechnicalOperation.COLLECT_FRONTEND.name());
-      profile.put("frontendEnabled", frontend.enabled());
-      appendFrontendProfile(profile, frontend);
-      ObjectNode budget = JsonNodeFactory.instance.objectNode();
-      budget.put("frontendHttpDiscovery", frontend.enabled());
-      ObjectNode schema = JsonNodeFactory.instance.objectNode();
-      schema.put("schemaVersion", FOUR_OPERATION_CONFIG_SCHEMA);
-      schema.put("module", "frontend-http-index-v2");
-      ObjectNode toolchain = JsonNodeFactory.instance.objectNode();
-      toolchain.put("mode", frontend.enabled() ? "node-frontend-syntax" : "disabled");
-      if (frontend.enabled()) {
-        FrontendToolIdentity identity = frontendToolIdentity(frontend);
-        toolchain.put("nodeExecutableDigest", identity.nodeExecutableSha256().value());
-        toolchain.put("syntaxHelperDigest", identity.frameworkHelperSha256().value());
-        toolchain.put("syntaxLockfileDigest", identity.frameworkLockfileSha256().value());
-      }
-      return AnalysisRunRequest.technicalFourOperations(
-          readySource.selectedSourceBasis(),
-          AnalysisRunRequest.TechnicalOperation.COLLECT_FRONTEND,
-          SourceAnalysisExecution.reference("technical-profile", profile, json),
-          SourceAnalysisExecution.reference("technical-resource-budget", budget, json),
-          SourceAnalysisExecution.reference("technical-schema-bundle", schema, json),
-          SourceAnalysisExecution.reference("technical-toolchain", toolchain, json),
-          new ArtifactReference(policyReference.artifactId(), policyReference.sha256()),
-          null,
-          null);
-    }
-
-    private AnalysisRunReference selectCollectFrontendRun(
-        Invocation invocation,
-        AnalysisRunRequest expectedRequest,
-        RunStoreHandle store,
-        LocalRepositoryAnalysisAgent agent) {
-      if (invocation.requestedRunId() == null) {
-        return agent.start(expectedRequest);
-      }
-      return selectExistingQueuedRun(invocation.requestedRunId(), expectedRequest, store);
-    }
-
-    private AnalysisRunReference selectExistingQueuedRun(
-        AnalysisRunId requestedRunId, AnalysisRunRequest expectedRequest, RunStoreHandle store) {
-      try {
-        AnalysisRunReference requested = RunStoreBootstrap.reopenAnalysisRun(store, requestedRunId);
-        if (requested.lifecycleState() != AnalysisRunLifecycleState.QUEUED
-            || !RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, requested.runId())
-                .request()
-                .equals(expectedRequest)) {
-          throw new TechnicalArgumentsException();
-        }
-        return requested;
-      } catch (TechnicalArgumentsException invalid) {
-        throw invalid;
-      } catch (RuntimeException unavailable) {
-        throw new TechnicalArgumentsException();
-      }
-    }
-
-    private AnalysisRunOutput executeCollectFrontendRun(
-        AnalysisStepExecutionRequest execution,
-        RunStoreHandle store,
-        CanonicalArtifactPolicyRegistry policies,
-        CanonicalJsonCodec json,
-        TechnicalFrontendConfig frontend,
-        Supplier<FrontendSyntaxTool> syntaxToolSupplier) {
-      if (execution.intent() != AnalysisExecutionIntent.COLLECT_FRONTEND
-          || execution.upstreamRunId() != null
-          || execution.exactMaterialId() != null) {
-        throw new IllegalArgumentException(
-            "technical collect-frontend execution intent is invalid");
-      }
-      AnalysisRunRequest persisted =
-          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, execution.runId()).request();
-      if (persisted.requestKind() != AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
-          || persisted.technicalAnalysisInputs().wireVersion()
-              != AnalysisRunRequest.TechnicalWireVersion.V5
-          || persisted.technicalAnalysisInputs().operation()
-              != AnalysisRunRequest.TechnicalOperation.COLLECT_FRONTEND) {
-        throw new IllegalArgumentException(
-            "queued run is not a collect-frontend technical request");
-      }
-      ReadySourcePreparation source = reopenSavedSourcePreparationReady();
-      AnalysisRunRequest expected =
-          collectFrontendRequest(source, policies.reference(), json, frontend);
-      if (!persisted.selectedSourceBasis().equals(source.selectedSourceBasis())
-          || !persisted.equals(expected)) {
-        throw new TechnicalArgumentsException();
-      }
-      ArtifactControls controls = technicalControls(persisted);
-      FileSystemCanonicalModuleArtifactStore modules =
-          new FileSystemCanonicalModuleArtifactStore(store, json, policies, TECHNICAL_STORE_LIMITS);
-      FrontendHttpIndex index;
-      if (!frontend.enabled()) {
-        index = FrontendHttpIndex.disabledIndex();
-      } else {
-        FrontendSyntaxTool syntaxTool =
-            Objects.requireNonNull(syntaxToolSupplier, "enabled frontend syntax tool supplier")
-                .get();
-        FrontendHttpIndex discovered =
-            new FrontendHttpDiscoverer(
-                    Objects.requireNonNull(syntaxTool, "enabled frontend syntax tool"))
-                .discover(
-                    new FrontendHttpDiscoveryRequest(
-                        source.sourceTexts(), frontend.configuration(), List.of(), false));
-        index =
-            new FrontendHttpIndex(
-                discovered.files(),
-                discovered.requests(),
-                List.of(),
-                discovered.diagnostics(),
-                discovered.status(),
-                frontend.configurationFiles(),
-                discovered.supportingSourceUnits());
-      }
-      AnalysisStepModuleAddress address =
-          new AnalysisStepModuleAddress(
-              execution.runId(),
-              AnalysisStepKey.APPLICATION_DISCOVERY,
-              6,
-              "frontend-http-discovery");
-      ModulePublicationReference publication =
-          new FrontendHttpIndexModulePublisher(modules)
-              .publishV2(address, persisted.selectedSourceBasis(), controls, index);
-      new FrontendHttpIndexModulePublisher(modules)
-          .reopenV2(publication, execution.runId(), persisted.selectedSourceBasis(), controls);
-      return AnalysisRunOutput.technical(
-          TechnicalRunOutput.fourOperations(
-              AnalysisRunRequest.TechnicalOperation.COLLECT_FRONTEND,
-              execution.runId(),
-              persisted.selectedSourceBasis(),
-              null,
-              TechnicalInspectionStatus.CHECKS_COMPLETE,
-              TechnicalContinuationStatus.READY,
-              null,
-              publication,
-              null,
-              null,
-              null,
-              null,
-              List.of()));
-    }
-
     /**
-     * Enters the R2 backend run-agent path after external compilation-input admission. A ready
-     * environment opens one JDT session and publishes the backend technical seams; a blocked
-     * environment is saved as the canonical module-five readiness report before FAILED.
+     * Enters the sole run-agent path after external compilation-input admission. A ready
+     * environment opens one JDT session and publishes R1 through the technical producer seams; a
+     * blocked environment is saved as the canonical module-five readiness report before FAILED.
      */
     private int executeCollectCode(
         Invocation invocation,
         ReadySourcePreparation readySource,
         PrintWriter output,
-        Function<JavaCompilationEnvironment, JavaCodeSession> sessionOpener) {
+        Function<JavaCompilationEnvironment, JavaCodeSession> sessionOpener,
+        Supplier<FrontendSyntaxTool> injectedFrontendSyntaxToolSupplier) {
       try (RunStoreHandle store = RunStoreBootstrap.open(storage.runStore())) {
         CanonicalJsonCodec json = new CanonicalJsonCodec();
         CanonicalArtifactPolicyRegistry policies =
             SourceAnalysisExecution.loadPolicies(storage.artifactPolicyRegistry(), json);
         TechnicalJavaConfig javaConfiguration = technicalJavaConfig();
+        TechnicalFrontendConfig frontendConfiguration =
+            technicalFrontendConfig(readySource.sourceTexts());
+        Supplier<FrontendSyntaxTool> frontendSyntaxToolSupplier =
+            frontendConfiguration.enabled()
+                ? injectedFrontendSyntaxToolSupplier == null
+                    ? () -> openFrontendSyntaxTool(frontendConfiguration)
+                    : injectedFrontendSyntaxToolSupplier
+                : null;
         AnalysisRunRequest request =
-            collectCodeRequest(readySource, policies.reference(), json, javaConfiguration);
+            collectCodeRequest(
+                readySource, policies.reference(), json, javaConfiguration, frontendConfiguration);
         RepositoryAnalysisRunCoordinator coordinator =
             RepositoryAnalysisRunCoordinator.configured(
                 execution ->
                     executeCollectCodeRun(
-                        execution, store, policies, json, javaConfiguration, sessionOpener));
+                        execution,
+                        store,
+                        policies,
+                        json,
+                        javaConfiguration,
+                        frontendConfiguration,
+                        sessionOpener,
+                        frontendSyntaxToolSupplier));
         LocalRepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(store, coordinator);
         AnalysisRunReference queued = selectCollectCodeRun(invocation, request, store, agent);
         AnalysisRunReference completed;
@@ -680,14 +530,22 @@ final class TechnicalAnalysisConfiguredRuntime {
         }
         TechnicalRunOutput technical = saved.technicalOutput();
         if (technical.continuationStatus() == TechnicalContinuationStatus.BLOCKED) {
-          writeBlockedTechnicalEnvelope(output, completed, technical, json);
+          if (invocation.jsonResult()) {
+            writeTechnicalJson(invocation, store, request, completed, saved.technicalOutput(), output);
+          } else {
+            writeBlockedCollectCodeEnvelope(output, completed, technical, json);
+          }
           output.flush();
           return 3;
         }
         if (technical.continuationStatus() == TechnicalContinuationStatus.READY
             || technical.continuationStatus()
                 == TechnicalContinuationStatus.READY_WITH_LIMITATIONS) {
-          writeReadyCollectCodeEnvelope(output, completed, technical, json);
+          if (invocation.jsonResult()) {
+            writeTechnicalJson(invocation, store, request, completed, saved.technicalOutput(), output);
+          } else {
+            writeReadyCollectCodeEnvelope(output, completed, technical, json);
+          }
           output.flush();
           return 0;
         }
@@ -696,9 +554,9 @@ final class TechnicalAnalysisConfiguredRuntime {
     }
 
     /**
-     * Reuses a finished R2 backend run exactly once to produce R3 persistence material. This
-     * command opens no Java session or frontend syntax tool: R1 frontend and R2 backend
-     * publications are independently saved inputs to later work.
+     * Reuses a finished R1 exactly once to produce R2 persistence material. This command opens no
+     * Java session or frontend syntax tool: both are R1-only producers whose saved outputs are
+     * freshly reopened below.
      */
     private int executeAnalyzePersistence(
         Invocation invocation, ReadySourcePreparation readySource, PrintWriter output) {
@@ -733,32 +591,45 @@ final class TechnicalAnalysisConfiguredRuntime {
             || saved.technicalOutput().continuationStatus() != TechnicalContinuationStatus.READY) {
           throw new TechnicalExecutionNotConnectedException();
         }
-        writeReadyCollectCodeEnvelope(output, completed, saved.technicalOutput(), json);
+        if (invocation.jsonResult()) {
+          writeTechnicalJson(invocation, store, request, completed, saved.technicalOutput(), output);
+        } else {
+          writeReadyCollectCodeEnvelope(output, completed, saved.technicalOutput(), json);
+        }
         output.flush();
         return 0;
       }
     }
 
     /**
-     * Reopens the named R3 persistence and independent R1 frontend inputs without starting tools.
+     * Reuses the exact finished R0/R1/R2 chain to produce R3 reading material. This path starts
+     * neither JDT nor Node and does not reparse persistence resources: it only reopens their saved
+     * canonical views before the existing packet organizer runs.
      */
     private int executeAssembleMaterials(
         Invocation invocation, ReadySourcePreparation readySource, PrintWriter output) {
       try (RunStoreHandle store = RunStoreBootstrap.open(storage.runStore())) {
         CanonicalJsonCodec json = new CanonicalJsonCodec();
         CanonicalArtifactPolicyRegistry policies =
-            SourceAnalysisExecution.loadPolicies(storage.artifactPolicyRegistry(), json);
+            technicalPolicies(invocation.materialProduct(), json);
+        CodeReadingMaterialProfile profile =
+            invocation.materialProduct().publishesEntryEvidence() ? null : readingMaterialProfile();
+        EntryEvidenceProfile entryProfile =
+            invocation.materialProduct().publishesEntryEvidence() ? entryEvidenceProfile() : null;
         ReadyMaterialUpstream upstream =
             reopenMaterialUpstream(
-                store,
-                invocation.upstreamRunId(),
-                invocation.frontendRunId(),
-                readySource.selectedSourceBasis());
+                store, invocation.upstreamRunId(), readySource.selectedSourceBasis());
         AnalysisRunRequest request =
-            assembleMaterialsRequest(readySource, upstream, policies.reference(), json);
+            invocation.materialProduct().publishesEntryEvidence()
+                ? entryEvidenceRequest(
+                    readySource, upstream, entryProfile, policies.reference(), json, invocation.materialProduct())
+                : assembleMaterialsRequest(
+                    readySource, upstream, profile, policies.reference(), json);
         RepositoryAnalysisRunCoordinator coordinator =
             RepositoryAnalysisRunCoordinator.configured(
-                execution -> executeAssembleMaterialsRun(execution, store, policies, json));
+                execution ->
+                    executeAssembleMaterialsRun(
+                        execution, store, policies, json, profile, entryProfile));
         LocalRepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(store, coordinator);
         AnalysisRunReference queued = selectAssembleMaterialsRun(invocation, request, store, agent);
         AnalysisRunReference completed =
@@ -768,20 +639,25 @@ final class TechnicalAnalysisConfiguredRuntime {
         AnalysisRunOutput saved =
             RunStoreBootstrap.reopenAnalysisRunOutput(store, completed.runId())
                 .orElseThrow(TechnicalExecutionNotConnectedException::new);
-        if (saved.technicalOutput() == null
-            || saved.technicalOutput().operation()
-                != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS) {
-          throw new TechnicalExecutionNotConnectedException();
-        }
-        if (saved.technicalOutput().continuationStatus() == TechnicalContinuationStatus.BLOCKED) {
-          writeBlockedTechnicalEnvelope(output, completed, saved.technicalOutput(), json);
+        if (saved.technicalOutput() != null
+            && saved.technicalOutput().continuationStatus() == TechnicalContinuationStatus.BLOCKED) {
+          ObjectNode receipt = reopenCapacityFailure(store, completed.runId(), request, saved.technicalOutput());
+          if (invocation.jsonResult()) writeCapacityJson(invocation.operation(), completed, saved.technicalOutput(), invocation.materialProduct(), receipt, output);
+          else output.printf("runId=%s%nlifecycle=%s%ncontinuationStatus=BLOCKED%n", completed.runId().value(), completed.lifecycleState());
           output.flush();
           return 3;
         }
-        if (saved.technicalOutput().continuationStatus() != TechnicalContinuationStatus.READY) {
+        if (saved.technicalOutput() == null
+            || saved.technicalOutput().operation()
+                != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
+            || saved.technicalOutput().continuationStatus() != TechnicalContinuationStatus.READY) {
           throw new TechnicalExecutionNotConnectedException();
         }
-        writeReadyCollectCodeEnvelope(output, completed, saved.technicalOutput(), json);
+        if (invocation.jsonResult()) {
+          writeTechnicalJson(invocation, store, request, completed, saved.technicalOutput(), output);
+        } else {
+          writeReadyCollectCodeEnvelope(output, completed, saved.technicalOutput(), json);
+        }
         output.flush();
         return 0;
       }
@@ -790,63 +666,70 @@ final class TechnicalAnalysisConfiguredRuntime {
     private AnalysisRunRequest assembleMaterialsRequest(
         ReadySourcePreparation readySource,
         ReadyMaterialUpstream upstream,
+        CodeReadingMaterialProfile profile,
         ArtifactPolicyRegistryReference policyReference,
         CanonicalJsonCodec json) {
       ObjectNode configured = JsonNodeFactory.instance.objectNode();
-      configured.put("schemaVersion", FOUR_OPERATION_CONFIG_SCHEMA);
+      configured.put("schemaVersion", CONFIG_SCHEMA);
       configured.put("operation", AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS.name());
       configured.put(
           "upstreamPersistenceRunId",
-          upstream.r2Technical().persistence().address().runId().value());
-      FrontendMaterialUpstream frontend = upstream.frontend();
-      if (frontend == null) {
-        throw new TechnicalUpstreamNotReadyException();
-      }
-      configured.put("frontendRunId", frontend.owner().value());
-      ArrayNode mappings = configured.putArray("httpMappings");
-      for (FrontendHttpAddressMapping mapping : evidenceHttpMappings()) {
-        ObjectNode item = mappings.addObject();
-        item.put("clientRef", mapping.clientRef());
-        putNullableText(item, "requestOrigin", mapping.requestOrigin());
-        putNullableText(item, "requestPathPrefix", mapping.requestPathPrefix());
-        item.put("backendApplicationRef", mapping.backendApplicationRef());
-        putNullableText(item, "backendContextPath", mapping.backendContextPath());
-        putNullableText(item, "stripPrefix", mapping.stripPrefix());
-        putNullableText(item, "addPrefix", mapping.addPrefix());
-        item.put("basis", mapping.basis());
-      }
-      configured.put("payloadSchema", "entry-evidence-v1");
+          upstream.persistenceOutput().persistence().address().runId().value());
+      configured.put("payloadSchema", "code-reading-material-set-v1");
       ObjectNode budget = JsonNodeFactory.instance.objectNode();
-      EntryEvidenceProfile evidenceProfile = entryEvidenceProfile();
-      budget.put("maxEntryUtf8Bytes", evidenceProfile.maxEntryUtf8Bytes());
-      budget.put("maxPublicationUtf8Bytes", evidenceProfile.maxPublicationUtf8Bytes());
-      budget.put("maxEntries", evidenceProfile.maxEntries());
+      budget.put("maxPacketUtf8Bytes", profile.maxPacketUtf8Bytes());
+      budget.put("maxEntriesPerPacket", profile.maxEntriesPerPacket());
       ObjectNode schema = JsonNodeFactory.instance.objectNode();
-      schema.put("schemaVersion", FOUR_OPERATION_CONFIG_SCHEMA);
-      schema.put("module", "entry-evidence-v1");
+      schema.put("schemaVersion", CONFIG_SCHEMA);
+      schema.put("module", "code-reading-material-set-v1");
       ObjectNode toolchain = JsonNodeFactory.instance.objectNode();
       toolchain.put("mode", "saved-java-and-persistence-material");
-      ArtifactReference technicalProfile =
-          SourceAnalysisExecution.reference("technical-profile", configured, json);
-      ArtifactReference resourceBudget =
-          SourceAnalysisExecution.reference("technical-resource-budget", budget, json);
-      ArtifactReference schemaBundle =
-          SourceAnalysisExecution.reference("technical-schema-bundle", schema, json);
-      ArtifactReference toolchainRef =
-          SourceAnalysisExecution.reference("technical-toolchain", toolchain, json);
-      ArtifactReference policy =
-          new ArtifactReference(policyReference.artifactId(), policyReference.sha256());
-      return AnalysisRunRequest.technicalFourOperations(
+      return AnalysisRunRequest.technical(
           readySource.selectedSourceBasis(),
-          AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS,
-          technicalProfile,
-          resourceBudget,
-          schemaBundle,
-          toolchainRef,
-          policy,
-          upstream.r2Technical().persistence(),
-          frontend.publication(),
-          evidenceProfile);
+          new AnalysisRunRequest.TechnicalAnalysisInputs(
+              AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS,
+              SourceAnalysisExecution.reference("technical-profile", configured, json),
+              SourceAnalysisExecution.reference("technical-resource-budget", budget, json),
+              SourceAnalysisExecution.reference("technical-schema-bundle", schema, json),
+              SourceAnalysisExecution.reference("technical-toolchain", toolchain, json),
+              new ArtifactReference(policyReference.artifactId(), policyReference.sha256()),
+              upstream.persistenceOutput().persistence()));
+    }
+
+    private AnalysisRunRequest entryEvidenceRequest(
+        ReadySourcePreparation source,
+        ReadyMaterialUpstream upstream,
+        EntryEvidenceProfile profile,
+        ArtifactPolicyRegistryReference policyReference,
+        CanonicalJsonCodec json,
+        AnalysisRunRequest.MaterialProduct product) {
+      ObjectNode configured = JsonNodeFactory.instance.objectNode();
+      configured.put("schemaVersion", entryEvidenceConfiguration(product));
+      configured.put("operation", AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS.name());
+      configured.put("upstreamPersistenceRunId", upstream.persistenceRun().runId().value());
+      configured.put("payloadSchema", entryEvidenceSchema(product));
+      configured.putArray("httpMappings");
+      ObjectNode budget = JsonNodeFactory.instance.objectNode();
+      budget.put("maxEntryUtf8Bytes", profile.maxEntryUtf8Bytes());
+      budget.put("maxPublicationUtf8Bytes", profile.maxPublicationUtf8Bytes());
+      budget.put("maxEntries", profile.maxEntries());
+      ObjectNode schema = JsonNodeFactory.instance.objectNode();
+      schema.put("schemaVersion", entryEvidenceConfiguration(product));
+      schema.put("module", entryEvidenceSchema(product));
+      ObjectNode toolchain = JsonNodeFactory.instance.objectNode();
+      toolchain.put("mode", "saved-java-and-persistence-material");
+      return AnalysisRunRequest.technical(
+          source.selectedSourceBasis(),
+          new AnalysisRunRequest.TechnicalAnalysisInputs(
+              AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS,
+              SourceAnalysisExecution.reference("technical-profile", configured, json),
+              SourceAnalysisExecution.reference("technical-resource-budget", budget, json),
+              SourceAnalysisExecution.reference("technical-schema-bundle", schema, json),
+              SourceAnalysisExecution.reference("technical-toolchain", toolchain, json),
+              new ArtifactReference(policyReference.artifactId(), policyReference.sha256()),
+              upstream.persistenceOutput().persistence(),
+              product,
+              profile));
     }
 
     private AnalysisRunReference selectAssembleMaterialsRun(
@@ -880,7 +763,9 @@ final class TechnicalAnalysisConfiguredRuntime {
         AnalysisStepExecutionRequest execution,
         RunStoreHandle store,
         CanonicalArtifactPolicyRegistry policies,
-        CanonicalJsonCodec json) {
+        CanonicalJsonCodec json,
+        CodeReadingMaterialProfile profile,
+        EntryEvidenceProfile entryProfile) {
       if (execution.intent() != AnalysisExecutionIntent.ASSEMBLE_MATERIALS
           || execution.upstreamRunId() != null
           || execution.exactMaterialId() != null) {
@@ -890,8 +775,6 @@ final class TechnicalAnalysisConfiguredRuntime {
       AnalysisRunRequest persisted =
           RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, execution.runId()).request();
       if (persisted.requestKind() != AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
-          || persisted.technicalAnalysisInputs().wireVersion()
-              != AnalysisRunRequest.TechnicalWireVersion.V5
           || persisted.technicalAnalysisInputs().operation()
               != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS) {
         throw new IllegalArgumentException("queued run is not an assemble-materials request");
@@ -901,245 +784,258 @@ final class TechnicalAnalysisConfiguredRuntime {
           reopenMaterialUpstream(
               store,
               persisted.technicalAnalysisInputs().upstreamPublication().address().runId(),
-              persisted.technicalAnalysisInputs().frontendPublication().address().runId(),
               source.selectedSourceBasis());
       if (!persisted.selectedSourceBasis().equals(source.selectedSourceBasis())
           || !persisted
               .technicalAnalysisInputs()
               .upstreamPublication()
-              .equals(upstream.r2Technical().persistence())
-          || !persisted
-              .technicalAnalysisInputs()
-              .frontendPublication()
-              .equals(upstream.frontend().publication())) {
+              .equals(upstream.persistenceOutput().persistence())) {
         throw new TechnicalUpstreamNotReadyException();
       }
       AnalysisRunRequest expected =
-          assembleMaterialsRequest(source, upstream, policies.reference(), json);
+          entryProfile == null
+              ? assembleMaterialsRequest(source, upstream, profile, policies.reference(), json)
+              : entryEvidenceRequest(source, upstream, entryProfile, policies.reference(), json,
+                  persisted.technicalAnalysisInputs().materialProduct());
       if (!persisted.equals(expected)) {
         throw new TechnicalArgumentsException();
       }
-      return executeEntryEvidenceMaterialsRun(
-          execution, store, policies, source, upstream, persisted, json);
-    }
 
-    /**
-     * Connects only the v3 R4 producer to saved R0/R1/R2/R3 inputs. This branch deliberately does
-     * not call the retained packet builder or initialize a parser/tool session.
-     */
-    private AnalysisRunOutput executeEntryEvidenceMaterialsRun(
-        AnalysisStepExecutionRequest execution,
-        RunStoreHandle store,
-        CanonicalArtifactPolicyRegistry policies,
-        ReadySourcePreparation source,
-        ReadyMaterialUpstream upstream,
-        AnalysisRunRequest persisted,
-        CanonicalJsonCodec json) {
-      EntryEvidenceProfile profile = persisted.technicalAnalysisInputs().entryEvidenceProfile();
-      ArtifactStoreLimits limits = entryEvidenceStoreLimits(profile);
-      FileSystemCanonicalModuleArtifactStore modules =
-          new FileSystemCanonicalModuleArtifactStore(store, json, policies, limits);
-      FileSystemCanonicalAnalysisStepArtifactStore steps =
-          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, limits);
+      TechnicalStores materialStores =
+          technicalStores(store, persisted.technicalAnalysisInputs().materialProduct());
+      FileSystemCanonicalModuleArtifactStore modules = materialStores.modules();
+      FileSystemCanonicalAnalysisStepArtifactStore steps = materialStores.steps();
+      TechnicalStores upstreamStores = persisted.technicalAnalysisInputs().materialProduct()
+              == AnalysisRunRequest.MaterialProduct.ENTRY_EVIDENCE_WITH_FRONTEND_REQUEST_CONTEXT
+          ? technicalStores(store) : materialStores;
+      FileSystemCanonicalModuleArtifactStore upstreamModules = upstreamStores.modules();
+      FileSystemCanonicalAnalysisStepArtifactStore upstreamSteps = upstreamStores.steps();
       FileSystemCanonicalAnalysisStepArtifactStore sourceSteps =
           sourcePreparationAnalysisStepStore(store, json);
-      VerifiedSourceInventoryReference r0Source =
+      VerifiedSourceInventoryReference preparedSource =
           new VerifiedSourceInventoryReference(source.savedSourcePreparation().reportReference());
-      ArtifactControls backendControls = technicalControls(upstream.r1Request());
-      ArtifactControls persistenceControls = technicalControls(upstream.r2Request());
-      ArtifactControls frontendControls = upstream.frontend().controls();
-      ArtifactControls r4Controls = technicalControls(persisted);
-      ApplicationDiscoveryReference discovery =
-          new ApplicationDiscoveryReference(upstream.r1Technical().applicationDiscovery());
-      ProgramGraphsReference navigation =
-          new ProgramGraphsReference(upstream.r1Technical().navigation());
-      AnalysisStepPublicationReference persistence = upstream.r2Technical().persistence();
-      ModulePublicationReference frontend = upstream.frontend().publication();
-
-      SourcePreparationReader preparations = sourcePreparationReader(store);
-      PreparedVerifiedSourceTextReader sourceReader =
-          new PreparedVerifiedSourceTextReader(
-              preparations, new PreparedSourceArchive(storage.preparedSourceArchive()));
-      JavaCodeIndex javaIndex = new JavaCodeIndexReader(steps).reopen(navigation);
-      PersistenceMaterialIndex persistenceIndex =
-          new PersistenceMaterialReader(steps, sourceSteps)
-              .reopenTechnicalV3(
-                  persistence,
-                  upstream.r2Run().runId(),
-                  r0Source,
-                  discovery,
-                  navigation,
-                  backendControls,
+      ArtifactControls collectionControls = technicalControls(upstream.collectionRequest());
+      ArtifactControls persistenceControls = technicalControls(upstream.persistenceRequest());
+      ArtifactControls materialControls = technicalControls(persisted);
+      ApplicationDiscoveryReference r1Discovery =
+          new ApplicationDiscoveryReference(upstream.codeCollectionOutput().applicationDiscovery());
+      ProgramGraphsReference r1Navigation =
+          new ProgramGraphsReference(upstream.codeCollectionOutput().navigation());
+      JavaCodeIndex javaIndex = new JavaCodeIndexReader(upstreamSteps).reopen(r1Navigation);
+      PersistenceMaterialIndex persistence =
+          new PersistenceMaterialReader(upstreamSteps, sourceSteps)
+              .reopenTechnical(
+                  upstream.persistenceOutput().persistence(),
+                  upstream.persistenceRun().runId(),
+                  preparedSource,
+                  r1Discovery,
+                  r1Navigation,
+                  collectionControls,
                   persistenceControls);
       FrontendHttpIndex frontendIndex =
-          new FrontendHttpIndexModulePublisher(modules)
-              .reopenV2(
-                  frontend,
-                  upstream.frontend().owner(),
+          new FrontendHttpIndexModulePublisher(upstreamModules)
+              .reopen(
+                  upstream.codeCollectionOutput().frontendIndex(),
+                  upstream.codeCollectionOutput().applicationDiscovery().address().runId(),
                   source.selectedSourceBasis(),
-                  frontendControls);
-      FrontendSourceUnits frontendUnits =
-          projectFrontendSourceUnits(r0Source, frontend, frontendIndex, source.sourceTexts());
-      List<EntryEvidenceHttpMapping> mappings =
-          evidenceHttpMappings().stream()
-              .map(
-                  mapping ->
-                      new EntryEvidenceHttpMapping(
-                          mapping.clientRef(),
-                          mapping.requestOrigin(),
-                          mapping.requestPathPrefix(),
-                          mapping.backendApplicationRef(),
-                          mapping.backendContextPath(),
-                          mapping.stripPrefix(),
-                          mapping.addPrefix(),
-                          mapping.basis()))
-              .toList();
-      List<org.sourceanalysis.app.analysis.discovery.HttpEntryPoint> entries =
-          new ProgramGraphsExecution(sourceReader, modules, steps, sourceSteps)
-              .reopenTechnicalHttpEntries(r0Source, discovery, backendControls);
-      EntryEvidenceSet evidence;
-      try {
-        evidence =
+                  collectionControls);
+      FrontendSourceUnits projectedFrontendSourceUnits =
+          projectFrontendSourceUnits(
+              preparedSource,
+              upstream.codeCollectionOutput().frontendIndex(),
+              frontendIndex,
+              source.sourceTexts());
+      if (entryProfile != null) {
+        EntryEvidenceSavedInputs.PageProjection pages =
+            EntryEvidenceSavedInputs.projectPages(frontendIndex, source.sourceTexts());
+        Map<String, FrontendSourceUnits.Unit> units = new LinkedHashMap<>();
+        projectedFrontendSourceUnits.units().forEach(unit -> units.put(unit.sourceUnitId(), unit));
+        for (EntryEvidenceSavedInputs.PageMaterial page : pages.pages()) {
+          FrontendSourceUnits.Unit previous =
+              units.putIfAbsent(page.unit().sourceUnitId(), page.unit());
+          if (previous != null && !previous.equals(page.unit())) {
+            throw new IllegalArgumentException("frontend source unit identity is inconsistent");
+          }
+        }
+        FrontendSourceUnits entryUnits =
+            new FrontendSourceUnits(
+                preparedSource, upstream.codeCollectionOutput().frontendIndex(), List.copyOf(units.values()));
+        try {
+        EntryEvidenceSet evidence =
             new EntryEvidenceAssembler()
                 .assemble(
                     new EntryEvidenceRequest(
-                        r0Source,
-                        discovery,
-                        navigation,
-                        persistence,
-                        frontend,
-                        entries,
+                        preparedSource,
+                        r1Discovery,
+                        r1Navigation,
+                        upstream.persistenceOutput().persistence(),
+                        upstream.codeCollectionOutput().frontendIndex(),
+                        EntryEvidenceSavedInputs.reopenHttpEntries(
+                            upstreamSteps,
+                            sourceSteps,
+                            r1Discovery,
+                            preparedSource,
+                            collectionControls,
+                            source.sourceTexts(),
+                            javaIndex),
                         javaIndex,
-                        persistenceIndex,
+                        persistence,
                         frontendIndex,
-                        frontendUnits,
-                        mappings,
-                        profile));
-      } catch (EntryEvidenceAssembler.EntryLimitExceededException capacity) {
-        return blockedEntryEvidenceOutput(
-            execution.runId(),
-            persisted,
-            upstream,
-            "ENTRY_EVIDENCE_ENTRY_COUNT_LIMIT_EXCEEDED",
-            "entries",
-            capacity.limit(),
-            capacity.actual(),
-            json);
-      }
-      try {
+                        entryUnits,
+                        pages,
+                        List.of(),
+                        entryProfile),
+                    source.sourceTexts());
         AnalysisStepPublicationReference publication =
-            new EntryEvidencePublisher(modules, steps, sourceSteps)
-                .publishTechnicalV3(
+            new EntryEvidencePublisher(modules, steps, sourceSteps, upstreamSteps,
+                    upstreamSteps, upstreamModules)
+                .publishWithFrontendRequestContext(
                     execution.runId(),
-                    r0Source,
-                    persisted.selectedSourceBasis(),
-                    discovery,
-                    navigation,
-                    persistence,
-                    frontend,
-                    frontendControls,
-                    backendControls,
+                    preparedSource,
+                    source.selectedSourceBasis(),
+                    r1Discovery,
+                    r1Navigation,
+                    upstream.persistenceOutput().persistence(),
+                    upstream.codeCollectionOutput().frontendIndex(),
+                    collectionControls,
+                    collectionControls,
                     persistenceControls,
-                    r4Controls,
-                    evidence);
-        new EntryEvidenceReader(modules, steps).reopen(publication);
+                    materialControls,
+                    evidence, entryEvidenceSchema(persisted.technicalAnalysisInputs().materialProduct()));
+        new EntryEvidenceReader(modules, steps)
+            .reopenWithFrontendRequestContext(publication, execution.runId(), source.selectedSourceBasis(),
+                materialControls, entryEvidenceSchema(persisted.technicalAnalysisInputs().materialProduct()));
         return AnalysisRunOutput.technical(
-            TechnicalRunOutput.fourOperations(
+            new TechnicalRunOutput(
                 AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS,
                 execution.runId(),
                 persisted.selectedSourceBasis(),
-                persistence,
+                upstream.persistenceOutput().persistence(),
                 TechnicalInspectionStatus.CHECKS_COMPLETE,
                 TechnicalContinuationStatus.READY,
-                upstream.r1Technical().readinessReport(),
-                frontend,
-                discovery.publication(),
-                navigation.publication(),
-                persistence,
+                upstream.codeCollectionOutput().readinessReport(),
+                upstream.codeCollectionOutput().frontendIndex(),
+                upstream.codeCollectionOutput().applicationDiscovery(),
+                upstream.codeCollectionOutput().navigation(),
+                upstream.persistenceOutput().persistence(),
+                null,
                 publication,
                 List.of()));
-      } catch (EntryEvidencePublisher.CapacityExceededException capacity) {
-        return blockedEntryEvidenceOutput(
-            execution.runId(),
-            persisted,
-            upstream,
-            capacity.code(),
-            capacity.subject(),
-            capacity.limit(),
-            capacity.actual(),
-            json);
+        } catch (EntryEvidenceAssembler.EntryLimitExceededException failure) {
+          return capacityFailure(store, execution.runId(), persisted, upstream, json,
+              "ENTRY_EVIDENCE_ENTRY_COUNT_LIMIT_EXCEEDED", failure.limit(), failure.actual(), "ENTRIES", null);
+        } catch (EntryEvidencePublisher.CapacityExceededException failure) {
+          return capacityFailure(store, execution.runId(), persisted, upstream, json,
+              failure.code(), failure.limit(), failure.actual(), "UTF8_BYTES",
+              "ENTRY_EVIDENCE_ENTRY_BYTE_LIMIT_EXCEEDED".equals(failure.code()) ? failure.subject() : null);
+        }
       }
+      CodeReadingMaterialSet materials =
+          new DefaultCodeReadingMaterialBuilder()
+              .build(
+                  new CodeReadingMaterialRequest(
+                      preparedSource,
+                      r1Navigation,
+                      upstream.persistenceOutput().persistence(),
+                      javaIndex,
+                      persistence,
+                      profile,
+                      frontendIndex,
+                      projectedFrontendSourceUnits));
+      AnalysisStepPublicationReference publication =
+          new CodeReadingMaterialPublisher(modules, steps, sourceSteps)
+              .publishTechnical(
+                  execution.runId(),
+                  preparedSource,
+                  r1Discovery,
+                  r1Navigation,
+                  upstream.persistenceOutput().persistence(),
+                  collectionControls,
+                  persistenceControls,
+                  materialControls,
+                  materials);
+      new CodeReadingMaterialReader(modules, steps, sourceSteps)
+          .reopenTechnical(
+              publication,
+              execution.runId(),
+              source.selectedSourceBasis(),
+              r1Discovery,
+              r1Navigation,
+              upstream.persistenceOutput().persistence(),
+              collectionControls,
+              persistenceControls,
+              materialControls);
+      return AnalysisRunOutput.technical(
+          new TechnicalRunOutput(
+              AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS,
+              execution.runId(),
+              persisted.selectedSourceBasis(),
+              upstream.persistenceOutput().persistence(),
+              TechnicalInspectionStatus.CHECKS_COMPLETE,
+              TechnicalContinuationStatus.READY,
+              upstream.codeCollectionOutput().readinessReport(),
+              upstream.codeCollectionOutput().frontendIndex(),
+              upstream.codeCollectionOutput().applicationDiscovery(),
+              upstream.codeCollectionOutput().navigation(),
+              upstream.persistenceOutput().persistence(),
+              publication,
+              List.of()));
     }
 
-    /** Records a named evidence-capacity failure without writing a false Step05 receipt. */
-    private static AnalysisRunOutput blockedEntryEvidenceOutput(
-        AnalysisRunId runId,
-        AnalysisRunRequest request,
-        ReadyMaterialUpstream upstream,
-        String code,
-        String subject,
-        long limit,
-        long actual,
-        CanonicalJsonCodec json) {
-      ObjectNode detail = JsonNodeFactory.instance.objectNode();
-      detail.put("code", code);
-      detail.put("subject", subject);
-      detail.put("limit", limit);
-      detail.put("actual", actual);
-      detail.put("operation", AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS.name());
-      TechnicalProblemReference problem =
-          new TechnicalProblemReference(
-              code, SourceAnalysisExecution.reference("technical-problem", detail, json));
-      return AnalysisRunOutput.technical(
-          TechnicalRunOutput.fourOperations(
-              AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS,
-              runId,
-              request.selectedSourceBasis(),
-              upstream.r2Technical().persistence(),
-              TechnicalInspectionStatus.CHECKS_COMPLETE,
-              TechnicalContinuationStatus.BLOCKED,
-              upstream.r1Technical().readinessReport(),
-              upstream.frontend().publication(),
-              upstream.r1Technical().applicationDiscovery(),
-              upstream.r1Technical().navigation(),
-              upstream.r2Technical().persistence(),
-              null,
-              List.of(problem)));
+    private AnalysisRunOutput capacityFailure(RunStoreHandle store, AnalysisRunId runId,
+        AnalysisRunRequest request, ReadyMaterialUpstream upstream, CanonicalJsonCodec json,
+        String code, long limit, long actual, String unit, String entryId) {
+      ObjectNode receipt = JsonNodeFactory.instance.objectNode();
+      receipt.put("schemaVersion", "technical-entry-evidence-failure-v1");
+      receipt.put("runId", runId.value());
+      receipt.put("requestSha256", RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, runId)
+          .analysisRun().analysisRunRequestReference().sha256().value());
+      receipt.put("snapshotId", request.selectedSourceBasis().snapshotId().value());
+      receipt.put("preparationRunId", request.selectedSourceBasis().preparedSource().publication().address().runId().value());
+      receipt.put("upstreamRunId", upstream.persistenceRun().runId().value());
+      receipt.put("upstreamReceiptSha256", request.technicalAnalysisInputs().upstreamPublication().analysisStepReceiptSha256().value());
+      receipt.put("reasonCode", code); receipt.put("limit", limit); receipt.put("actual", actual); receipt.put("unit", unit);
+      if (entryId != null) receipt.put("entryId", entryId);
+      ImmutableBytes bytes = json.encodeCanonical(receipt);
+      RunStoreBootstrap.writePrivateTechnicalFailure(store, runId, bytes);
+      TechnicalProblemReference problem = new TechnicalProblemReference(code,
+          SourceAnalysisExecution.reference("technical-problem", receipt, json));
+      return AnalysisRunOutput.technical(new TechnicalRunOutput(
+          AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS, runId,
+          request.selectedSourceBasis(), upstream.persistenceOutput().persistence(),
+          TechnicalInspectionStatus.CHECKS_INCOMPLETE, TechnicalContinuationStatus.BLOCKED,
+          upstream.collectionUpstream().technical().readinessReport(), upstream.collectionUpstream().technical().frontendIndex(),
+          upstream.collectionUpstream().technical().applicationDiscovery(), upstream.collectionUpstream().technical().navigation(),
+          upstream.persistenceOutput().persistence(), null, List.of(problem)));
     }
 
-    /**
-     * Persists the exact R1/R3/R2 admission chain without pretending that the historical packet
-     * publisher is the pending entry-evidence publisher. The latter owns the Step05 v3 payload and
-     * is intentionally connected in its own work unit.
-     */
-    private static AnalysisRunOutput blockedAssembleMaterialsOutput(
-        AnalysisRunId runId,
-        AnalysisRunRequest request,
-        ReadyMaterialUpstream upstream,
-        CanonicalJsonCodec json) {
-      ObjectNode detail = JsonNodeFactory.instance.objectNode();
-      detail.put("code", "ENTRY_EVIDENCE_PUBLISHER_NOT_CONNECTED");
-      detail.put("operation", AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS.name());
-      detail.put("schema", "entry-evidence-v1");
-      TechnicalProblemReference problem =
-          new TechnicalProblemReference(
-              "ENTRY_EVIDENCE_PUBLISHER_NOT_CONNECTED",
-              SourceAnalysisExecution.reference("technical-problem", detail, json));
-      return AnalysisRunOutput.technical(
-          TechnicalRunOutput.fourOperations(
-              AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS,
-              runId,
-              request.selectedSourceBasis(),
-              upstream.r2Technical().persistence(),
-              TechnicalInspectionStatus.CHECKS_COMPLETE,
-              TechnicalContinuationStatus.BLOCKED,
-              upstream.r1Technical().readinessReport(),
-              upstream.frontend().publication(),
-              upstream.r1Technical().applicationDiscovery(),
-              upstream.r1Technical().navigation(),
-              upstream.r2Technical().persistence(),
-              null,
-              List.of(problem)));
+    private ObjectNode reopenCapacityFailure(RunStoreHandle store, AnalysisRunId runId,
+        AnalysisRunRequest request, TechnicalRunOutput output) {
+      CanonicalJsonCodec json = new CanonicalJsonCodec();
+      ImmutableBytes bytes = RunStoreBootstrap.reopenPrivateTechnicalFailure(store, runId)
+          .orElseThrow(TechnicalArgumentsException::new);
+      JsonNode parsed = json.parseCanonical(bytes);
+      if (!(parsed instanceof ObjectNode receipt)) throw new TechnicalArgumentsException();
+      String code = receipt.path("reasonCode").asText();
+      boolean entry = "ENTRY_EVIDENCE_ENTRY_BYTE_LIMIT_EXCEEDED".equals(code);
+      boolean count = "ENTRY_EVIDENCE_ENTRY_COUNT_LIMIT_EXCEEDED".equals(code);
+      if (!(entry || count || "ENTRY_EVIDENCE_PUBLICATION_BYTE_LIMIT_EXCEEDED".equals(code))
+          || receipt.size() != (entry ? 12 : 11)
+          || !"technical-entry-evidence-failure-v1".equals(receipt.path("schemaVersion").asText())
+          || !runId.value().equals(receipt.path("runId").asText())
+          || !RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, runId).analysisRun().analysisRunRequestReference().sha256().value().equals(receipt.path("requestSha256").asText())
+          || !request.selectedSourceBasis().snapshotId().value().equals(receipt.path("snapshotId").asText())
+          || !request.selectedSourceBasis().preparedSource().publication().address().runId().value().equals(receipt.path("preparationRunId").asText())
+          || !request.technicalAnalysisInputs().upstreamPublication().address().runId().value().equals(receipt.path("upstreamRunId").asText())
+          || !request.technicalAnalysisInputs().upstreamPublication().analysisStepReceiptSha256().value().equals(receipt.path("upstreamReceiptSha256").asText())
+          || !receipt.path("limit").isIntegralNumber() || !receipt.path("limit").canConvertToLong()
+          || !receipt.path("actual").isIntegralNumber() || !receipt.path("actual").canConvertToLong()
+          || receipt.path("limit").longValue() < 1
+          || receipt.path("limit").longValue() != (count ? request.technicalAnalysisInputs().entryEvidenceProfile().maxEntries() : entry ? request.technicalAnalysisInputs().entryEvidenceProfile().maxEntryUtf8Bytes() : request.technicalAnalysisInputs().entryEvidenceProfile().maxPublicationUtf8Bytes()) || receipt.path("actual").longValue() <= receipt.path("limit").longValue()
+          || !(count ? "ENTRIES" : "UTF8_BYTES").equals(receipt.path("unit").asText())
+          || (entry && !receipt.path("entryId").asText().matches("entry:[0-9a-f]{64}"))
+          || !output.problems().equals(List.of(new TechnicalProblemReference(code, SourceAnalysisExecution.reference("technical-problem", receipt, json))))) throw new TechnicalArgumentsException();
+      return receipt;
     }
 
     /**
@@ -1148,11 +1044,11 @@ final class TechnicalAnalysisConfiguredRuntime {
      * used; this helper does not parse or execute frontend source.
      */
     private static FrontendSourceUnits projectFrontendSourceUnits(
-        VerifiedSourceInventoryReference r0Source,
+        VerifiedSourceInventoryReference preparedSource,
         ModulePublicationReference frontendPublication,
         FrontendHttpIndex frontendIndex,
         VerifiedSourceTextSet sourceTexts) {
-      Objects.requireNonNull(r0Source, "R0 source inventory");
+      Objects.requireNonNull(preparedSource, "R0 source inventory");
       Objects.requireNonNull(frontendPublication, "R1 frontend publication");
       Objects.requireNonNull(frontendIndex, "reopened frontend index");
       Objects.requireNonNull(sourceTexts, "R0 verified source texts");
@@ -1165,77 +1061,35 @@ final class TechnicalAnalysisConfiguredRuntime {
       Map<String, FrontendSourceUnits.Unit> units = new LinkedHashMap<>();
       for (var request : frontendIndex.requests()) {
         for (FrontendWrapperCall wrapper : request.wrapperPath()) {
+          VerifiedSourceTextDocument document = documents.get(wrapper.sourcePath());
+          if (document == null || !document.sha256().value().equals(wrapper.sourceSha256())) {
+            throw new IllegalArgumentException("frontend wrapper source is not exact R0 text");
+          }
           if (!contains(wrapper.sourceUnitRange(), wrapper.callRange())) {
             throw new IllegalArgumentException("frontend wrapper call is outside its source unit");
           }
-          addFrontendSourceUnit(
-              units,
-              documents,
-              wrapper.sourcePath(),
-              wrapper.sourceSha256(),
-              wrapper.sourceUnitRange(),
-              wrapper.sourceUnitKind());
+          String source = new String(document.rawUtf8().copyToByteArray(), StandardCharsets.UTF_8);
+          SourceRange range = wrapper.sourceUnitRange();
+          long end = (long) range.startOffsetUtf16() + range.lengthUtf16();
+          if (end > source.length()) {
+            throw new IllegalArgumentException("frontend source unit range is outside R0 text");
+          }
+          String identity = frontendSourceUnitIdentity(wrapper);
+          FrontendSourceUnits.Unit unit =
+              new FrontendSourceUnits.Unit(
+                  identity,
+                  wrapper.sourcePath(),
+                  wrapper.sourceSha256(),
+                  range,
+                  wrapper.sourceUnitKind(),
+                  source.substring(range.startOffsetUtf16(), (int) end));
+          FrontendSourceUnits.Unit previous = units.putIfAbsent(identity, unit);
+          if (previous != null && !previous.equals(unit)) {
+            throw new IllegalArgumentException("frontend source unit identity is inconsistent");
+          }
         }
-        request
-            .supportingSourceUnits()
-            .forEach(
-                supporting ->
-                    addFrontendSourceUnit(
-                        units,
-                        documents,
-                        supporting.sourcePath(),
-                        supporting.sourceSha256(),
-                        supporting.sourceUnitRange(),
-                        supporting.sourceUnitKind()));
       }
-      frontendIndex
-          .supportingSourceUnits()
-          .forEach(
-              supporting ->
-                  addFrontendSourceUnit(
-                      units,
-                      documents,
-                      supporting.sourcePath(),
-                      supporting.sourceSha256(),
-                      supporting.sourceUnitRange(),
-                      supporting.sourceUnitKind()));
-      return new FrontendSourceUnits(
-          r0Source,
-          frontendPublication,
-          units.values().stream()
-              .sorted(java.util.Comparator.comparing(FrontendSourceUnits.Unit::sourceUnitId))
-              .toList());
-    }
-
-    private static void addFrontendSourceUnit(
-        Map<String, FrontendSourceUnits.Unit> units,
-        Map<String, VerifiedSourceTextDocument> documents,
-        String path,
-        String sourceSha256,
-        SourceRange range,
-        FrontendWrapperCall.SourceUnitKind kind) {
-      VerifiedSourceTextDocument document = documents.get(path);
-      if (document == null || !document.sha256().value().equals(sourceSha256)) {
-        throw new IllegalArgumentException("frontend source unit is not exact R0 text");
-      }
-      String source = new String(document.rawUtf8().copyToByteArray(), StandardCharsets.UTF_8);
-      long end = (long) range.startOffsetUtf16() + range.lengthUtf16();
-      if (range.startOffsetUtf16() < 0 || end > source.length()) {
-        throw new IllegalArgumentException("frontend source unit range is outside R0 text");
-      }
-      String identity = frontendSourceUnitIdentity(path, sourceSha256, range, kind);
-      FrontendSourceUnits.Unit unit =
-          new FrontendSourceUnits.Unit(
-              identity,
-              path,
-              sourceSha256,
-              range,
-              kind,
-              source.substring(range.startOffsetUtf16(), (int) end));
-      FrontendSourceUnits.Unit previous = units.putIfAbsent(identity, unit);
-      if (previous != null && !previous.equals(unit)) {
-        throw new IllegalArgumentException("frontend source unit identity is inconsistent");
-      }
+      return new FrontendSourceUnits(preparedSource, frontendPublication, List.copyOf(units.values()));
     }
 
     private static boolean contains(SourceRange enclosing, SourceRange nested) {
@@ -1244,20 +1098,17 @@ final class TechnicalAnalysisConfiguredRuntime {
       return enclosing.startOffsetUtf16() <= nested.startOffsetUtf16() && enclosingEnd >= nestedEnd;
     }
 
-    private static String frontendSourceUnitIdentity(
-        String path,
-        String sourceSha256,
-        SourceRange range,
-        FrontendWrapperCall.SourceUnitKind kind) {
-      return path
+    private static String frontendSourceUnitIdentity(FrontendWrapperCall wrapper) {
+      SourceRange range = wrapper.sourceUnitRange();
+      return wrapper.sourcePath()
           + "@"
-          + sourceSha256
+          + wrapper.sourceSha256()
           + ":"
           + range.startOffsetUtf16()
           + ":"
           + range.lengthUtf16()
           + ":"
-          + kind.name();
+          + wrapper.sourceUnitKind().name();
     }
 
     private AnalysisRunRequest analyzePersistenceRequest(
@@ -1267,7 +1118,7 @@ final class TechnicalAnalysisConfiguredRuntime {
         ArtifactPolicyRegistryReference policyReference,
         CanonicalJsonCodec json) {
       ObjectNode profile = JsonNodeFactory.instance.objectNode();
-      profile.put("schemaVersion", FOUR_OPERATION_CONFIG_SCHEMA);
+      profile.put("schemaVersion", CONFIG_SCHEMA);
       profile.put("operation", AnalysisRunRequest.TechnicalOperation.ANALYZE_PERSISTENCE.name());
       ArrayNode plugins = profile.putArray("plugins");
       persistence
@@ -1283,34 +1134,24 @@ final class TechnicalAnalysisConfiguredRuntime {
       ObjectNode budget = JsonNodeFactory.instance.objectNode();
       budget.put("persistenceResourceParsing", persistence.enabled());
       ObjectNode schema = JsonNodeFactory.instance.objectNode();
-      schema.put("schemaVersion", FOUR_OPERATION_CONFIG_SCHEMA);
-      schema.put("module", "persistence-material-index-v2");
+      schema.put("schemaVersion", CONFIG_SCHEMA);
+      schema.put("module", "persistence-material-index-v1");
       ObjectNode toolchain = JsonNodeFactory.instance.objectNode();
       toolchain.put("mode", persistence.enabled() ? "mybatis-jsqlparser" : "disabled");
       if (persistence.enabled()) {
         toolchain.put("mybatis", "3.5.19");
         toolchain.put("jsqlparser", "5.3");
       }
-      ArtifactReference technicalProfile =
-          SourceAnalysisExecution.reference("technical-profile", profile, json);
-      ArtifactReference resourceBudget =
-          SourceAnalysisExecution.reference("technical-resource-budget", budget, json);
-      ArtifactReference schemaBundle =
-          SourceAnalysisExecution.reference("technical-schema-bundle", schema, json);
-      ArtifactReference toolchainRef =
-          SourceAnalysisExecution.reference("technical-toolchain", toolchain, json);
-      ArtifactReference policy =
-          new ArtifactReference(policyReference.artifactId(), policyReference.sha256());
-      return AnalysisRunRequest.technicalFourOperations(
+      return AnalysisRunRequest.technical(
           readySource.selectedSourceBasis(),
-          AnalysisRunRequest.TechnicalOperation.ANALYZE_PERSISTENCE,
-          technicalProfile,
-          resourceBudget,
-          schemaBundle,
-          toolchainRef,
-          policy,
-          upstream.technical().navigation(),
-          null);
+          new AnalysisRunRequest.TechnicalAnalysisInputs(
+              AnalysisRunRequest.TechnicalOperation.ANALYZE_PERSISTENCE,
+              SourceAnalysisExecution.reference("technical-profile", profile, json),
+              SourceAnalysisExecution.reference("technical-resource-budget", budget, json),
+              SourceAnalysisExecution.reference("technical-schema-bundle", schema, json),
+              SourceAnalysisExecution.reference("technical-toolchain", toolchain, json),
+              new ArtifactReference(policyReference.artifactId(), policyReference.sha256()),
+              upstream.technical().navigation()));
     }
 
     private AnalysisRunReference selectAnalyzePersistenceRun(
@@ -1355,8 +1196,6 @@ final class TechnicalAnalysisConfiguredRuntime {
       AnalysisRunRequest persisted =
           RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, execution.runId()).request();
       if (persisted.requestKind() != AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
-          || persisted.technicalAnalysisInputs().wireVersion()
-              != AnalysisRunRequest.TechnicalWireVersion.V5
           || persisted.technicalAnalysisInputs().operation()
               != AnalysisRunRequest.TechnicalOperation.ANALYZE_PERSISTENCE) {
         throw new IllegalArgumentException("queued run is not an analyze-persistence request");
@@ -1391,19 +1230,19 @@ final class TechnicalAnalysisConfiguredRuntime {
       PreparedVerifiedSourceTextReader sourceReader =
           new PreparedVerifiedSourceTextReader(
               preparations, new PreparedSourceArchive(storage.preparedSourceArchive()));
-      VerifiedSourceInventoryReference r0Source =
+      VerifiedSourceInventoryReference preparedSource =
           new VerifiedSourceInventoryReference(source.savedSourcePreparation().reportReference());
-      ArtifactControls r1Controls = technicalControls(upstream.request());
-      ArtifactControls r2Controls = technicalControls(persisted);
+      ArtifactControls collectionControls = technicalControls(upstream.request());
+      ArtifactControls persistenceControls = technicalControls(persisted);
       JavaCodeIndex javaIndex =
           new JavaCodeIndexReader(steps)
               .reopen(new ProgramGraphsReference(upstream.technical().navigation()));
       List<org.sourceanalysis.app.analysis.discovery.MapperCatalogEntry> mapperCatalog =
           new ProgramGraphsExecution(sourceReader, modules, steps, sourceSteps)
               .reopenTechnicalMapperCatalog(
-                  r0Source,
+                  preparedSource,
                   new ApplicationDiscoveryReference(upstream.technical().applicationDiscovery()),
-                  r1Controls);
+                  collectionControls);
       PersistenceMaterialIndex index =
           new DefaultPersistenceAnalyzer()
               .analyze(
@@ -1413,20 +1252,26 @@ final class TechnicalAnalysisConfiguredRuntime {
                       source.sourceTexts(),
                       mapperCatalog,
                       persistence));
-      PersistenceMaterialPublisher publisher =
-          new PersistenceMaterialPublisher(modules, steps, sourceSteps);
-      ApplicationDiscoveryReference discovery =
-          new ApplicationDiscoveryReference(upstream.technical().applicationDiscovery());
-      ProgramGraphsReference navigation =
-          new ProgramGraphsReference(upstream.technical().navigation());
       var publication =
-          publisher.publishTechnicalV3(
-              execution.runId(), r0Source, discovery, r1Controls, r2Controls, index);
-      PersistenceMaterialReader reader = new PersistenceMaterialReader(steps, sourceSteps);
-      reader.reopenTechnicalV3(
-          publication, execution.runId(), r0Source, discovery, navigation, r1Controls, r2Controls);
+          new PersistenceMaterialPublisher(modules, steps, sourceSteps)
+              .publishTechnical(
+                  execution.runId(),
+                  preparedSource,
+                  new ApplicationDiscoveryReference(upstream.technical().applicationDiscovery()),
+                  collectionControls,
+                  persistenceControls,
+                  index);
+      new PersistenceMaterialReader(steps, sourceSteps)
+          .reopenTechnical(
+              publication,
+              execution.runId(),
+              preparedSource,
+              new ApplicationDiscoveryReference(upstream.technical().applicationDiscovery()),
+              new ProgramGraphsReference(upstream.technical().navigation()),
+              collectionControls,
+              persistenceControls);
       return AnalysisRunOutput.technical(
-          TechnicalRunOutput.fourOperations(
+          new TechnicalRunOutput(
               AnalysisRunRequest.TechnicalOperation.ANALYZE_PERSISTENCE,
               execution.runId(),
               persisted.selectedSourceBasis(),
@@ -1434,7 +1279,7 @@ final class TechnicalAnalysisConfiguredRuntime {
               TechnicalInspectionStatus.CHECKS_COMPLETE,
               TechnicalContinuationStatus.READY,
               upstream.technical().readinessReport(),
-              null,
+              upstream.technical().frontendIndex(),
               upstream.technical().applicationDiscovery(),
               upstream.technical().navigation(),
               publication,
@@ -1487,11 +1332,13 @@ final class TechnicalAnalysisConfiguredRuntime {
         AnalysisRunReference queued, AnalysisRunRequest expectedRequest, RunStoreHandle store) {
       ReadySourcePreparation source = reopenSavedSourcePreparationReady();
       TechnicalJavaConfig javaConfiguration = technicalJavaConfig();
+      TechnicalFrontendConfig frontendConfiguration = technicalFrontendConfig(source.sourceTexts());
       CanonicalJsonCodec json = new CanonicalJsonCodec();
       JavaCompilationInputRecord input =
           javaCompilationInputRecord(source, javaConfiguration, json);
       ArtifactReference currentToolchain =
-          technicalToolchainReferenceV3(javaConfiguration, input, json);
+          technicalToolchainReference(
+              javaConfiguration, frontendToolIdentity(frontendConfiguration), input, json);
       if (!expectedRequest.technicalAnalysisInputs().toolchainRef().equals(currentToolchain)) {
         throw new TechnicalArgumentsException();
       }
@@ -1523,7 +1370,9 @@ final class TechnicalAnalysisConfiguredRuntime {
         CanonicalArtifactPolicyRegistry policies,
         CanonicalJsonCodec json,
         TechnicalJavaConfig javaConfiguration,
-        Function<JavaCompilationEnvironment, JavaCodeSession> sessionOpener) {
+        TechnicalFrontendConfig frontendConfiguration,
+        Function<JavaCompilationEnvironment, JavaCodeSession> sessionOpener,
+        Supplier<FrontendSyntaxTool> frontendSyntaxToolSupplier) {
       if (execution.intent() != AnalysisExecutionIntent.COLLECT_CODE
           || execution.upstreamRunId() != null
           || execution.exactMaterialId() != null) {
@@ -1532,8 +1381,6 @@ final class TechnicalAnalysisConfiguredRuntime {
       AnalysisRunRequest persisted =
           RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, execution.runId()).request();
       if (persisted.requestKind() != AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
-          || persisted.technicalAnalysisInputs().wireVersion()
-              != AnalysisRunRequest.TechnicalWireVersion.V5
           || persisted.technicalAnalysisInputs().operation()
               != AnalysisRunRequest.TechnicalOperation.COLLECT_CODE) {
         throw new IllegalArgumentException("queued run is not a collect-code technical request");
@@ -1597,7 +1444,8 @@ final class TechnicalAnalysisConfiguredRuntime {
             store);
       }
       if (!sidecar.orElseThrow().equals(currentInput.canonicalJson())
-          || !sameJavaAnalysisBasis(persisted, javaConfiguration, currentInput, json)) {
+          || !sameJavaAnalysisBasis(
+              persisted, reopened, javaConfiguration, frontendConfiguration, currentInput, json)) {
         return blockedCollectCodeOutput(
             execution.runId(),
             persisted,
@@ -1614,7 +1462,16 @@ final class TechnicalAnalysisConfiguredRuntime {
             Objects.requireNonNull(
                 sessionOpener.apply(readiness.environment()), "opened Java code session")) {
           return readyCollectCodeOutput(
-              execution.runId(), persisted, reopened, readiness, ignored, policies, json, store);
+              execution.runId(),
+              persisted,
+              reopened,
+              readiness,
+              ignored,
+              frontendConfiguration,
+              frontendSyntaxToolSupplier,
+              policies,
+              json,
+              store);
         }
       }
       return blockedCollectCodeOutput(
@@ -1625,28 +1482,50 @@ final class TechnicalAnalysisConfiguredRuntime {
         ReadySourcePreparation readySource,
         org.sourceanalysis.app.artifact.ArtifactPolicyRegistryReference policyReference,
         CanonicalJsonCodec json,
-        TechnicalJavaConfig javaConfiguration) {
+        TechnicalJavaConfig javaConfiguration,
+        TechnicalFrontendConfig frontend) {
+      return collectCodeRequest(
+          readySource,
+          policyReference,
+          json,
+          javaConfiguration,
+          frontend,
+          frontendToolIdentity(frontend));
+    }
+
+    /** Test-only identity injection leaves framework-owned production paths outside YAML. */
+    private AnalysisRunRequest collectCodeRequest(
+        ReadySourcePreparation readySource,
+        org.sourceanalysis.app.artifact.ArtifactPolicyRegistryReference policyReference,
+        CanonicalJsonCodec json,
+        TechnicalJavaConfig javaConfiguration,
+        TechnicalFrontendConfig frontend,
+        FrontendToolIdentity frontendToolIdentity) {
+      if (frontend.enabled() != (frontendToolIdentity != null)) {
+        throw new IllegalArgumentException(
+            "frontend tool identity does not match frontend enablement");
+      }
       ObjectNode profile = JsonNodeFactory.instance.objectNode();
-      profile.put("schemaVersion", FOUR_OPERATION_CONFIG_SCHEMA);
+      profile.put("schemaVersion", CONFIG_SCHEMA);
       profile.put("operation", AnalysisRunRequest.TechnicalOperation.COLLECT_CODE.name());
+      profile.put("frontendEnabled", frontend.enabled());
+      appendFrontendProfile(profile, frontend);
       ObjectNode budget = JsonNodeFactory.instance.objectNode();
       budget.put("externalCompilationInputValidation", true);
       ObjectNode schema = JsonNodeFactory.instance.objectNode();
-      schema.put("schemaVersion", FOUR_OPERATION_CONFIG_SCHEMA);
+      schema.put("schemaVersion", CONFIG_SCHEMA);
       schema.put("module", "java-analysis-readiness");
-      return AnalysisRunRequest.technicalFourOperations(
+      return AnalysisRunRequest.technical(
           readySource.selectedSourceBasis(),
-          AnalysisRunRequest.TechnicalOperation.COLLECT_CODE,
-          SourceAnalysisExecution.reference("technical-profile", profile, json),
-          SourceAnalysisExecution.reference("technical-resource-budget", budget, json),
-          SourceAnalysisExecution.reference("technical-schema-bundle", schema, json),
-          technicalToolchainReferenceV3(
-              javaConfiguration,
-              javaCompilationInputRecord(readySource, javaConfiguration, json),
-              json),
-          new ArtifactReference(policyReference.artifactId(), policyReference.sha256()),
-          readySource.selectedSourceBasis().preparedSource().publication(),
-          null);
+          new AnalysisRunRequest.TechnicalAnalysisInputs(
+              AnalysisRunRequest.TechnicalOperation.COLLECT_CODE,
+              SourceAnalysisExecution.reference("technical-profile", profile, json),
+              SourceAnalysisExecution.reference("technical-resource-budget", budget, json),
+              SourceAnalysisExecution.reference("technical-schema-bundle", schema, json),
+              technicalToolchainReference(
+                  readySource, javaConfiguration, frontendToolIdentity, json),
+              new ArtifactReference(policyReference.artifactId(), policyReference.sha256()),
+              readySource.selectedSourceBasis().preparedSource().publication()));
     }
 
     /** Appends static frontend controls and selected opaque R0 configuration-source identities. */
@@ -1712,12 +1591,21 @@ final class TechnicalAnalysisConfiguredRuntime {
           .value();
     }
 
-    /**
-     * Binds the queued v3 Java handoff without requiring optional JDT tooling to be installed
-     * before the module-five readiness result can be persisted.
-     */
-    private static ArtifactReference technicalToolchainReferenceV3(
+    private static ArtifactReference technicalToolchainReference(
+        ReadySourcePreparation readySource,
         TechnicalJavaConfig configuration,
+        FrontendToolIdentity frontendToolIdentity,
+        CanonicalJsonCodec json) {
+      return technicalToolchainReference(
+          configuration,
+          frontendToolIdentity,
+          javaCompilationInputRecord(readySource, configuration, json),
+          json);
+    }
+
+    private static ArtifactReference technicalToolchainReference(
+        TechnicalJavaConfig configuration,
+        FrontendToolIdentity frontendToolIdentity,
         JavaCompilationInputRecord compilationInput,
         CanonicalJsonCodec json) {
       ObjectNode toolchain = JsonNodeFactory.instance.objectNode();
@@ -1730,8 +1618,7 @@ final class TechnicalAnalysisConfiguredRuntime {
         toolchain.putNull("jdtDistributionDigest");
       } else {
         toolchain.put(
-            "jdtDistributionDigest",
-            observedJdtDistributionDigest(configuration.jdtInstallation()));
+            "jdtDistributionDigest", jdtDistributionDigest(configuration.jdtInstallation()));
       }
       if (configuration.toolJavaHome() == null) {
         toolchain.putNull("toolJavaReleaseDigest");
@@ -1739,14 +1626,27 @@ final class TechnicalAnalysisConfiguredRuntime {
       } else {
         toolchain.put(
             "toolJavaReleaseDigest",
-            observedFileDigest(configuration.toolJavaHome().resolve("release")));
+            fileDigest(
+                configuration.toolJavaHome().resolve("release"),
+                "configured JDT tool Java release is unavailable"));
         toolchain.put(
             "toolJavaLauncherDigest",
-            observedFileDigest(configuration.toolJavaHome().resolve("bin").resolve("java")));
+            fileDigest(
+                configuration.toolJavaHome().resolve("bin").resolve("java"),
+                "configured JDT tool Java launcher is unavailable"));
       }
-      toolchain.putNull("frontendNodeExecutableDigest");
-      toolchain.putNull("frontendSyntaxHelperDigest");
-      toolchain.putNull("frontendSyntaxLockfileDigest");
+      if (frontendToolIdentity == null) {
+        toolchain.putNull("frontendNodeExecutableDigest");
+        toolchain.putNull("frontendSyntaxHelperDigest");
+        toolchain.putNull("frontendSyntaxLockfileDigest");
+      } else {
+        toolchain.put(
+            "frontendNodeExecutableDigest", frontendToolIdentity.nodeExecutableSha256().value());
+        toolchain.put(
+            "frontendSyntaxHelperDigest", frontendToolIdentity.frameworkHelperSha256().value());
+        toolchain.put(
+            "frontendSyntaxLockfileDigest", frontendToolIdentity.frameworkLockfileSha256().value());
+      }
       return SourceAnalysisExecution.reference("technical-toolchain", toolchain, json);
     }
 
@@ -1758,14 +1658,18 @@ final class TechnicalAnalysisConfiguredRuntime {
 
     private static boolean sameJavaAnalysisBasis(
         AnalysisRunRequest persisted,
+        ReadySourcePreparation readySource,
         TechnicalJavaConfig configuration,
+        TechnicalFrontendConfig frontend,
         JavaCompilationInputRecord compilationInput,
         CanonicalJsonCodec json) {
       try {
         return persisted
             .technicalAnalysisInputs()
             .toolchainRef()
-            .equals(technicalToolchainReferenceV3(configuration, compilationInput, json));
+            .equals(
+                technicalToolchainReference(
+                    configuration, frontendToolIdentity(frontend), compilationInput, json));
       } catch (RuntimeException unavailable) {
         return false;
       }
@@ -1997,14 +1901,6 @@ final class TechnicalAnalysisConfiguredRuntime {
       }
     }
 
-    private static String observedJdtDistributionDigest(Path installation) {
-      try {
-        return jdtDistributionDigest(installation);
-      } catch (RuntimeException unavailable) {
-        return "UNAVAILABLE";
-      }
-    }
-
     private JavaReadinessPreparation.V2Request javaReadinessRequest(
         ReadySourcePreparation readySource, TechnicalJavaConfig javaConfiguration) {
       return new JavaReadinessPreparation.V2Request(
@@ -2054,9 +1950,9 @@ final class TechnicalAnalysisConfiguredRuntime {
           SourceAnalysisExecution.optionalAbsolutePath(java, "toolJavaHome"));
     }
 
-    private void requireFourOperationConfigurationForProduction() {
-      if (!isFourOperationConfiguration()) {
-        throw new TechnicalConfigurationSchemaRetiredException();
+    private void requireOfficialCompilationInputForCollection() {
+      if (!CONFIG_SCHEMA.equals(SourceAnalysisExecution.requiredText(document, "schemaVersion"))) {
+        throw new OfficialCompilationInputRequiredException();
       }
     }
 
@@ -2077,31 +1973,27 @@ final class TechnicalAnalysisConfiguredRuntime {
       return new PersistenceConfiguration(result);
     }
 
-    /** Reads the v3 entry-evidence budget without converting it into a legacy packet profile. */
+    /** Parses the closed R3 packet bounds without opening source or running an analyzer. */
+    private CodeReadingMaterialProfile readingMaterialProfile() {
+      ObjectNode materials = object(document, "readingMaterials");
+      return new CodeReadingMaterialProfile(
+          positiveLong(materials, "maxPacketUtf8Bytes"),
+          positiveInt(materials, "maxEntriesPerPacket"));
+    }
+
     private EntryEvidenceProfile entryEvidenceProfile() {
-      ObjectNode evidence = object(document, "evidence");
+      ObjectNode entryEvidence = object(document, "entryEvidence");
+      SourceAnalysisExecution.requireFields(
+          entryEvidence,
+          Set.of("maxEntryUtf8Bytes", "maxPublicationUtf8Bytes", "maxEntries", "httpMappings"));
+      JsonNode mappings = entryEvidence.get("httpMappings");
+      if (!(mappings instanceof ArrayNode array) || !array.isEmpty()) {
+        throw new IllegalArgumentException("entry-evidence HTTP mappings are unsupported");
+      }
       return new EntryEvidenceProfile(
-          positiveLong(evidence, "maxEntryUtf8Bytes"),
-          positiveLong(evidence, "maxPublicationUtf8Bytes"),
-          positiveInt(evidence, "maxEntries"));
-    }
-
-    /**
-     * Derives the sole variable-file store budget from the v3 evidence configuration. Historical
-     * R1--R3 and packet R4 publications continue to use {@link #TECHNICAL_STORE_LIMITS}.
-     */
-    private static ArtifactStoreLimits entryEvidenceStoreLimits(EntryEvidenceProfile profile) {
-      Objects.requireNonNull(profile, "entry-evidence profile");
-      int payloadFiles = Math.addExact(profile.maxEntries(), 2);
-      return new ArtifactStoreLimits(
-          payloadFiles,
-          profile.maxPublicationUtf8Bytes(),
-          profile.maxPublicationUtf8Bytes(),
-          Math.max(TECHNICAL_STORE_LIMITS.maxDirectoryEntries(), Math.addExact(payloadFiles, 8)));
-    }
-
-    private List<FrontendHttpAddressMapping> evidenceHttpMappings() {
-      return httpMappings(object(document, "evidence"));
+          positiveLong(entryEvidence, "maxEntryUtf8Bytes"),
+          positiveLong(entryEvidence, "maxPublicationUtf8Bytes"),
+          positiveInt(entryEvidence, "maxEntries"));
     }
 
     private static long positiveLong(ObjectNode parent, String field) {
@@ -2156,7 +2048,7 @@ final class TechnicalAnalysisConfiguredRuntime {
           new FrontendHttpConfiguration(
               requiredTextList(frontend, "sourceRoots"),
               requiredTextMap(frontend, "aliases"),
-              List.of()),
+              httpMappings(frontend)),
           List.copyOf(configurationFiles.values()));
     }
 
@@ -2297,7 +2189,7 @@ final class TechnicalAnalysisConfiguredRuntime {
                   canonicalGapReferences(problems),
                   blockedReadinessPayloads(address, readiness, policies, json)));
       TechnicalRunOutput technical =
-          TechnicalRunOutput.fourOperations(
+          new TechnicalRunOutput(
               AnalysisRunRequest.TechnicalOperation.COLLECT_CODE,
               runId,
               persisted.selectedSourceBasis(),
@@ -2315,9 +2207,9 @@ final class TechnicalAnalysisConfiguredRuntime {
     }
 
     /**
-     * Publishes the R2-ready module and backend technical producers after one admitted JDT session
-     * is open. The public readiness payload contains only source-relative and digest information;
-     * configured local JAR/JDK locations remain private to the current run.
+     * Publishes the R1-ready module and the two technical producer branches after one admitted JDT
+     * session is open. The public readiness payload contains only source-relative and digest
+     * information; configured local JAR/JDK locations remain private to the current run.
      */
     private AnalysisRunOutput readyCollectCodeOutput(
         AnalysisRunId runId,
@@ -2325,6 +2217,8 @@ final class TechnicalAnalysisConfiguredRuntime {
         ReadySourcePreparation readySource,
         JavaReadinessPreparation.Result readiness,
         JavaCodeSession session,
+        TechnicalFrontendConfig frontendConfiguration,
+        Supplier<FrontendSyntaxTool> frontendSyntaxToolSupplier,
         CanonicalArtifactPolicyRegistry policies,
         CanonicalJsonCodec json,
         RunStoreHandle store) {
@@ -2353,7 +2247,7 @@ final class TechnicalAnalysisConfiguredRuntime {
                   List.of(),
                   readyReadinessPayloads(readiness, policies, json)));
 
-      VerifiedSourceInventoryReference r0Source =
+      VerifiedSourceInventoryReference preparedSource =
           new VerifiedSourceInventoryReference(
               readySource.savedSourcePreparation().reportReference());
       SourcePreparationReader preparations = sourcePreparationReader(store);
@@ -2366,15 +2260,46 @@ final class TechnicalAnalysisConfiguredRuntime {
                   new ApplicationDiscoveryRequest(
                       new AnalysisStepPublicationAddress(
                           runId, AnalysisStepKey.APPLICATION_DISCOVERY),
-                      r0Source,
+                      preparedSource,
                       DiscoveryProfile.standard()),
                   controls);
-      ProgramGraphsExecution programGraphs =
-          new ProgramGraphsExecution(sourceReader, modules, steps, sourceSteps);
+      AnalysisStepModuleAddress frontendAddress =
+          new AnalysisStepModuleAddress(
+              runId, AnalysisStepKey.APPLICATION_DISCOVERY, 6, "frontend-http-discovery");
+      FrontendHttpIndex frontendIndex;
+      if (!frontendConfiguration.enabled()) {
+        frontendIndex = FrontendHttpIndex.disabledIndex();
+      } else {
+        FrontendSyntaxTool syntaxTool =
+            Objects.requireNonNull(
+                    frontendSyntaxToolSupplier, "enabled frontend syntax tool supplier")
+                .get();
+        FrontendHttpIndex discovered =
+            new FrontendHttpDiscoverer(
+                    Objects.requireNonNull(syntaxTool, "enabled frontend syntax tool"))
+                .discover(
+                    new FrontendHttpDiscoveryRequest(
+                        readySource.sourceTexts(),
+                        frontendConfiguration.configuration(),
+                        applicationDiscovery.entries().entries(),
+                        true));
+        frontendIndex =
+            new FrontendHttpIndex(
+                discovered.files(),
+                discovered.requests(),
+                discovered.entryLinks(),
+                discovered.diagnostics(),
+                discovered.status(),
+                frontendConfiguration.configurationFiles());
+      }
+      var frontend =
+          new FrontendHttpIndexModulePublisher(modules)
+              .publish(frontendAddress, persisted.selectedSourceBasis(), controls, frontendIndex);
       ProgramGraphsReference navigation =
-          programGraphs.executeTechnicalV3(r0Source, applicationDiscovery, session, controls);
+          new ProgramGraphsExecution(sourceReader, modules, steps, sourceSteps)
+              .executeTechnical(preparedSource, applicationDiscovery, session, controls);
       return AnalysisRunOutput.technical(
-          TechnicalRunOutput.fourOperations(
+          new TechnicalRunOutput(
               AnalysisRunRequest.TechnicalOperation.COLLECT_CODE,
               runId,
               persisted.selectedSourceBasis(),
@@ -2382,7 +2307,7 @@ final class TechnicalAnalysisConfiguredRuntime {
               TechnicalInspectionStatus.CHECKS_COMPLETE,
               TechnicalContinuationStatus.READY,
               readinessReport.reference(),
-              null,
+              frontend,
               applicationDiscovery.publication().publication(),
               navigation.publication(),
               null,
@@ -2556,7 +2481,7 @@ final class TechnicalAnalysisConfiguredRuntime {
           json.encodeCanonical(envelope));
     }
 
-    private static void writeBlockedTechnicalEnvelope(
+    private static void writeBlockedCollectCodeEnvelope(
         PrintWriter output,
         AnalysisRunReference completed,
         TechnicalRunOutput technical,
@@ -2564,37 +2489,14 @@ final class TechnicalAnalysisConfiguredRuntime {
       ObjectNode envelope = JsonNodeFactory.instance.objectNode();
       envelope.put("runId", completed.runId().value());
       envelope.put("operation", technical.operation().name());
-      boolean implementationIncomplete =
-          technical.problems().stream()
-              .anyMatch(problem -> "ENTRY_EVIDENCE_PUBLISHER_NOT_CONNECTED".equals(problem.code()));
-      boolean entryEvidenceBlocked =
-          technical.problems().stream()
-              .anyMatch(problem -> problem.code().startsWith("ENTRY_EVIDENCE_"));
-      envelope.put(
-          "resultStatus",
-          implementationIncomplete
-              ? "IMPLEMENTATION_INCOMPLETE"
-              : entryEvidenceBlocked ? "BLOCKED" : "NEEDS_USER_DECISION");
+      envelope.put("resultStatus", "NEEDS_USER_DECISION");
       envelope.put("continuationStatus", technical.continuationStatus().name());
       ArrayNode available = envelope.putArray("availableOutputs");
-      if (!hidesAvailableOutputs(technical)) {
-        technical.availableOutputs().forEach(value -> available.add(value.name()));
-      }
+      technical.availableOutputs().forEach(value -> available.add(value.name()));
       ArrayNode problems = envelope.putArray("problems");
       technical.problems().forEach(problem -> problems.addObject().put("code", problem.code()));
       output.println(
           new String(json.encodeCanonical(envelope).copyToByteArray(), StandardCharsets.UTF_8));
-    }
-
-    /**
-     * A BLOCKED R4 retains upstream references solely for strict source/owner verification. They
-     * are not artifacts produced by the failed R4 and therefore are intentionally absent from its
-     * public envelope and inspect output.
-     */
-    private static boolean hidesAvailableOutputs(TechnicalRunOutput technical) {
-      return technical.wireVersion() == AnalysisRunRequest.TechnicalWireVersion.V5
-          && technical.operation() == AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
-          && technical.continuationStatus() == TechnicalContinuationStatus.BLOCKED;
     }
 
     private static void writeReadyCollectCodeEnvelope(
@@ -2607,28 +2509,6 @@ final class TechnicalAnalysisConfiguredRuntime {
       envelope.put("operation", technical.operation().name());
       envelope.put("resultStatus", "COMPLETED");
       envelope.put("continuationStatus", technical.continuationStatus().name());
-      ArrayNode available = envelope.putArray("availableOutputs");
-      technical.availableOutputs().forEach(value -> available.add(value.name()));
-      output.println(
-          new String(json.encodeCanonical(envelope).copyToByteArray(), StandardCharsets.UTF_8));
-    }
-
-    private static void writeFrontendEnvelope(
-        PrintWriter output,
-        AnalysisRunReference completed,
-        TechnicalRunOutput technical,
-        boolean frontendEnabled,
-        CanonicalJsonCodec json) {
-      ObjectNode envelope = JsonNodeFactory.instance.objectNode();
-      envelope.put("runId", completed.runId().value());
-      envelope.put("operation", technical.operation().name());
-      envelope.put("resultStatus", "COMPLETED");
-      envelope.put("continuationStatus", technical.continuationStatus().name());
-      envelope.put(
-          "frontendStatus",
-          technical.frontendIndex() == null
-              ? "UNAVAILABLE"
-              : frontendEnabled ? "ENABLED" : "DISABLED");
       ArrayNode available = envelope.putArray("availableOutputs");
       technical.availableOutputs().forEach(value -> available.add(value.name()));
       output.println(
@@ -2664,14 +2544,6 @@ final class TechnicalAnalysisConfiguredRuntime {
             output,
             selectedSourceBasis,
             expectedUpstreamOperation(invocation.operation()));
-        if ("assemble-materials".equals(invocation.operation())) {
-          FrontendMaterialUpstream frontend =
-              reopenFrontendMaterialUpstream(
-                  store, invocation.frontendRunId(), selectedSourceBasis);
-          if (frontend.owner().equals(invocation.upstreamRunId())) {
-            throw new TechnicalUpstreamNotReadyException();
-          }
-        }
       } catch (TechnicalUpstreamNotReadyException unavailable) {
         throw unavailable;
       } catch (RuntimeException unavailable) {
@@ -2697,14 +2569,15 @@ final class TechnicalAnalysisConfiguredRuntime {
           || !output.technicalOutput().outputRunId().equals(upstreamRunId)
           || !request.selectedSourceBasis().equals(selectedSourceBasis)
           || !output.technicalOutput().selectedSourceBasis().equals(request.selectedSourceBasis())
-          || !Objects.equals(
-              output.technicalOutput().upstreamPublication(),
-              request.technicalAnalysisInputs().upstreamPublication())) {
+          || !output
+              .technicalOutput()
+              .upstreamPublication()
+              .equals(request.technicalAnalysisInputs().upstreamPublication())) {
         throw new TechnicalUpstreamNotReadyException();
       }
       CanonicalJsonCodec json = new CanonicalJsonCodec();
       CanonicalArtifactPolicyRegistry policies =
-          SourceAnalysisExecution.loadPolicies(storage.artifactPolicyRegistry(), json);
+          technicalPolicies(request.technicalAnalysisInputs().materialProduct(), json);
       if (!request
           .technicalAnalysisInputs()
           .artifactPolicyRegistryRef()
@@ -2713,91 +2586,66 @@ final class TechnicalAnalysisConfiguredRuntime {
                   policies.reference().artifactId(), policies.reference().sha256()))) {
         throw new TechnicalUpstreamNotReadyException();
       }
-      ArtifactStoreLimits limits =
-          expectedOperation == AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
-                  && request.technicalAnalysisInputs().wireVersion()
-                      == AnalysisRunRequest.TechnicalWireVersion.V5
-              ? entryEvidenceStoreLimits(request.technicalAnalysisInputs().entryEvidenceProfile())
-              : TECHNICAL_STORE_LIMITS;
-      FileSystemCanonicalModuleArtifactStore modules =
-          new FileSystemCanonicalModuleArtifactStore(store, json, policies, limits);
-      FileSystemCanonicalAnalysisStepArtifactStore steps =
-          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, limits);
-      TechnicalRunOutput technical = output.technicalOutput();
-      if (expectedOperation == AnalysisRunRequest.TechnicalOperation.COLLECT_FRONTEND) {
-        if (request.technicalAnalysisInputs().wireVersion()
-                != AnalysisRunRequest.TechnicalWireVersion.V5
-            || technical.frontendIndex() == null) {
-          throw new TechnicalUpstreamNotReadyException();
-        }
-        new FrontendHttpIndexModulePublisher(modules)
-            .reopenV2(
-                technical.frontendIndex(),
-                upstreamRunId,
-                selectedSourceBasis,
-                technicalControls(request));
-        return;
-      }
-      modules.reopen(technical.readinessReport());
-      steps.reopen(technical.applicationDiscovery());
-      steps.reopen(technical.navigation());
+      TechnicalStores savedStores = technicalStoresForRequest(store, request);
+      FileSystemCanonicalModuleArtifactStore modules = savedStores.modules();
+      FileSystemCanonicalAnalysisStepArtifactStore steps = savedStores.steps();
+      TechnicalStores upstreamStores = request.technicalAnalysisInputs().materialProduct()
+              == AnalysisRunRequest.MaterialProduct.ENTRY_EVIDENCE_WITH_FRONTEND_REQUEST_CONTEXT
+          ? technicalStores(store) : savedStores;
+      upstreamStores.modules().reopen(output.technicalOutput().readinessReport());
+      upstreamStores.modules().reopen(output.technicalOutput().frontendIndex());
+      upstreamStores.steps().reopen(output.technicalOutput().applicationDiscovery());
+      upstreamStores.steps().reopen(output.technicalOutput().navigation());
       if (expectedOperation == AnalysisRunRequest.TechnicalOperation.ANALYZE_PERSISTENCE) {
-        steps.reopen(technical.persistence());
+        steps.reopen(output.technicalOutput().persistence());
       } else if (expectedOperation == AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS) {
-        if (request.technicalAnalysisInputs().wireVersion()
-            == AnalysisRunRequest.TechnicalWireVersion.V5) {
-          reopenFrontendMaterialUpstream(
-              store, technical.frontendIndex().address().runId(), selectedSourceBasis);
+        upstreamStores.steps().reopen(output.technicalOutput().persistence());
+        if (request.technicalAnalysisInputs().materialProduct().publishesEntryEvidence()) {
+          new EntryEvidenceReader(modules, steps)
+              .reopenWithFrontendRequestContext(
+                  output.technicalOutput().entryEvidence(),
+                  upstreamRunId,
+                  selectedSourceBasis,
+                  technicalControls(request),
+                  entryEvidenceSchema(request.technicalAnalysisInputs().materialProduct()));
         } else {
-          modules.reopen(technical.frontendIndex());
-        }
-        steps.reopen(technical.persistence());
-        if (request.technicalAnalysisInputs().wireVersion()
-            == AnalysisRunRequest.TechnicalWireVersion.V5) {
-          new EntryEvidenceReader(modules, steps).reopen(technical.readingMaterials());
-        } else {
-          steps.reopen(technical.readingMaterials());
+          steps.reopen(output.technicalOutput().readingMaterials());
         }
       }
     }
 
     /**
-     * Reopens the exact finished R2 backend source, receipt, and retained technical publications
-     * before an R3 request is formed or executed. This path never consults the R0 source through
-     * the technical policy registry.
+     * Reopens the exact finished R1 source, receipt, and retained technical publications before an
+     * R2 request is formed or executed. This path never consults the R0 source through the
+     * technical policy registry.
      */
     private ReadyPersistenceUpstream reopenPersistenceUpstream(
-        RunStoreHandle store, AnalysisRunId r1RunId, SelectedSourceBasis selectedSourceBasis) {
-      if (r1RunId == null) {
+        RunStoreHandle store, AnalysisRunId codeCollectionRunId, SelectedSourceBasis selectedSourceBasis) {
+      if (codeCollectionRunId == null) {
         throw new TechnicalUpstreamNotReadyException();
       }
       try {
-        AnalysisRunReference run = RunStoreBootstrap.reopenAnalysisRun(store, r1RunId);
+        AnalysisRunReference run = RunStoreBootstrap.reopenAnalysisRun(store, codeCollectionRunId);
         if (run.lifecycleState() != AnalysisRunLifecycleState.FINISHED) {
           throw new TechnicalUpstreamNotReadyException();
         }
         AnalysisRunRequest request =
-            RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, r1RunId).request();
+            RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, codeCollectionRunId).request();
         AnalysisRunOutput output =
-            RunStoreBootstrap.reopenAnalysisRunOutput(store, r1RunId)
+            RunStoreBootstrap.reopenAnalysisRunOutput(store, codeCollectionRunId)
                 .orElseThrow(TechnicalUpstreamNotReadyException::new);
         requireInstalledTechnicalUpstream(
             store,
-            r1RunId,
+            codeCollectionRunId,
             request,
             output,
             selectedSourceBasis,
             AnalysisRunRequest.TechnicalOperation.COLLECT_CODE);
         TechnicalRunOutput technical = output.technicalOutput();
-        boolean fourOperationBackend =
-            request.technicalAnalysisInputs().wireVersion()
-                == AnalysisRunRequest.TechnicalWireVersion.V5;
         if (technical == null
             || technical.continuationStatus() != TechnicalContinuationStatus.READY
             || technical.readinessReport() == null
-            || (fourOperationBackend
-                ? technical.frontendIndex() != null
-                : technical.frontendIndex() == null)
+            || technical.frontendIndex() == null
             || technical.applicationDiscovery() == null
             || technical.navigation() == null
             || technical.persistence() != null
@@ -2815,147 +2663,58 @@ final class TechnicalAnalysisConfiguredRuntime {
     }
 
     /**
-     * Reopens the exact completed R3 persistence output and its R2 backend predecessor before an R4
-     * request is formed or executed. R3 has no authority to replace R0/R2 identity, so every
-     * retained backend publication is compared before entry-evidence assembly begins.
+     * Reopens the exact completed R2 and its R1 predecessor before an R3 request is formed or
+     * executed. R2 has no authority to replace R0/R1 identity, so every retained R1 publication is
+     * compared before material organization begins.
      */
     private ReadyMaterialUpstream reopenMaterialUpstream(
-        RunStoreHandle store, AnalysisRunId r2RunId, SelectedSourceBasis selectedSourceBasis) {
-      if (r2RunId == null) {
+        RunStoreHandle store, AnalysisRunId persistenceRunId, SelectedSourceBasis selectedSourceBasis) {
+      if (persistenceRunId == null) {
         throw new TechnicalUpstreamNotReadyException();
       }
       try {
-        AnalysisRunReference r2Run = RunStoreBootstrap.reopenAnalysisRun(store, r2RunId);
-        if (r2Run.lifecycleState() != AnalysisRunLifecycleState.FINISHED) {
+        AnalysisRunReference persistenceRun = RunStoreBootstrap.reopenAnalysisRun(store, persistenceRunId);
+        if (persistenceRun.lifecycleState() != AnalysisRunLifecycleState.FINISHED) {
           throw new TechnicalUpstreamNotReadyException();
         }
-        AnalysisRunRequest r2Request =
-            RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, r2RunId).request();
+        AnalysisRunRequest persistenceRequest =
+            RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, persistenceRunId).request();
         AnalysisRunOutput r2Output =
-            RunStoreBootstrap.reopenAnalysisRunOutput(store, r2RunId)
+            RunStoreBootstrap.reopenAnalysisRunOutput(store, persistenceRunId)
                 .orElseThrow(TechnicalUpstreamNotReadyException::new);
         requireInstalledTechnicalUpstream(
             store,
-            r2RunId,
-            r2Request,
+            persistenceRunId,
+            persistenceRequest,
             r2Output,
             selectedSourceBasis,
             AnalysisRunRequest.TechnicalOperation.ANALYZE_PERSISTENCE);
-        TechnicalRunOutput r2Technical = r2Output.technicalOutput();
-        boolean fourOperationPersistence =
-            r2Request.technicalAnalysisInputs().wireVersion()
-                == AnalysisRunRequest.TechnicalWireVersion.V5;
-        if (r2Technical == null
-            || r2Technical.continuationStatus() != TechnicalContinuationStatus.READY
-            || r2Technical.readinessReport() == null
-            || (fourOperationPersistence
-                ? r2Technical.frontendIndex() != null
-                : r2Technical.frontendIndex() == null)
-            || r2Technical.applicationDiscovery() == null
-            || r2Technical.navigation() == null
-            || r2Technical.persistence() == null
-            || r2Technical.readingMaterials() != null
-            || !r2Technical.upstreamPublication().equals(r2Technical.navigation())) {
+        TechnicalRunOutput persistenceOutput = r2Output.technicalOutput();
+        if (persistenceOutput == null
+            || persistenceOutput.continuationStatus() != TechnicalContinuationStatus.READY
+            || persistenceOutput.readinessReport() == null
+            || persistenceOutput.frontendIndex() == null
+            || persistenceOutput.applicationDiscovery() == null
+            || persistenceOutput.navigation() == null
+            || persistenceOutput.persistence() == null
+            || persistenceOutput.readingMaterials() != null
+            || !persistenceOutput.upstreamPublication().equals(persistenceOutput.navigation())) {
           throw new TechnicalUpstreamNotReadyException();
         }
-        ReadyPersistenceUpstream r1 =
+        ReadyPersistenceUpstream collectionUpstream =
             reopenPersistenceUpstream(
-                store, r2Technical.navigation().address().runId(), selectedSourceBasis);
-        if (!r2Request
+                store, persistenceOutput.navigation().address().runId(), selectedSourceBasis);
+        if (!persistenceRequest
                 .technicalAnalysisInputs()
                 .upstreamPublication()
-                .equals(r1.technical().navigation())
-            || !r2Technical.readinessReport().equals(r1.technical().readinessReport())
-            || (!fourOperationPersistence
-                && !r2Technical.frontendIndex().equals(r1.technical().frontendIndex()))
-            || !r2Technical.applicationDiscovery().equals(r1.technical().applicationDiscovery())
-            || !r2Technical.navigation().equals(r1.technical().navigation())) {
+                .equals(collectionUpstream.technical().navigation())
+            || !persistenceOutput.readinessReport().equals(collectionUpstream.technical().readinessReport())
+            || !persistenceOutput.frontendIndex().equals(collectionUpstream.technical().frontendIndex())
+            || !persistenceOutput.applicationDiscovery().equals(collectionUpstream.technical().applicationDiscovery())
+            || !persistenceOutput.navigation().equals(collectionUpstream.technical().navigation())) {
           throw new TechnicalUpstreamNotReadyException();
         }
-        FrontendMaterialUpstream legacyFrontend =
-            fourOperationPersistence
-                ? null
-                : new FrontendMaterialUpstream(
-                    r1.run().runId(),
-                    technicalControls(r1.request()),
-                    r1.technical().frontendIndex());
-        return new ReadyMaterialUpstream(r1, r2Run, r2Request, r2Technical, legacyFrontend);
-      } catch (TechnicalUpstreamNotReadyException unavailable) {
-        throw unavailable;
-      } catch (RuntimeException unavailable) {
-        throw new TechnicalUpstreamNotReadyException();
-      }
-    }
-
-    /**
-     * Reopens R3 and an independently-owned R1 frontend result for the v3 two-branch assembly
-     * request. The backend lineage is reachable only from R3; the explicit frontend run cannot
-     * impersonate it merely by sharing the same source basis.
-     */
-    private ReadyMaterialUpstream reopenMaterialUpstream(
-        RunStoreHandle store,
-        AnalysisRunId persistenceRunId,
-        AnalysisRunId frontendRunId,
-        SelectedSourceBasis selectedSourceBasis) {
-      ReadyMaterialUpstream persistence =
-          reopenMaterialUpstream(store, persistenceRunId, selectedSourceBasis);
-      if (persistence.r2Request().technicalAnalysisInputs().wireVersion()
-              != AnalysisRunRequest.TechnicalWireVersion.V5
-          || frontendRunId == null) {
-        throw new TechnicalUpstreamNotReadyException();
-      }
-      FrontendMaterialUpstream frontend =
-          reopenFrontendMaterialUpstream(store, frontendRunId, selectedSourceBasis);
-      if (frontend.owner().equals(persistence.r1().run().runId())
-          || frontend.owner().equals(persistence.r2Run().runId())) {
-        throw new TechnicalUpstreamNotReadyException();
-      }
-      return new ReadyMaterialUpstream(
-          persistence.r1(),
-          persistence.r2Run(),
-          persistence.r2Request(),
-          persistence.r2Technical(),
-          frontend);
-    }
-
-    /** Reopens an R1 frontend index through its own v5 controls, owner, policy, and R0 basis. */
-    private FrontendMaterialUpstream reopenFrontendMaterialUpstream(
-        RunStoreHandle store,
-        AnalysisRunId frontendRunId,
-        SelectedSourceBasis selectedSourceBasis) {
-      if (frontendRunId == null) {
-        throw new TechnicalUpstreamNotReadyException();
-      }
-      try {
-        AnalysisRunReference run = RunStoreBootstrap.reopenAnalysisRun(store, frontendRunId);
-        if (run.lifecycleState() != AnalysisRunLifecycleState.FINISHED) {
-          throw new TechnicalUpstreamNotReadyException();
-        }
-        AnalysisRunRequest request =
-            RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, frontendRunId).request();
-        AnalysisRunOutput output =
-            RunStoreBootstrap.reopenAnalysisRunOutput(store, frontendRunId)
-                .orElseThrow(TechnicalUpstreamNotReadyException::new);
-        requireInstalledTechnicalUpstream(
-            store,
-            frontendRunId,
-            request,
-            output,
-            selectedSourceBasis,
-            AnalysisRunRequest.TechnicalOperation.COLLECT_FRONTEND);
-        TechnicalRunOutput technical = output.technicalOutput();
-        if (technical == null
-            || technical.continuationStatus() != TechnicalContinuationStatus.READY
-            || technical.frontendIndex() == null
-            || technical.readinessReport() != null
-            || technical.applicationDiscovery() != null
-            || technical.navigation() != null
-            || technical.persistence() != null
-            || technical.readingMaterials() != null) {
-          throw new TechnicalUpstreamNotReadyException();
-        }
-        return new FrontendMaterialUpstream(
-            frontendRunId, technicalControls(request), technical.frontendIndex());
+        return new ReadyMaterialUpstream(collectionUpstream, persistenceRun, persistenceRequest, persistenceOutput);
       } catch (TechnicalUpstreamNotReadyException unavailable) {
         throw unavailable;
       } catch (RuntimeException unavailable) {
@@ -2971,35 +2730,70 @@ final class TechnicalAnalysisConfiguredRuntime {
         throw new TechnicalArgumentsException();
       }
       if (invocation.requestedRunId().equals(preparationRunId)) {
+        if (invocation.jsonResult()) {
+          throw new TechnicalArgumentsException();
+        }
         inspectSourcePreparation(invocation, output);
         return;
       }
       ReadySourcePreparation selectedSource = reopenSavedSourcePreparationReady();
       try (RunStoreHandle store = RunStoreBootstrap.open(storage.runStore())) {
-        TechnicalStores technicalStores = technicalStores(store);
+        TechnicalStores technicalStores = technicalStoresForRun(store, invocation.requestedRunId());
         TechnicalObservation observation =
             reopenInspectableTechnicalObservation(
                 store,
                 technicalStores,
                 invocation.requestedRunId(),
                 selectedSource.selectedSourceBasis());
+        if (invocation.jsonResult()) {
+          if (observation.capacityFailure() != null) writeCapacityJson("inspect", observation.inspection().analysisRun(), observation.output(), observation.materialProduct(), observation.capacityFailure(), output);
+          else writeTechnicalJson(invocation.operation(), observation, output);
+          return;
+        }
         output.printf("runId=%s%n", observation.inspection().analysisRun().runId().value());
         output.printf(
             "lifecycle=%s%n", observation.inspection().analysisRun().lifecycleState().name());
         output.printf("continuationStatus=%s%n", observation.output().continuationStatus().name());
-        if (!hidesAvailableOutputs(observation.output())) {
-          observation
-              .output()
-              .availableOutputs()
-              .forEach(key -> output.printf("availableOutput=%s%n", key.name()));
-        } else {
-          // R4 produced no terminal artifact. Keep the saved, typed capacity/source problem
-          // observable without advertising the retained upstream publications as R4 output.
-          observation
-              .output()
-              .problems()
-              .forEach(problem -> output.printf("problem=%s%n", problem.code()));
+        observation
+            .output()
+            .availableOutputs()
+            .forEach(key -> output.printf("availableOutput=%s%n", key.name()));
+      }
+    }
+
+    private void writeTechnicalJson(
+        Invocation invocation, RunStoreHandle store, AnalysisRunRequest request,
+        AnalysisRunReference run, TechnicalRunOutput technical, PrintWriter output) {
+      boolean readinessQueryable = false;
+      if (technical.continuationStatus() == TechnicalContinuationStatus.BLOCKED) {
+        try {
+          readinessQueryable =
+              readinessQueryable(technicalStoresForRequest(store, request), technical);
+        } catch (RuntimeException unavailable) {
+          throw new TechnicalArgumentsException();
         }
+      }
+      writeTechnicalJson(
+          invocation.operation(), run, technical,
+          request.technicalAnalysisInputs().materialProduct(), readinessQueryable, output);
+    }
+
+    private static void writeTechnicalJson(
+        String operation, TechnicalObservation observation, PrintWriter output) {
+      writeTechnicalJson(
+          operation, observation.inspection().analysisRun(), observation.output(),
+          observation.materialProduct(), observation.readinessQueryable(), output);
+    }
+
+    private static void writeTechnicalJson(
+        String operation, AnalysisRunReference run, TechnicalRunOutput technical,
+        AnalysisRunRequest.MaterialProduct materialProduct, boolean readinessQueryable,
+        PrintWriter output) {
+      try {
+        output.println(SourceAnalysisCliCommandResult.technicalJson(
+            operation, run, technical, materialProduct, readinessQueryable));
+      } catch (IOException failure) {
+        throw new IllegalStateException("technical result serialization failed", failure);
       }
     }
 
@@ -3012,26 +2806,23 @@ final class TechnicalAnalysisConfiguredRuntime {
       }
       ReadySourcePreparation selectedSource = reopenSavedSourcePreparationReady();
       try (RunStoreHandle store = RunStoreBootstrap.open(storage.runStore())) {
-        TechnicalStores technicalStores = technicalStores(store);
+        TechnicalStores technicalStores = technicalStoresForRun(store, invocation.requestedRunId());
         TechnicalObservation observation =
             reopenInspectableTechnicalObservation(
                 store,
                 technicalStores,
                 invocation.requestedRunId(),
                 selectedSource.selectedSourceBasis());
-        if (hidesAvailableOutputs(observation.output())) {
-          throw new TechnicalArgumentsException();
-        }
         if (invocation.artifactFormat() != null) {
-          exportR3MaterialsMarkdown(
+          exportTechnicalReadingMaterialsMarkdown(
               invocation, selectedSource, store, technicalStores, observation, output);
           return;
         }
-        AnalysisRunRequest completedRequest =
-            RunStoreBootstrap.reopenPersistedAnalysisRunRequest(
-                    store, observation.inspection().analysisRun().runId())
-                .request();
-        TechnicalStores artifactStores = technicalStores(store, completedRequest);
+        if (isEntryEvidenceKey(invocation.technicalArtifactQueryKey())) {
+          queryEntryEvidence(
+              invocation, selectedSource, store, technicalStores, observation, output);
+          return;
+        }
         ArtifactView artifact =
             new LocalRepositoryAnalysisAgent(
                     store,
@@ -3039,19 +2830,72 @@ final class TechnicalAnalysisConfiguredRuntime {
                     null,
                     null,
                     new TechnicalCheckpointArtifactReader(
-                        artifactStores.modules(), artifactStores.steps()))
+                        technicalStores.modules(), technicalStores.steps()))
                 .artifact(
                     ArtifactQuery.technical(
                         observation.inspection().analysisRun().runId().value(),
                         invocation.technicalArtifactQueryKey(),
-                        invocation.entryId(),
                         invocation.maxBytes()));
         output.print(artifact.contentUtf8());
       }
     }
 
+    private void queryEntryEvidence(
+        Invocation invocation,
+        ReadySourcePreparation selectedSource,
+        RunStoreHandle store,
+        TechnicalStores technicalStores,
+        TechnicalObservation observation,
+        PrintWriter output) {
+      AnalysisRunId runId = observation.inspection().analysisRun().runId();
+      AnalysisRunRequest request =
+          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, runId).request();
+      if (observation.inspection().analysisRun().lifecycleState()
+              != AnalysisRunLifecycleState.FINISHED
+          || observation.output().operation()
+              != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
+          || !request.technicalAnalysisInputs().materialProduct().publishesEntryEvidence()
+          || observation.output().entryEvidence() == null) {
+        throw new TechnicalArgumentsException();
+      }
+      EntryEvidenceReader.Directory directory =
+          new EntryEvidenceReader(technicalStores.modules(), technicalStores.steps())
+              .reopenWithFrontendRequestContext(
+                  observation.output().entryEvidence(),
+                  runId,
+                  selectedSource.selectedSourceBasis(),
+                  technicalControls(request),
+                  entryEvidenceSchema(request.technicalAnalysisInputs().materialProduct()));
+      ImmutableBytes payload =
+          switch (invocation.technicalArtifactQueryKey()) {
+            case ENTRY_EVIDENCE_INDEX -> directory.indexCanonicalJson();
+            case FRONTEND_EVIDENCE_COVERAGE -> directory.frontendCoverageCanonicalJsonl();
+            case ENTRY_EVIDENCE ->
+                directory.entries().stream()
+                    .filter(entry -> entry.entryId().equals(invocation.entryId()))
+                    .findFirst()
+                    .orElseThrow(TechnicalArgumentsException::new)
+                    .canonicalJson();
+            default -> throw new TechnicalArgumentsException();
+          };
+      if (payload.size() > invocation.maxBytes()) {
+        throw new IllegalStateException("TECHNICAL_ARTIFACT_QUERY_BUDGET_EXCEEDED");
+      }
+      try {
+        output.print(
+            StandardCharsets.UTF_8
+                .newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(payload.copyToByteArray()))
+                .toString());
+      } catch (CharacterCodingException invalid) {
+        throw new TechnicalArgumentsException();
+      }
+    }
+
     /** Exports an already-completed R3 material set without starting a technical analysis tool. */
-    private void exportR3MaterialsMarkdown(
+    private void exportTechnicalReadingMaterialsMarkdown(
         Invocation invocation,
         ReadySourcePreparation selectedSource,
         RunStoreHandle store,
@@ -3060,8 +2904,7 @@ final class TechnicalAnalysisConfiguredRuntime {
         PrintWriter output) {
       if (!"markdown".equals(invocation.artifactFormat())
           || invocation.artifactOutput() == null
-          || invocation.technicalArtifactQueryKey()
-              != TechnicalArtifactQueryKey.CODE_READING_MATERIALS_V2
+          || !invocation.technicalArtifactQueryKey().selectsTechnicalReadingMaterials()
           || observation.output().operation()
               != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
           || observation.output().readingMaterials() == null) {
@@ -3084,11 +2927,11 @@ final class TechnicalAnalysisConfiguredRuntime {
                   observation.output().readingMaterials(),
                   r3RunId,
                   selectedSource.selectedSourceBasis(),
-                  new ApplicationDiscoveryReference(upstream.r1Technical().applicationDiscovery()),
-                  new ProgramGraphsReference(upstream.r1Technical().navigation()),
-                  upstream.r2Technical().persistence(),
-                  technicalControls(upstream.r1Request()),
-                  technicalControls(upstream.r2Request()),
+                  new ApplicationDiscoveryReference(upstream.codeCollectionOutput().applicationDiscovery()),
+                  new ProgramGraphsReference(upstream.codeCollectionOutput().navigation()),
+                  upstream.persistenceOutput().persistence(),
+                  technicalControls(upstream.collectionRequest()),
+                  technicalControls(upstream.persistenceRequest()),
                   technicalControls(r3Request));
       byte[] markdown =
           CodeReadingMaterialMarkdown.render(materials).getBytes(StandardCharsets.UTF_8);
@@ -3202,8 +3045,9 @@ final class TechnicalAnalysisConfiguredRuntime {
             || technical.readinessReport() == null) {
           throw new TechnicalArgumentsException();
         }
-        technicalStores.modules().reopen(technical.readinessReport());
-        return new TechnicalObservation(inspection, technical);
+        boolean readinessQueryable = readinessQueryable(technicalStores, technical);
+        return new TechnicalObservation(
+            inspection, technical, request.technicalAnalysisInputs().materialProduct(), readinessQueryable, null);
       } catch (TechnicalArgumentsException invalid) {
         throw invalid;
       } catch (RuntimeException unavailable) {
@@ -3211,72 +3055,13 @@ final class TechnicalAnalysisConfiguredRuntime {
       }
     }
 
-    /**
-     * Reopens a capacity-blocked V5 R4 result without inventing a Step05 receipt. The exact R0,
-     * independent R1 frontend, R2 backend, and R3 persistence chain remains mandatory; only the
-     * absent terminal entry-evidence publication distinguishes this observer from a completed R4.
-     */
-    private TechnicalObservation reopenBlockedEntryEvidenceObservation(
-        RunStoreHandle store,
-        TechnicalStores currentTechnicalStores,
-        AnalysisRunId runId,
-        SelectedSourceBasis selectedSourceBasis) {
-      try {
-        RunInspection inspection = new LocalRepositoryAnalysisAgent(store).inspect(runId.value());
-        if (inspection.analysisRun().lifecycleState() != AnalysisRunLifecycleState.FAILED) {
-          throw new TechnicalArgumentsException();
-        }
-        AnalysisRunRequest request =
-            RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, runId).request();
-        AnalysisRunRequest.TechnicalAnalysisInputs inputs = request.technicalAnalysisInputs();
-        if (request.requestKind() != AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
-            || inputs.wireVersion() != AnalysisRunRequest.TechnicalWireVersion.V5
-            || inputs.operation() != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
-            || inputs.entryEvidenceProfile() == null
-            || !request.selectedSourceBasis().equals(selectedSourceBasis)
-            || inputs.upstreamPublication() == null
-            || inputs.frontendPublication() == null
-            || !inputs
-                .artifactPolicyRegistryRef()
-                .equals(currentTechnicalStores.policyReference())) {
-          throw new TechnicalArgumentsException();
-        }
-        ReadyMaterialUpstream upstream =
-            reopenMaterialUpstream(
-                store,
-                inputs.upstreamPublication().address().runId(),
-                inputs.frontendPublication().address().runId(),
-                selectedSourceBasis);
-        AnalysisRunOutput output = inspection.output();
-        if (output == null || output.technicalOutput() == null) {
-          throw new TechnicalArgumentsException();
-        }
-        TechnicalRunOutput technical = output.technicalOutput();
-        if (technical.wireVersion() != AnalysisRunRequest.TechnicalWireVersion.V5
-            || technical.operation() != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
-            || !technical.outputRunId().equals(runId)
-            || !technical.selectedSourceBasis().equals(selectedSourceBasis)
-            || !technical.upstreamPublication().equals(upstream.r2Technical().persistence())
-            || !inputs.upstreamPublication().equals(upstream.r2Technical().persistence())
-            || !inputs.frontendPublication().equals(upstream.frontend().publication())
-            || technical.continuationStatus() != TechnicalContinuationStatus.BLOCKED
-            || technical.readingMaterials() != null
-            || technical.problems().isEmpty()
-            || !Objects.equals(
-                technical.readinessReport(), upstream.r1Technical().readinessReport())
-            || !Objects.equals(technical.frontendIndex(), upstream.frontend().publication())
-            || !Objects.equals(
-                technical.applicationDiscovery(), upstream.r1Technical().applicationDiscovery())
-            || !Objects.equals(technical.navigation(), upstream.r1Technical().navigation())
-            || !Objects.equals(technical.persistence(), upstream.r2Technical().persistence())) {
-          throw new TechnicalArgumentsException();
-        }
-        return new TechnicalObservation(inspection, technical);
-      } catch (TechnicalArgumentsException invalid) {
-        throw invalid;
-      } catch (RuntimeException unavailable) {
-        throw new TechnicalArgumentsException();
-      }
+    private static boolean readinessQueryable(
+        TechnicalStores technicalStores, TechnicalRunOutput technical) {
+      return technicalStores.modules().reopen(technical.readinessReport())
+          .payloads().stream().filter(payload ->
+              "java-analysis-readiness.json".equals(payload.descriptor().fileName())
+                  && "APPLICATION_DISCOVERY_JAVA_ANALYSIS_READINESS".equals(payload.descriptor().artifactType())
+                  && "java-analysis-readiness-v1".equals(payload.descriptor().schemaVersion())).count() == 1;
     }
 
     /**
@@ -3296,43 +3081,61 @@ final class TechnicalAnalysisConfiguredRuntime {
         throw new TechnicalArgumentsException();
       }
       return switch (run.lifecycleState()) {
-        case FAILED ->
-            reopenFailedTechnicalObservation(store, technicalStores, runId, selectedSourceBasis);
+        case FAILED -> {
+          AnalysisRunRequest saved = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, runId).request();
+          if (saved.requestKind() == AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
+              && saved.technicalAnalysisInputs().operation() == AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS)
+            yield reopenBlockedCapacityObservation(store, runId, selectedSourceBasis, saved);
+          yield reopenBlockedCollectObservation(store, technicalStores, runId, selectedSourceBasis);
+        }
         case FINISHED ->
             reopenCompletedTechnicalObservation(store, technicalStores, runId, selectedSourceBasis);
         default -> throw new TechnicalArgumentsException();
       };
     }
 
-    private TechnicalObservation reopenFailedTechnicalObservation(
-        RunStoreHandle store,
-        TechnicalStores technicalStores,
-        AnalysisRunId runId,
-        SelectedSourceBasis selectedSourceBasis) {
+    private TechnicalObservation reopenBlockedCapacityObservation(RunStoreHandle store, AnalysisRunId runId,
+        SelectedSourceBasis basis, AnalysisRunRequest request) {
+      RunInspection inspection = new LocalRepositoryAnalysisAgent(store).inspect(runId.value());
+      TechnicalRunOutput technical = inspection.output() == null ? null : inspection.output().technicalOutput();
+      if (inspection.analysisRun().lifecycleState() != AnalysisRunLifecycleState.FAILED
+          || !request.technicalAnalysisInputs().materialProduct().publishesEntryEvidence()
+          || !basis.equals(request.selectedSourceBasis()) || technical == null
+          || technical.operation() != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
+          || !runId.equals(technical.outputRunId()) || !basis.equals(technical.selectedSourceBasis())
+          || !request.technicalAnalysisInputs().upstreamPublication().equals(technical.upstreamPublication())
+          || technical.continuationStatus() != TechnicalContinuationStatus.BLOCKED
+          || technical.inspectionStatus() != TechnicalInspectionStatus.CHECKS_INCOMPLETE
+          || technical.entryEvidence() != null || technical.readingMaterials() != null) throw new TechnicalArgumentsException();
+      ReadyMaterialUpstream upstream = reopenMaterialUpstream(store, technical.upstreamPublication().address().runId(), basis);
+      if (!upstream.persistenceOutput().persistence().equals(technical.upstreamPublication())
+          || !upstream.collectionUpstream().technical().readinessReport().equals(technical.readinessReport())
+          || !upstream.collectionUpstream().technical().frontendIndex().equals(technical.frontendIndex())
+          || !upstream.collectionUpstream().technical().applicationDiscovery().equals(technical.applicationDiscovery())
+          || !upstream.collectionUpstream().technical().navigation().equals(technical.navigation())) throw new TechnicalArgumentsException();
+      ObjectNode receipt = reopenCapacityFailure(store, runId, request, technical);
+      return new TechnicalObservation(inspection, technical, request.technicalAnalysisInputs().materialProduct(), false, receipt);
+    }
+
+    private static void writeCapacityJson(String operation, AnalysisRunReference run,
+        TechnicalRunOutput technical, AnalysisRunRequest.MaterialProduct product,
+        ObjectNode receipt, PrintWriter output) {
       try {
-        AnalysisRunRequest request =
-            RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, runId).request();
-        if (request.requestKind() == AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
-            && request.technicalAnalysisInputs().wireVersion()
-                == AnalysisRunRequest.TechnicalWireVersion.V5
-            && request.technicalAnalysisInputs().operation()
-                == AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS) {
-          return reopenBlockedEntryEvidenceObservation(
-              store, technicalStores, runId, selectedSourceBasis);
-        }
-        return reopenBlockedCollectObservation(store, technicalStores, runId, selectedSourceBasis);
-      } catch (TechnicalArgumentsException invalid) {
-        throw invalid;
-      } catch (RuntimeException unavailable) {
-        throw new TechnicalArgumentsException();
-      }
+        ObjectNode result = (ObjectNode) new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+            SourceAnalysisCliCommandResult.technicalJson(operation, run, technical, product, false));
+        result.put("schemaVersion", "source-analysis-technical-blocked-result-v1");
+        result.put("resultStatus", "BLOCKED");
+        ObjectNode capacity = ((ObjectNode) result.path("technical")).putObject("capacityFailure");
+        for (String field : List.of("reasonCode", "limit", "actual", "unit", "entryId"))
+          if (receipt.has(field)) capacity.set(field, receipt.get(field).deepCopy());
+        output.println(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(result));
+      } catch (IOException failure) { throw new IllegalStateException("technical result serialization failed", failure); }
     }
 
     /**
-     * Reopens a completed V5 R1, R2, R3, or R4 result (or its retained V4 historical counterpart)
-     * through exact saved technical lineage before it is inspectable or artifact-queryable. This is
-     * deliberately distinct from the failed blocked-run observer so a result cannot be accepted
-     * merely because it has an output record.
+     * Reopens a completed R1, R2, or R3 through its exact saved technical lineage before it is
+     * inspectable or artifact-queryable. This is deliberately distinct from the failed BLOCKED-R1
+     * observer so a completed result cannot be accepted merely because it has an output record.
      */
     private TechnicalObservation reopenCompletedTechnicalObservation(
         RunStoreHandle store,
@@ -3357,14 +3160,13 @@ final class TechnicalAnalysisConfiguredRuntime {
         requireInstalledTechnicalUpstream(
             store, runId, request, output, selectedSourceBasis, technical.operation());
         switch (technical.operation()) {
-          case COLLECT_FRONTEND ->
-              reopenFrontendMaterialUpstream(store, runId, selectedSourceBasis);
-          case COLLECT_CODE -> requireCompletedR1(store, runId, selectedSourceBasis);
-          case ANALYZE_PERSISTENCE -> requireCompletedR2(store, runId, selectedSourceBasis);
+          case COLLECT_CODE -> requireCompletedCodeCollection(store, runId, selectedSourceBasis);
+          case ANALYZE_PERSISTENCE -> requireCompletedPersistenceAnalysis(store, runId, selectedSourceBasis);
           case ASSEMBLE_MATERIALS ->
-              requireCompletedR3(store, runId, request, technical, selectedSourceBasis);
+              requireCompletedMaterialAssembly(store, runId, request, technical, selectedSourceBasis);
         }
-        return new TechnicalObservation(inspection, technical);
+        return new TechnicalObservation(
+            inspection, technical, request.technicalAnalysisInputs().materialProduct(), false, null);
       } catch (TechnicalArgumentsException invalid) {
         throw invalid;
       } catch (RuntimeException unavailable) {
@@ -3372,88 +3174,124 @@ final class TechnicalAnalysisConfiguredRuntime {
       }
     }
 
-    private void requireCompletedR1(
+    private void requireCompletedCodeCollection(
         RunStoreHandle store, AnalysisRunId runId, SelectedSourceBasis selectedSourceBasis) {
-      ReadyPersistenceUpstream r1 = reopenPersistenceUpstream(store, runId, selectedSourceBasis);
-      if (!r1.run().runId().equals(runId)) {
+      ReadyPersistenceUpstream collectionUpstream = reopenPersistenceUpstream(store, runId, selectedSourceBasis);
+      if (!collectionUpstream.run().runId().equals(runId)) {
         throw new TechnicalArgumentsException();
       }
     }
 
-    private void requireCompletedR2(
+    private void requireCompletedPersistenceAnalysis(
         RunStoreHandle store, AnalysisRunId runId, SelectedSourceBasis selectedSourceBasis) {
       ReadyMaterialUpstream r2 = reopenMaterialUpstream(store, runId, selectedSourceBasis);
-      if (!r2.r2Run().runId().equals(runId)) {
+      if (!r2.persistenceRun().runId().equals(runId)) {
         throw new TechnicalArgumentsException();
       }
     }
 
-    private void requireCompletedR3(
+    private void requireCompletedMaterialAssembly(
         RunStoreHandle store,
         AnalysisRunId runId,
         AnalysisRunRequest r3Request,
         TechnicalRunOutput r3Technical,
         SelectedSourceBasis selectedSourceBasis) {
-      boolean fourOperationRequest =
-          r3Request.technicalAnalysisInputs().wireVersion()
-              == AnalysisRunRequest.TechnicalWireVersion.V5;
       ReadyMaterialUpstream r2 =
-          fourOperationRequest
-              ? reopenMaterialUpstream(
-                  store,
-                  r3Technical.persistence().address().runId(),
-                  r3Request.technicalAnalysisInputs().frontendPublication().address().runId(),
-                  selectedSourceBasis)
-              : reopenMaterialUpstream(
-                  store, r3Technical.persistence().address().runId(), selectedSourceBasis);
-      TechnicalRunOutput r2Technical = r2.r2Technical();
-      if (!r2.r2Run().runId().equals(r3Technical.persistence().address().runId())
+          reopenMaterialUpstream(
+              store, r3Technical.persistence().address().runId(), selectedSourceBasis);
+      TechnicalRunOutput persistenceOutput = r2.persistenceOutput();
+      if (!r2.persistenceRun().runId().equals(r3Technical.persistence().address().runId())
           || r3Request.technicalAnalysisInputs().operation()
               != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
           || !r3Request
               .technicalAnalysisInputs()
               .upstreamPublication()
-              .equals(r2Technical.persistence())
-          || !r3Technical.upstreamPublication().equals(r2Technical.persistence())
-          || !r3Technical.readinessReport().equals(r2Technical.readinessReport())
-          || (fourOperationRequest
-              ? !r3Technical.frontendIndex().equals(r2.frontend().publication())
-              : !r3Technical.frontendIndex().equals(r2Technical.frontendIndex()))
-          || !r3Technical.applicationDiscovery().equals(r2Technical.applicationDiscovery())
-          || !r3Technical.navigation().equals(r2Technical.navigation())
-          || !r3Technical.persistence().equals(r2Technical.persistence())
-          || r3Technical.readingMaterials() == null
-          || !runId.equals(r3Technical.readingMaterials().address().runId())) {
+              .equals(persistenceOutput.persistence())
+          || !r3Technical.upstreamPublication().equals(persistenceOutput.persistence())
+          || !r3Technical.readinessReport().equals(persistenceOutput.readinessReport())
+          || !r3Technical.frontendIndex().equals(persistenceOutput.frontendIndex())
+          || !r3Technical.applicationDiscovery().equals(persistenceOutput.applicationDiscovery())
+          || !r3Technical.navigation().equals(persistenceOutput.navigation())
+          || !r3Technical.persistence().equals(persistenceOutput.persistence())
+          || (r3Request.technicalAnalysisInputs().materialProduct().publishesEntryEvidence()
+                  ? r3Technical.entryEvidence() == null
+                      || !runId.equals(r3Technical.entryEvidence().address().runId())
+                  : r3Technical.readingMaterials() == null
+                      || !runId.equals(r3Technical.readingMaterials().address().runId()))) {
         throw new TechnicalArgumentsException();
       }
     }
 
     private TechnicalStores technicalStores(RunStoreHandle store) {
-      return technicalStores(store, null);
+      return technicalStores(store, TECHNICAL_STORE_LIMITS);
     }
 
-    /**
-     * Opens the narrow R4 variable-file budget from the saved request, never from the current
-     * configuration. All other technical reads keep the historical fixed store limits.
-     */
-    private TechnicalStores technicalStores(RunStoreHandle store, AnalysisRunRequest savedRequest) {
+    private TechnicalStores technicalStores(
+        RunStoreHandle store, AnalysisRunRequest.MaterialProduct product) {
+      if (product == AnalysisRunRequest.MaterialProduct.CODE_READING_MATERIALS) {
+        return technicalStores(store);
+      }
+      if (!entryEvidenceConfiguration(product).equals(document.path("schemaVersion").asText())) {
+        throw new IllegalArgumentException("technical material product is invalid");
+      }
+      return technicalStores(store, entryEvidenceStoreLimits(entryEvidenceProfile()), product);
+    }
+
+    private TechnicalStores technicalStoresForRun(RunStoreHandle store, AnalysisRunId runId) {
+      AnalysisRunRequest request =
+          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, runId).request();
+      return technicalStoresForRequest(store, request);
+    }
+
+    private TechnicalStores technicalStoresForRequest(
+        RunStoreHandle store, AnalysisRunRequest request) {
+      if (request.requestKind() != AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS) {
+        throw new IllegalArgumentException("saved technical request is required");
+      }
+      AnalysisRunRequest.TechnicalAnalysisInputs inputs = request.technicalAnalysisInputs();
+      if (inputs.materialProduct().publishesEntryEvidence()) {
+        if (inputs.operation() != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS) {
+          throw new IllegalArgumentException("saved entry-evidence request is invalid");
+        }
+        return technicalStores(store, entryEvidenceStoreLimits(inputs.entryEvidenceProfile()), inputs.materialProduct());
+      }
+      if (inputs.materialProduct() != AnalysisRunRequest.MaterialProduct.CODE_READING_MATERIALS) {
+        throw new IllegalArgumentException("saved technical material product is invalid");
+      }
+      return technicalStores(store);
+    }
+
+    private static ArtifactStoreLimits entryEvidenceStoreLimits(EntryEvidenceProfile profile) {
+      Objects.requireNonNull(profile, "saved entry-evidence profile");
+      int payloads = Math.addExact(profile.maxEntries(), 2);
+      // The existing directory bound also accommodates the canonical receipt.
+      if (profile.maxEntries() < 1 || payloads > 4_095) {
+        throw new IllegalArgumentException("entry-evidence store capacity is invalid");
+      }
+      return new ArtifactStoreLimits(
+          Math.max(64, payloads), 256L * 1024L * 1024L, 512L * 1024L * 1024L, 4_096);
+    }
+
+    private CanonicalArtifactPolicyRegistry technicalPolicies(
+        AnalysisRunRequest.MaterialProduct product, CanonicalJsonCodec json) {
+      return product == AnalysisRunRequest.MaterialProduct.ENTRY_EVIDENCE_WITH_FRONTEND_REQUEST_CONTEXT
+          ? EntryEvidenceContract.frontendContextPolicies(json)
+          : SourceAnalysisExecution.loadPolicies(storage.artifactPolicyRegistry(), json);
+    }
+
+    private TechnicalStores technicalStores(RunStoreHandle store, ArtifactStoreLimits limits) {
+      return technicalStores(store, limits, AnalysisRunRequest.MaterialProduct.CODE_READING_MATERIALS);
+    }
+
+    private TechnicalStores technicalStores(RunStoreHandle store, ArtifactStoreLimits limits,
+        AnalysisRunRequest.MaterialProduct product) {
       CanonicalJsonCodec json = new CanonicalJsonCodec();
-      CanonicalArtifactPolicyRegistry policies =
-          SourceAnalysisExecution.loadPolicies(storage.artifactPolicyRegistry(), json);
-      ArtifactStoreLimits limits =
-          savedRequest != null
-                  && savedRequest.requestKind() == AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
-                  && savedRequest.technicalAnalysisInputs().wireVersion()
-                      == AnalysisRunRequest.TechnicalWireVersion.V5
-                  && savedRequest.technicalAnalysisInputs().operation()
-                      == AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
-              ? entryEvidenceStoreLimits(
-                  savedRequest.technicalAnalysisInputs().entryEvidenceProfile())
-              : TECHNICAL_STORE_LIMITS;
+      CanonicalArtifactPolicyRegistry policies = technicalPolicies(product, json);
       return new TechnicalStores(
           new ArtifactReference(policies.reference().artifactId(), policies.reference().sha256()),
           new FileSystemCanonicalModuleArtifactStore(store, json, policies, limits),
-          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, limits));
+          new FileSystemCanonicalAnalysisStepArtifactStore(
+              store, json, policies, limits));
     }
 
     /**
@@ -3479,8 +3317,6 @@ final class TechnicalAnalysisConfiguredRuntime {
         if (request.requestKind() != AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
             || request.technicalAnalysisInputs().operation() != operationFor(invocation.operation())
             || !request.selectedSourceBasis().equals(selectedSourceBasis)
-            || request.technicalAnalysisInputs().wireVersion()
-                != AnalysisRunRequest.TechnicalWireVersion.V5
             || (request.technicalAnalysisInputs().operation()
                     == AnalysisRunRequest.TechnicalOperation.COLLECT_CODE
                 && !request
@@ -3501,8 +3337,8 @@ final class TechnicalAnalysisConfiguredRuntime {
       CanonicalArtifactPolicyRegistry policies =
           SourceAnalysisExecution.loadPolicies(storage.sourcePreparationPolicyRegistry(), json);
       return new SourcePreparationReader(
-          new FileSystemCanonicalModuleArtifactStore(store, json, policies, R0_REOPEN_LIMITS),
-          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, R0_REOPEN_LIMITS),
+          new FileSystemCanonicalModuleArtifactStore(store, json, policies, PREPARED_SOURCE_REOPEN_LIMITS),
+          new FileSystemCanonicalAnalysisStepArtifactStore(store, json, policies, PREPARED_SOURCE_REOPEN_LIMITS),
           new PreparedSourceArchive(storage.preparedSourceArchive()));
     }
 
@@ -3511,7 +3347,7 @@ final class TechnicalAnalysisConfiguredRuntime {
       CanonicalArtifactPolicyRegistry policies =
           SourceAnalysisExecution.loadPolicies(storage.sourcePreparationPolicyRegistry(), json);
       return new FileSystemCanonicalAnalysisStepArtifactStore(
-          store, json, policies, R0_REOPEN_LIMITS);
+          store, json, policies, PREPARED_SOURCE_REOPEN_LIMITS);
     }
 
     private record TechnicalStores(
@@ -3519,7 +3355,9 @@ final class TechnicalAnalysisConfiguredRuntime {
         FileSystemCanonicalModuleArtifactStore modules,
         FileSystemCanonicalAnalysisStepArtifactStore steps) {}
 
-    private record TechnicalObservation(RunInspection inspection, TechnicalRunOutput output) {}
+    private record TechnicalObservation(
+        RunInspection inspection, TechnicalRunOutput output,
+        AnalysisRunRequest.MaterialProduct materialProduct, boolean readinessQueryable, ObjectNode capacityFailure) {}
 
     private record ReadyPersistenceUpstream(
         AnalysisRunReference run, AnalysisRunRequest request, TechnicalRunOutput technical) {
@@ -3532,39 +3370,24 @@ final class TechnicalAnalysisConfiguredRuntime {
     }
 
     private record ReadyMaterialUpstream(
-        ReadyPersistenceUpstream r1,
-        AnalysisRunReference r2Run,
-        AnalysisRunRequest r2Request,
-        TechnicalRunOutput r2Technical,
-        FrontendMaterialUpstream frontend) {
+        ReadyPersistenceUpstream collectionUpstream,
+        AnalysisRunReference persistenceRun,
+        AnalysisRunRequest persistenceRequest,
+        TechnicalRunOutput persistenceOutput) {
 
       private ReadyMaterialUpstream {
-        Objects.requireNonNull(r1, "R1 upstream");
-        Objects.requireNonNull(r2Run, "R2 analysis run");
-        Objects.requireNonNull(r2Request, "R2 analysis request");
-        Objects.requireNonNull(r2Technical, "R2 technical output");
+        Objects.requireNonNull(collectionUpstream, "R1 upstream");
+        Objects.requireNonNull(persistenceRun, "R2 analysis run");
+        Objects.requireNonNull(persistenceRequest, "R2 analysis request");
+        Objects.requireNonNull(persistenceOutput, "R2 technical output");
       }
 
-      private AnalysisRunRequest r1Request() {
-        return r1.request();
+      private AnalysisRunRequest collectionRequest() {
+        return collectionUpstream.request();
       }
 
-      private TechnicalRunOutput r1Technical() {
-        return r1.technical();
-      }
-    }
-
-    /** The independent R1 frontend branch retained for a v3 R4 request. */
-    private record FrontendMaterialUpstream(
-        AnalysisRunId owner, ArtifactControls controls, ModulePublicationReference publication) {
-
-      private FrontendMaterialUpstream {
-        Objects.requireNonNull(owner, "R1 frontend owner");
-        Objects.requireNonNull(controls, "R1 frontend controls");
-        Objects.requireNonNull(publication, "R1 frontend publication");
-        if (!owner.equals(publication.address().runId())) {
-          throw new IllegalArgumentException("R1 frontend publication owner is invalid");
-        }
+      private TechnicalRunOutput codeCollectionOutput() {
+        return collectionUpstream.technical();
       }
     }
 
@@ -3698,25 +3521,31 @@ final class TechnicalAnalysisConfiguredRuntime {
 
   private static List<String> requiredOperationSections(String operation) {
     return switch (operation) {
-      case "collect-frontend" -> List.of("frontend");
-      case "collect-code" -> List.of("java");
+      case "collect-code" -> List.of("java", "frontend");
       case "analyze-persistence" -> List.of("persistence");
-      case "assemble-materials" -> List.of("evidence");
+      case "assemble-materials" -> List.of("readingMaterials");
       case "inspect", "artifact" -> List.of();
       default -> throw new TechnicalArgumentsException();
     };
+  }
+
+  private static boolean isEntryEvidenceKey(TechnicalArtifactQueryKey key) {
+    return key == TechnicalArtifactQueryKey.ENTRY_EVIDENCE_INDEX
+        || key == TechnicalArtifactQueryKey.FRONTEND_EVIDENCE_COVERAGE
+        || key == TechnicalArtifactQueryKey.ENTRY_EVIDENCE;
   }
 
   private record Invocation(
       String operation,
       AnalysisRunId requestedRunId,
       AnalysisRunId upstreamRunId,
-      AnalysisRunId frontendRunId,
       TechnicalArtifactQueryKey technicalArtifactQueryKey,
-      String entryId,
       Integer maxBytes,
       String artifactFormat,
-      Path artifactOutput) {
+      Path artifactOutput,
+      String entryId,
+      AnalysisRunRequest.MaterialProduct materialProduct,
+      boolean jsonResult) {
 
     private static Invocation parse(String operation, List<String> options) {
       if ((!TECHNICAL_OPERATIONS.contains(operation)
@@ -3727,21 +3556,22 @@ final class TechnicalAnalysisConfiguredRuntime {
       }
       String upstreamOption =
           switch (operation) {
-            case "collect-frontend", "collect-code" -> null;
+            case "collect-code" -> null;
             case "analyze-persistence" -> "--code-run";
             case "assemble-materials" -> "--persistence-run";
             case "inspect", "artifact" -> null;
             default -> throw new TechnicalArgumentsException();
           };
       String upstreamValue = null;
-      String frontendRunValue = null;
       String requestedRunValue = null;
       String technicalArtifactKeyValue = null;
-      String entryIdValue = null;
       String maxBytesValue = null;
       String artifactFormatValue = null;
       String artifactOutputValue = null;
+      String entryIdValue = null;
       boolean runSeen = false;
+      AnalysisRunRequest.MaterialProduct materialProduct = AnalysisRunRequest.MaterialProduct.CODE_READING_MATERIALS;
+      boolean jsonResult = false;
       for (int index = 0; index < options.size(); index += 2) {
         String name = options.get(index);
         String value = options.get(index + 1);
@@ -3754,24 +3584,29 @@ final class TechnicalAnalysisConfiguredRuntime {
           }
           runSeen = true;
           requestedRunValue = value;
+        } else if ("assemble-materials".equals(operation)
+            && "--product".equals(name)
+            && !materialProduct.publishesEntryEvidence()) {
+          materialProduct = switch (value) {
+            case "entry-evidence-v2" -> AnalysisRunRequest.MaterialProduct.ENTRY_EVIDENCE_V2;
+            case "entry-evidence" -> AnalysisRunRequest.MaterialProduct.ENTRY_EVIDENCE_WITH_FRONTEND_REQUEST_CONTEXT;
+            default -> throw new TechnicalArgumentsException();
+          };
         } else if (name.equals(upstreamOption) && upstreamValue == null) {
           upstreamValue = value;
-        } else if ("assemble-materials".equals(operation)
-            && "--frontend-run".equals(name)
-            && frontendRunValue == null) {
-          frontendRunValue = value;
         } else if ("artifact".equals(operation)
             && "--key".equals(name)
             && technicalArtifactKeyValue == null) {
           technicalArtifactKeyValue = value;
         } else if ("artifact".equals(operation)
-            && "--entry-id".equals(name)
-            && entryIdValue == null) {
-          entryIdValue = value;
-        } else if ("artifact".equals(operation)
             && "--max-bytes".equals(name)
             && maxBytesValue == null) {
           maxBytesValue = value;
+        } else if (!"artifact".equals(operation)
+            && "--format".equals(name)
+            && !jsonResult
+            && "json".equals(value)) {
+          jsonResult = true;
         } else if ("artifact".equals(operation)
             && "--format".equals(name)
             && artifactFormatValue == null) {
@@ -3780,50 +3615,53 @@ final class TechnicalAnalysisConfiguredRuntime {
             && "--output".equals(name)
             && artifactOutputValue == null) {
           artifactOutputValue = value;
+        } else if ("artifact".equals(operation)
+            && "--entry-id".equals(name)
+            && entryIdValue == null) {
+          entryIdValue = value;
         } else {
           throw new TechnicalArgumentsException();
         }
+      }
+      if (upstreamOption != null && upstreamValue == null) {
+        throw new TechnicalArgumentsException();
+      }
+      if ("inspect".equals(operation) && requestedRunValue == null) {
+        throw new TechnicalArgumentsException();
+      }
+      if ("artifact".equals(operation)
+          && (requestedRunValue == null
+              || technicalArtifactKeyValue == null
+              || maxBytesValue == null)) {
+        throw new TechnicalArgumentsException();
       }
       TechnicalArtifactQueryKey technicalArtifactKey =
           technicalArtifactKeyValue == null
               ? null
               : parseTechnicalArtifactKey(technicalArtifactKeyValue);
+      if ((artifactFormatValue == null) != (artifactOutputValue == null)
+          || (artifactFormatValue != null
+              && (!"markdown".equals(artifactFormatValue)
+                  || technicalArtifactKey == null
+                  || !technicalArtifactKey.selectsTechnicalReadingMaterials()))) {
+        throw new TechnicalArgumentsException();
+      }
+      if (technicalArtifactKey == TechnicalArtifactQueryKey.ENTRY_EVIDENCE
+          ? entryIdValue == null || !entryIdValue.matches("entry:[0-9a-f]{64}")
+          : entryIdValue != null) {
+        throw new TechnicalArgumentsException();
+      }
       return new Invocation(
           operation,
           requestedRunValue == null ? null : parseRunId(requestedRunValue),
           upstreamValue == null ? null : parseRunId(upstreamValue),
-          frontendRunValue == null ? null : parseRunId(frontendRunValue),
           technicalArtifactKey,
-          entryIdValue,
           maxBytesValue == null ? null : parsePositiveInt(maxBytesValue),
           artifactFormatValue,
-          artifactOutputValue == null ? null : parseArtifactOutput(artifactOutputValue));
-    }
-
-    private void requireRequiredOptions() {
-      if (("analyze-persistence".equals(operation) && upstreamRunId == null)
-          || ("assemble-materials".equals(operation)
-              && (upstreamRunId == null || frontendRunId == null))
-          || ("inspect".equals(operation) && requestedRunId == null)
-          || ("artifact".equals(operation)
-              && (requestedRunId == null
-                  || technicalArtifactQueryKey == null
-                  || maxBytes == null))) {
-        throw new TechnicalArgumentsException();
-      }
-      if ((technicalArtifactQueryKey == TechnicalArtifactQueryKey.ENTRY_EVIDENCE
-              && !isEntryId(entryId))
-          || (technicalArtifactQueryKey != TechnicalArtifactQueryKey.ENTRY_EVIDENCE
-              && entryId != null)) {
-        throw new TechnicalArgumentsException();
-      }
-      if ((artifactFormat == null) != (artifactOutput == null)
-          || (artifactFormat != null
-              && (!"markdown".equals(artifactFormat)
-                  || technicalArtifactQueryKey
-                      != TechnicalArtifactQueryKey.CODE_READING_MATERIALS_V2))) {
-        throw new TechnicalArgumentsException();
-      }
+          artifactOutputValue == null ? null : parseArtifactOutput(artifactOutputValue),
+          entryIdValue,
+          materialProduct,
+          jsonResult);
     }
 
     private static AnalysisRunId parseRunId(String value) {
@@ -3854,10 +3692,6 @@ final class TechnicalAnalysisConfiguredRuntime {
       }
     }
 
-    private static boolean isEntryId(String value) {
-      return value != null && value.matches("entry:[0-9a-f]{64}");
-    }
-
     private static Path parseArtifactOutput(String value) {
       try {
         return SourceAnalysisExecution.argumentPath(value);
@@ -3869,7 +3703,6 @@ final class TechnicalAnalysisConfiguredRuntime {
 
   private static AnalysisRunRequest.TechnicalOperation operationFor(String operation) {
     return switch (operation) {
-      case "collect-frontend" -> AnalysisRunRequest.TechnicalOperation.COLLECT_FRONTEND;
       case "collect-code" -> AnalysisRunRequest.TechnicalOperation.COLLECT_CODE;
       case "analyze-persistence" -> AnalysisRunRequest.TechnicalOperation.ANALYZE_PERSISTENCE;
       case "assemble-materials" -> AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS;
@@ -3917,9 +3750,9 @@ final class TechnicalAnalysisConfiguredRuntime {
     }
   }
 
-  private static final class TechnicalConfigurationSchemaRetiredException extends RuntimeException {
+  private static final class OfficialCompilationInputRequiredException extends RuntimeException {
 
-    private TechnicalConfigurationSchemaRetiredException() {
+    private OfficialCompilationInputRequiredException() {
       super(null, null, false, false);
     }
   }

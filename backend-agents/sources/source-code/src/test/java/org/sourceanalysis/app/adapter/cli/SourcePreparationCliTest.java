@@ -34,6 +34,48 @@ class SourcePreparationCliTest {
   @TempDir Path temporaryDirectory;
 
   @Test
+  void semanticPreparedSourcePublishesAndReopensWithoutTheOriginalDirectory() throws Exception {
+    Path sourceRoot = Files.createDirectory(physicalTemporaryDirectory().resolve("semantic-source"));
+    Files.writeString(sourceRoot.resolve("Order.java"), "final class Order {}\n");
+    Path config = writeConfig(sourceRoot);
+    Path semanticPolicy = Path.of(
+        "tools/repository-run/prepared-source-with-readiness-and-exclusions-policy-set.json")
+        .toAbsolutePath();
+    String yaml = Files.readString(config).replace("source-preparation-config-v1",
+        "source-preparation-config-with-readiness-and-exclusions")
+        .replace(POLICY_SET.toString(), semanticPolicy.toString());
+    Files.writeString(config, yaml);
+    CliResult prepared = execute(config, "prepare-source", "--format", "json");
+    assertThat(prepared.exitCode()).withFailMessage("%s", prepared.stderr()).isZero();
+    String run = JSON.readTree(prepared.stdout()).path("runId").asText();
+    Files.delete(sourceRoot.resolve("Order.java"));
+    Files.delete(sourceRoot);
+    assertThat(execute(config, "inspect", "--run", run).exitCode()).isZero();
+    JsonNode result = artifactJson(config, run, "source-preparation-result");
+    assertThat(result.path("schemaVersion").asText()).isEqualTo("prepared-source-readiness");
+    assertThat(result.path("readiness").asText()).isEqualTo("READY");
+    JsonNode inventory = JSON.readTree(
+        readArtifact(config, run, "source-preparation-inventory", "65536").stdout().lines().findFirst().orElseThrow());
+    assertThat(inventory.path("relativePath").asText()).isEqualTo("Order.java");
+    assertThat(inventory.path("sha256").asText()).isEqualTo(sha256("final class Order {}\n".getBytes(StandardCharsets.UTF_8)));
+    Path stdout = physicalTemporaryDirectory().resolve("fresh-source-result.json");
+    Path stderr = physicalTemporaryDirectory().resolve("fresh-source-result.stderr");
+    String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+    Process child = new ProcessBuilder(
+        Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+        "-cp", classpath, SourceAnalysisCli.class.getName(), "--config", config.toString(),
+        "artifact", "--run", run, "--key", "source-preparation-result", "--max-bytes", "65536")
+        .redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start();
+    if (!child.waitFor(30, TimeUnit.SECONDS)) {
+      child.destroyForcibly();
+      child.waitFor();
+      throw new AssertionError("independent prepared-source read timed out");
+    }
+    assertThat(child.exitValue()).withFailMessage("%s", Files.readString(stderr)).isZero();
+    assertThat(JSON.readTree(Files.readString(stdout))).isEqualTo(result);
+  }
+
+  @Test
   void directoryConfigNeedsNoModelOrJdtFieldsAndFailedReportRemainsInspectable() throws Exception {
     Path sourceRoot = Files.createDirectory(physicalTemporaryDirectory().resolve("source"));
     Path config = writeConfig(sourceRoot);

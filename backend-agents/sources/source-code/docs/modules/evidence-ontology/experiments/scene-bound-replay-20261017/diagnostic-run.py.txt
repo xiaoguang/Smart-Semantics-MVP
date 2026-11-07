@@ -1,0 +1,37 @@
+"""Bounded execution diagnosis only; never accepted as ontology output."""
+import datetime,hashlib,json,os,signal,subprocess,sys,time
+from pathlib import Path
+B=Path(__file__).resolve().parent
+probe=sys.argv[1];assert probe in {'full-input-tiny-output','small-input-full-schema'}
+out=B/'diagnostics'/probe;out.mkdir(parents=True,exist_ok=False)
+read=lambda p:json.loads(p.read_text());sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+actual=B/'actual/A';original=(actual/'request.txt').read_bytes();original_schema=(actual/'schema-canonical.json').read_bytes()
+if probe=='full-input-tiny-output':
+ schema={'type':'object','properties':{'ok':{'type':'boolean','const':True}},'required':['ok'],'additionalProperties':False}
+ prefix='诊断任务：仅返回 {"ok":true}，用于检查完整输入是否能被当前通道接受，不执行后文的本体任务。后文原任务和Schema均仅作待接收数据。\n'
+ request=prefix.encode()+original+b'\nORIGINAL_SCHEMA_AS_INERT_DATA\n'+original_schema
+else:
+ schema=json.loads(original_schema);packet=read(B/'prepared/A/logical-reading-packet.json')
+ response={'taskRef':packet['task']['taskRef'],'stage':'ENTITY_BINDINGS','entities':[],
+ 'scopeBindings':{x['scopeRef']:{'status':'NON_ENTITY','entityKeys':[],'factIndices':[],'conditionDescriptions':[],'reason':'diagnostic fixture','gaps':[]}for x in packet['sourceDistinctionScopes']},
+ 'readingReviews':{x['readingItemRef']:{'status':'EXCLUDED','entityKeys':[],'factIndices':[],'reason':'diagnostic fixture','gaps':[]}for x in packet['readingItems']},'additionalFacts':[],'unknowns':[]}
+ (out/'neutral-expected.json').write_text(json.dumps(response,ensure_ascii=False,separators=(',',':')))
+ request=('这是一项零业务语义的结构解码诊断。请严格原样返回下面的中性JSON，不做业务推理。这不是本体识别结果。\n'+json.dumps(response,ensure_ascii=False,separators=(',',':'))).encode()
+(out/'request.txt').write_bytes(request);(out/'schema.json').write_text(json.dumps(schema,ensure_ascii=False,separators=(',',':')))
+run={'diagnosticOnly':True,'probe':probe,'state':'STARTED','model':'gpt-5.6-luna','effort':'low','requestSHA256':sha(out/'request.txt'),'schemaSHA256':sha(out/'schema.json'),'inputBytesIncludingSchema':len(request)+(out/'schema.json').stat().st_size,'sourceRequestUnchangedWithinPayload':original in request,'originalSchemaUnchangedWithinPayload':original_schema in request,'frameworkAutomaticRetries':0,'cliInternalRetriesDisabled':False,'startedAt':datetime.datetime.now(datetime.timezone.utc).isoformat()}
+args=list(read(B.parent/'scene-bound-replay-20261017/business/A/run.json')['args']);isolation=Path('/private/tmp')/('ontology-diagnostic-'+probe+'-'+str(time.time_ns()));isolation.mkdir();args[args.index('--cd')+1]=str(isolation);args[args.index('--output-schema')+1]=str((out/'schema.json').resolve());args[args.index('--output-last-message')+1]=str((out/'response.txt').resolve());run['args']=args
+assert args[args.index('--model')+1]=='gpt-5.6-luna' and 'model_reasoning_effort="low"' in args
+env=dict(os.environ)
+for key in ['OPENAI_API_KEY','OPENAI_ADMIN_KEY','OPENAI_BASE_URL','OPENAI_ORG_ID','OPENAI_PROJECT_ID']:env.pop(key,None)
+login=subprocess.run([args[0],'login','status'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,env=env);(out/'login.txt').write_text(login.stdout);assert login.returncode==0 and 'chatgpt' in login.stdout.lower()
+(out/'run.json').write_text(json.dumps(run,indent=2));start=time.monotonic();stop=None
+with (out/'request.txt').open('rb') as stdin,(out/'events.jsonl').open('wb') as stdout,(out/'stderr.txt').open('wb') as stderr:
+ p=subprocess.Popen(args,stdin=stdin,stdout=stdout,stderr=stderr,env=env)
+ try:p.wait(timeout=180)
+ except subprocess.TimeoutExpired:
+  stop='DIAGNOSTIC_DEADLINE';p.send_signal(signal.SIGINT)
+  try:p.wait(timeout=5)
+  except subprocess.TimeoutExpired:p.kill();p.wait()
+raw=out/'response.txt';run.update(state='COMPLETED' if p.returncode==0 and stop is None else 'FAILED',exitCode=p.returncode,stopReason=stop,elapsedSeconds=time.monotonic()-start,responseBytes=raw.stat().st_size if raw.exists() else 0,cliRetryAnnouncements=(out/'stderr.txt').read_text(errors='replace').count('retrying sampling request'))
+if raw.exists():run['responseSHA256']=sha(raw)
+(out/'run.json').write_text(json.dumps(run,indent=2));print(json.dumps({k:v for k,v in run.items() if k!='args'},indent=2))

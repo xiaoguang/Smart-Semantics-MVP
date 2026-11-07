@@ -157,9 +157,9 @@ class ConfiguredSourceAnalysisRuntimeTest {
             'e');
     List<AnalysisRunOutput> coordinatorShapes =
         List.of(
-            AnalysisRunOutput.step05Activities(
+            AnalysisRunOutput.codeReadingActivities(
                 sourceRun, readingMaterials, activityCheckpoint, true),
-            AnalysisRunOutput.step05Processes(
+            AnalysisRunOutput.codeReadingProcesses(
                 sourceRun, readingMaterials, activityCheckpoint, processCheckpoint));
     SelectedSourceBasis selectedBasis = preparedBasis();
 

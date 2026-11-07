@@ -21,8 +21,9 @@ import org.sourceanalysis.app.analysis.discovery.frontend.FrontendEntryLinkRecor
 import org.sourceanalysis.app.analysis.discovery.frontend.FrontendHttpIndex;
 import org.sourceanalysis.app.analysis.discovery.frontend.FrontendHttpRequestRecord;
 import org.sourceanalysis.app.analysis.discovery.frontend.FrontendSourceUnits;
-import org.sourceanalysis.app.analysis.discovery.frontend.FrontendSupportingSourceUnit;
 import org.sourceanalysis.app.analysis.discovery.frontend.FrontendWrapperCall;
+import org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextDocument;
+import org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextSet;
 import org.sourceanalysis.app.analysis.persistence.PersistenceMaterialIndex;
 import org.sourceanalysis.app.evidence.SourceExcerptV1;
 
@@ -44,10 +45,19 @@ public final class EntryEvidenceAssembler {
   private static final String UNCONFIRMED_WORKSPACE_SOURCE_IDENTITY =
       "UNCONFIRMED_JDT_WORKSPACE_SOURCE_IDENTITY";
 
-  /** Assembles the complete backend and frontend denominators from already-read typed inputs. */
-  public EntryEvidenceSet assemble(EntryEvidenceRequest request) {
+  /**
+   * Assembles the complete backend and frontend denominators from already-read typed inputs.
+   * The caller must bind source texts to the request inventory with the strict HTTP-entry reopen.
+   */
+  public EntryEvidenceSet assemble(EntryEvidenceRequest request, VerifiedSourceTextSet sourceTexts) {
     Objects.requireNonNull(request, "entry-evidence request");
+    Objects.requireNonNull(sourceTexts, "verified source texts");
     requireInputClosure(request);
+    if (!sourceTexts.snapshotId().equals(request.javaCodeIndex().snapshotId())
+        || !sourceTexts.verifiedSnapshotRef().equals(request.javaCodeIndex().snapshotRef())) {
+      throw new IllegalArgumentException("ENTRY_EVIDENCE_INPUT_SNAPSHOT_MISMATCH");
+    }
+    VerifiedTexts verifiedTexts = new VerifiedTexts(sourceTexts);
 
     List<HttpEntryPoint> entries =
         request.entries().stream()
@@ -67,6 +77,7 @@ public final class EntryEvidenceAssembler {
         frontendDisposition(
             request.frontendIndex(),
             request.frontendSourceUnits(),
+            request.pageProjection(),
             entries,
             request.httpMappings());
     List<EntryEvidenceSet.Entry> result = new ArrayList<>(entries.size());
@@ -79,7 +90,8 @@ public final class EntryEvidenceAssembler {
               request.javaCodeIndex().catalog().files(),
               request.persistenceIndex(),
               request.frontendIndex(),
-              frontend));
+              frontend,
+              verifiedTexts));
     }
 
     return new EntryEvidenceSet(
@@ -95,7 +107,8 @@ public final class EntryEvidenceAssembler {
             request.frontendIndex().diagnostics(),
             request.profile()),
         result,
-        frontend.coverage());
+        frontend.coverage(),
+        frontend.pageContextCoverage());
   }
 
   private static void requireInputClosure(EntryEvidenceRequest request) {
@@ -110,7 +123,6 @@ public final class EntryEvidenceAssembler {
     }
     if (request.frontendIndex().status() == FrontendHttpIndex.Status.DISABLED
         && (!request.frontendIndex().requests().isEmpty()
-            || !request.frontendIndex().supportingSourceUnits().isEmpty()
             || !request.frontendSourceUnits().units().isEmpty())) {
       throw new IllegalArgumentException("ENTRY_EVIDENCE_DISABLED_FRONTEND_IS_NOT_EMPTY");
     }
@@ -143,7 +155,8 @@ public final class EntryEvidenceAssembler {
       List<String> catalogFiles,
       PersistenceMaterialIndex persistenceIndex,
       FrontendHttpIndex frontendIndex,
-      FrontendDisposition frontend) {
+      FrontendDisposition frontend,
+      VerifiedTexts verifiedTexts) {
     String entryId = entry.entryId().value();
     FrontendSelection selection = frontend.byEntry().get(entryId);
     if (selection == null) {
@@ -192,10 +205,26 @@ public final class EntryEvidenceAssembler {
                 call.resolution(), call.callKey(), call.resolutionDetail()));
       }
     }
-    EntryEvidenceSet.Persistence persistence =
-        persistenceIndex.header().status() == PersistenceMaterialIndex.Status.DISABLED
-            ? emptyPersistence()
-            : persistenceFor(context.methods(), persistenceIndex);
+    EntryEvidenceSet.Persistence persistence = emptyPersistence();
+    if (persistenceIndex.header().status() != PersistenceMaterialIndex.Status.DISABLED) {
+      Set<String> admittedMethodKeys = physicalPersistenceMethods(context, verifiedTexts);
+      Set<String> contextMethodKeys = new LinkedHashSet<>();
+      context.methods().forEach(method -> contextMethodKeys.add(method.methodKey()));
+      persistenceIndex.bindings().stream()
+          .filter(binding -> contextMethodKeys.contains(binding.methodKey()))
+          .filter(binding -> !admittedMethodKeys.contains(binding.methodKey()))
+          .map(PersistenceMaterialIndex.JavaBinding::methodKey)
+          .distinct()
+          .sorted(UTF8_ORDER)
+          .forEach(
+              methodKey ->
+                  limitations.add(
+                      new EntryEvidenceSet.Limitation(
+                          "PERSISTENCE_BINDING_SOURCE_UNVERIFIED",
+                          methodKey,
+                          "binding has no entry ownership or verified physical call in this entry")));
+      persistence = persistenceFor(admittedMethodKeys, persistenceIndex);
+    }
     if (persistenceIndex.header().status() == PersistenceMaterialIndex.Status.DISABLED) {
       limitations.add(
           new EntryEvidenceSet.Limitation(
@@ -596,18 +625,84 @@ public final class EntryEvidenceAssembler {
     return new EntryEvidenceSet.Persistence(List.of(), List.of(), List.of(), List.of(), List.of());
   }
 
+  private static Set<String> physicalPersistenceMethods(
+      EntryCodeContext context, VerifiedTexts texts) {
+    Map<String, EntryCodeContext.MethodCode> methods = new HashMap<>();
+    context.methods().forEach(method -> methods.put(method.methodKey(), method));
+    Set<String> admitted = new LinkedHashSet<>();
+    admitted.add(context.entryMethodKey());
+    boolean changed;
+    do {
+      int previousSize = admitted.size();
+      for (EntryCodeContext.CallSite call : context.calls()) {
+        if (!admitted.contains(call.callerMethodKey())) {
+          continue;
+        }
+        EntryCodeContext.MethodCode caller = methods.get(call.callerMethodKey());
+        EntryCodeContext.SourceSource source = caller.source();
+        SourceRange methodRange =
+            new SourceRange(
+                source.startOffsetUtf16(),
+                source.lengthUtf16(),
+                source.startLine(),
+                source.endLine());
+        if (!texts.matches(source.path(), methodRange, source.text())
+            || !contains(methodRange, call.site())
+            || (call.navigationSite() != null && !contains(call.site(), call.navigationSite()))
+            || !texts.matches(source.path(), call.site(), call.expression())) {
+          continue;
+        }
+        call.targets().stream()
+            .map(EntryCodeContext.CallTarget::methodKey)
+            .filter(Objects::nonNull)
+            .forEach(admitted::add);
+      }
+      changed = admitted.size() != previousSize;
+    } while (changed);
+    return admitted;
+  }
+
+  private static boolean contains(SourceRange outer, SourceRange inner) {
+    return inner.startOffsetUtf16() >= outer.startOffsetUtf16()
+        && (long) inner.startOffsetUtf16() + inner.lengthUtf16()
+            <= (long) outer.startOffsetUtf16() + outer.lengthUtf16();
+  }
+
+  private static final class VerifiedTexts {
+    private final Map<String, VerifiedSourceTextDocument> documents = new HashMap<>();
+    private final Map<String, String> decoded = new HashMap<>();
+
+    private VerifiedTexts(VerifiedSourceTextSet sourceTexts) {
+      for (VerifiedSourceTextDocument document : sourceTexts.documents()) {
+        if (documents.putIfAbsent(document.path(), document) != null) {
+          throw new IllegalArgumentException("ENTRY_EVIDENCE_DUPLICATE_SOURCE_PATH");
+        }
+      }
+    }
+
+    private boolean matches(String path, SourceRange range, String expected) {
+      VerifiedSourceTextDocument document = documents.get(path);
+      if (document == null) return false;
+      String text =
+          decoded.computeIfAbsent(path, ignored -> EntryEvidenceSavedInputs.decode(document));
+      int start = range.startOffsetUtf16();
+      int length = range.lengthUtf16();
+      return start <= text.length()
+          && length <= text.length() - start
+          && text.substring(start, start + length).equals(expected);
+    }
+  }
+
   private static EntryEvidenceSet.Persistence persistenceFor(
-      List<EntryCodeContext.MethodCode> methods, PersistenceMaterialIndex index) {
-    Set<String> methodKeys =
-        methods.stream()
-            .map(EntryCodeContext.MethodCode::methodKey)
-            .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+      Set<String> admittedMethodKeys, PersistenceMaterialIndex index) {
     List<PersistenceMaterialIndex.JavaBinding> bindings =
         index.bindings().stream()
-            .filter(binding -> methodKeys.contains(binding.methodKey()))
+            .filter(binding -> admittedMethodKeys.contains(binding.methodKey()))
             .sorted(
                 Comparator.comparing(PersistenceMaterialIndex.JavaBinding::methodKey, UTF8_ORDER))
             .toList();
+    Set<String> methodKeys = new LinkedHashSet<>();
+    bindings.forEach(binding -> methodKeys.add(binding.methodKey()));
     Set<String> statementRefs = new LinkedHashSet<>();
     for (PersistenceMaterialIndex.JavaBinding binding : bindings) {
       binding.statementRefs().forEach(reference -> statementRefs.add(reference.statementRef()));
@@ -682,14 +777,31 @@ public final class EntryEvidenceAssembler {
   private static FrontendDisposition frontendDisposition(
       FrontendHttpIndex index,
       FrontendSourceUnits sourceUnits,
+      EntryEvidenceSavedInputs.PageProjection pageProjection,
       List<HttpEntryPoint> entries,
       List<EntryEvidenceHttpMapping> mappings) {
     Map<String, FrontendSelection> selections = new LinkedHashMap<>();
+    Map<String, EntryEvidenceSavedInputs.PageMaterial> pagesByRequest = new HashMap<>();
+    for (EntryEvidenceSavedInputs.PageMaterial page : pageProjection.pages()) {
+      for (String requestId : page.context().requestIds()) {
+        pagesByRequest.put(requestId, page);
+      }
+    }
+    Map<String, String> failuresByRequest = new HashMap<>();
+    for (EntryEvidenceSavedInputs.PageFailure failure : pageProjection.failures()) {
+      for (String requestId : failure.requestIds()) {
+        failuresByRequest.put(requestId, failure.reason());
+      }
+    }
     for (HttpEntryPoint entry : entries) {
       selections.put(
           entry.entryId().value(),
           new FrontendSelection(
-              new ArrayList<>(), new ArrayList<>(), new LinkedHashMap<>(), new ArrayList<>()));
+              new ArrayList<>(),
+              new ArrayList<>(),
+              new LinkedHashMap<>(),
+              new LinkedHashMap<>(),
+              new ArrayList<>()));
     }
     if (index.status() == FrontendHttpIndex.Status.DISABLED) {
       for (FrontendSelection selection : selections.values()) {
@@ -702,7 +814,9 @@ public final class EntryEvidenceAssembler {
                     "frontend discovery was explicitly disabled for this R1"));
       }
       return new FrontendDisposition(
-          finalizeSelections(selections, EntryEvidenceSet.FrontendStatus.DISABLED), List.of());
+          finalizeSelections(selections, EntryEvidenceSet.FrontendStatus.DISABLED),
+          List.of(),
+          List.of());
     }
 
     List<EntryEvidenceSet.FrontendCoverage> coverage = new ArrayList<>();
@@ -711,22 +825,27 @@ public final class EntryEvidenceAssembler {
             .sorted(Comparator.comparing(FrontendHttpRequestRecord::requestId, UTF8_ORDER))
             .toList()) {
       Match match = match(request, entries, mappings);
-      ResolvedUnits units = sourceUnits(request, sourceUnits);
+      EntryEvidenceSavedInputs.PageMaterial page = pagesByRequest.get(request.requestId());
+      ResolvedUnits units =
+          sourceUnits(request, sourceUnits, page, failuresByRequest.get(request.requestId()));
       List<String> candidateIds =
           match.entries().stream().map(value -> value.entryId().value()).toList();
       String reason =
           units.reason() == null ? match.reason() : joinReasons(match.reason(), units.reason());
       List<String> sourceUnitIds =
           units.units().stream().map(FrontendSourceUnits.Unit::sourceUnitId).toList();
+      List<String> pageContextIds =
+          page == null ? List.of() : List.of(page.context().contextId());
       EntryEvidenceSet.RequestUse use =
           new EntryEvidenceSet.RequestUse(
-              request, match.resolution(), candidateIds, sourceUnitIds, reason);
+              request, match.resolution(), candidateIds, sourceUnitIds, pageContextIds, reason);
       List<String> included = new ArrayList<>();
       if (match.resolution() == FrontendEntryLinkRecord.Resolution.MATCHED_UNIQUE
           && reason == null) {
         String entryId = candidateIds.get(0);
         FrontendSelection selection = selections.get(entryId);
         selection.uses().add(use);
+        addPageContext(selection, page);
         units.units().forEach(unit -> selection.units().putIfAbsent(unit.sourceUnitId(), unit));
         included.add(entryId);
       } else if (match.resolution() == FrontendEntryLinkRecord.Resolution.MATCHED_MULTIPLE
@@ -735,6 +854,7 @@ public final class EntryEvidenceAssembler {
         for (String entryId : candidateIds) {
           FrontendSelection selection = selections.get(entryId);
           selection.candidateUses().add(use);
+          addPageContext(selection, page);
           units.units().forEach(unit -> selection.units().putIfAbsent(unit.sourceUnitId(), unit));
           selection
               .limitations()
@@ -749,6 +869,7 @@ public final class EntryEvidenceAssembler {
         String entryId = candidateIds.get(0);
         FrontendSelection selection = selections.get(entryId);
         selection.candidateUses().add(use);
+        addPageContext(selection, page);
         units.units().forEach(unit -> selection.units().putIfAbsent(unit.sourceUnitId(), unit));
         selection
             .limitations()
@@ -764,9 +885,39 @@ public final class EntryEvidenceAssembler {
               candidateIds,
               included,
               units.units(),
+              pageContextIds,
               reason));
     }
-    return new FrontendDisposition(finalizeSelections(selections, null), List.copyOf(coverage));
+    return new FrontendDisposition(
+        finalizeSelections(selections, null),
+        List.copyOf(coverage),
+        pageContextCoverage(pageProjection, selections));
+  }
+
+  private static List<EntryEvidenceSet.FrontendPageContextCoverage> pageContextCoverage(
+      EntryEvidenceSavedInputs.PageProjection projection,
+      Map<String, FrontendSelection> selections) {
+    return projection.pages().stream()
+        .sorted(Comparator.comparing(page -> page.context().contextId(), UTF8_ORDER))
+        .map(
+            page -> {
+              EntryEvidenceSavedInputs.PageContext context = page.context();
+              List<String> includedEntryIds =
+                  selections.entrySet().stream()
+                      .filter(
+                          entry -> entry.getValue().pageContexts().containsKey(context.contextId()))
+                      .map(Map.Entry::getKey)
+                      .sorted(UTF8_ORDER)
+                      .toList();
+              return new EntryEvidenceSet.FrontendPageContextCoverage(
+                  context.contextId(),
+                  context,
+                  List.of(page.unit()),
+                  includedEntryIds,
+                  EntryEvidenceSet.FrontendPageContextCoverage.Disposition.REQUEST_MEMBERSHIP,
+                  null);
+            })
+        .toList();
   }
 
   private static Map<String, FrontendSelection> finalizeSelections(
@@ -775,6 +926,22 @@ public final class EntryEvidenceAssembler {
       selection.forcedStatus = forced;
     }
     return selections;
+  }
+
+  private static void addPageContext(
+      FrontendSelection selection, EntryEvidenceSavedInputs.PageMaterial page) {
+    if (page == null) return;
+    EntryEvidenceSavedInputs.PageContext context = page.context();
+    EntryEvidenceSavedInputs.PageContext prior =
+        selection.pageContexts().putIfAbsent(context.contextId(), context);
+    if (prior != null && !prior.equals(context)) {
+      throw new IllegalArgumentException("ENTRY_EVIDENCE_PAGE_CONTEXT_CONFLICT");
+    }
+    FrontendSourceUnits.Unit unit = page.unit();
+    FrontendSourceUnits.Unit previous = selection.units().putIfAbsent(unit.sourceUnitId(), unit);
+    if (previous != null && !previous.equals(unit)) {
+      throw new IllegalArgumentException("ENTRY_EVIDENCE_PAGE_CONTEXT_UNIT_CONFLICT");
+    }
   }
 
   private static Match match(
@@ -818,7 +985,8 @@ public final class EntryEvidenceAssembler {
       return new Match(
           FrontendEntryLinkRecord.Resolution.UNRESOLVED_REQUEST,
           candidates,
-          "the saved HTTP entry has params, headers, or consumes conditions not represented by the request observation");
+          "the saved HTTP entry has params, headers, or consumes conditions not represented by the"
+              + " request observation");
     }
     return new Match(FrontendEntryLinkRecord.Resolution.MATCHED_UNIQUE, candidates, null);
   }
@@ -831,7 +999,8 @@ public final class EntryEvidenceAssembler {
       if (request.baseUrlExpression() != null) {
         return new MappedPath(
             request.resolvedPath(),
-            "the saved request has a runtime base URL expression and no explicit HTTP address mapping");
+            "the saved request has a runtime base URL expression and no explicit HTTP address"
+                + " mapping");
       }
       return new MappedPath(request.resolvedPath(), null);
     }
@@ -894,18 +1063,16 @@ public final class EntryEvidenceAssembler {
   }
 
   private static ResolvedUnits sourceUnits(
-      FrontendHttpRequestRecord request, FrontendSourceUnits available) {
+      FrontendHttpRequestRecord request,
+      FrontendSourceUnits available,
+      EntryEvidenceSavedInputs.PageMaterial page,
+      String pageFailure) {
     Map<String, FrontendSourceUnits.Unit> selected = new LinkedHashMap<>();
     List<String> missing = new ArrayList<>();
-    FrontendSourceUnits.Unit page =
-        uniqueContaining(
-            available.units(),
-            request.pagePath(),
-            request.sourceSha256(),
-            request.callRange(),
-            null);
     if (page != null) {
-      selected.put(page.sourceUnitId(), page);
+      selected.put(page.unit().sourceUnitId(), page.unit());
+    } else {
+      missing.add("page projection: " + pageFailure);
     }
     for (FrontendWrapperCall wrapper : request.wrapperPath()) {
       FrontendSourceUnits.Unit unit =
@@ -918,20 +1085,6 @@ public final class EntryEvidenceAssembler {
       if (unit == null) missing.add("wrapper:" + wrapper.sourcePath());
       else selected.put(unit.sourceUnitId(), unit);
     }
-    for (FrontendSupportingSourceUnit supporting : request.supportingSourceUnits()) {
-      FrontendSourceUnits.Unit unit =
-          uniqueExact(
-              available.units(),
-              supporting.sourcePath(),
-              supporting.sourceSha256(),
-              supporting.sourceUnitRange(),
-              supporting.sourceUnitKind());
-      if (unit == null) missing.add("supporting:" + supporting.sourcePath());
-      else selected.put(unit.sourceUnitId(), unit);
-    }
-    if (page == null && request.wrapperPath().isEmpty()) {
-      missing.add("request:" + request.pagePath());
-    }
     List<FrontendSourceUnits.Unit> units =
         selected.values().stream()
             .sorted(Comparator.comparing(FrontendSourceUnits.Unit::sourceUnitId, UTF8_ORDER))
@@ -941,21 +1094,6 @@ public final class EntryEvidenceAssembler {
         missing.isEmpty()
             ? null
             : "saved R0 frontend source unit is unavailable: " + String.join(",", missing));
-  }
-
-  private static FrontendSourceUnits.Unit uniqueContaining(
-      List<FrontendSourceUnits.Unit> units,
-      String path,
-      String sha256,
-      SourceRange range,
-      FrontendWrapperCall.SourceUnitKind kind) {
-    List<FrontendSourceUnits.Unit> matches =
-        units.stream()
-            .filter(unit -> path.equals(unit.path()) && sha256.equals(unit.sourceSha256()))
-            .filter(unit -> kind == null || kind == unit.sourceUnitKind())
-            .filter(unit -> contains(unit.sourceUnitRange(), range))
-            .toList();
-    return matches.size() == 1 ? matches.get(0) : null;
   }
 
   private static FrontendSourceUnits.Unit uniqueExact(
@@ -970,12 +1108,6 @@ public final class EntryEvidenceAssembler {
             .filter(unit -> range.equals(unit.sourceUnitRange()) && kind == unit.sourceUnitKind())
             .toList();
     return matches.size() == 1 ? matches.get(0) : null;
-  }
-
-  private static boolean contains(SourceRange outer, SourceRange inner) {
-    long outerEnd = (long) outer.startOffsetUtf16() + outer.lengthUtf16();
-    long innerEnd = (long) inner.startOffsetUtf16() + inner.lengthUtf16();
-    return outer.startOffsetUtf16() <= inner.startOffsetUtf16() && innerEnd <= outerEnd;
   }
 
   private static String joinReasons(String first, String second) {
@@ -1024,6 +1156,7 @@ public final class EntryEvidenceAssembler {
     private final List<EntryEvidenceSet.RequestUse> uses;
     private final List<EntryEvidenceSet.RequestUse> candidateUses;
     private final Map<String, FrontendSourceUnits.Unit> units;
+    private final Map<String, EntryEvidenceSavedInputs.PageContext> pageContexts;
     private final List<EntryEvidenceSet.Limitation> limitations;
     private EntryEvidenceSet.FrontendStatus forcedStatus;
 
@@ -1031,10 +1164,12 @@ public final class EntryEvidenceAssembler {
         List<EntryEvidenceSet.RequestUse> uses,
         List<EntryEvidenceSet.RequestUse> candidateUses,
         Map<String, FrontendSourceUnits.Unit> units,
+        Map<String, EntryEvidenceSavedInputs.PageContext> pageContexts,
         List<EntryEvidenceSet.Limitation> limitations) {
       this.uses = uses;
       this.candidateUses = candidateUses;
       this.units = units;
+      this.pageContexts = pageContexts;
       this.limitations = limitations;
     }
 
@@ -1048,6 +1183,10 @@ public final class EntryEvidenceAssembler {
 
     private Map<String, FrontendSourceUnits.Unit> units() {
       return units;
+    }
+
+    private Map<String, EntryEvidenceSavedInputs.PageContext> pageContexts() {
+      return pageContexts;
     }
 
     private List<EntryEvidenceSet.Limitation> limitations() {
@@ -1069,10 +1208,17 @@ public final class EntryEvidenceAssembler {
           List.copyOf(candidateUses),
           units.values().stream()
               .sorted(Comparator.comparing(FrontendSourceUnits.Unit::sourceUnitId, UTF8_ORDER))
+              .toList(),
+          pageContexts.values().stream()
+              .sorted(
+                  Comparator.comparing(
+                      EntryEvidenceSavedInputs.PageContext::contextId, UTF8_ORDER))
               .toList());
     }
   }
 
   private record FrontendDisposition(
-      Map<String, FrontendSelection> byEntry, List<EntryEvidenceSet.FrontendCoverage> coverage) {}
+      Map<String, FrontendSelection> byEntry,
+      List<EntryEvidenceSet.FrontendCoverage> coverage,
+      List<EntryEvidenceSet.FrontendPageContextCoverage> pageContextCoverage) {}
 }

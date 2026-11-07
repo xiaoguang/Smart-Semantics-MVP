@@ -20,7 +20,7 @@ start 创建 path-free QUEUED run；executeStep 按明确意图经已配置内�
 
 源码准备已通过这五个方法接入PREPARE_SOURCE意图、准备请求分支和output/query key；不增加第二个Agent。字段、轻量配置以及新来源选择以[CLI合同§5](../modules/source-preparation/cli-and-skill.md#5-运行组装及公共接口)和[数据合同](../modules/source-preparation/contracts-and-storage.md)为准。准备分支不要求尚未产生的sourceRegistration或伪Prompt；下列旧v2字段继续严格历史读取，不约束新版准备请求。
 
-原三个技术操作已通过上述Agent保存固定源码结果，当前request v4/output v8。2026-09-29目标增加独立collect-frontend并将匹配放到assemble-materials，形成四操作、request v5/output v9及准确双分支上游，见[技术CLI详细合同](../modules/technical-analysis/cli-and-runtime.md)。新拆分尚未实施，不要求模型配置、不新增Agent方法；validate/trace仍不属于本次实现范围。
+三个技术操作通过上述Agent保存固定源码结果。默认request v4/output v8；显式入口证据使用request v5/output v9，沿现有三操作上游。独立collect-frontend及双分支组装仍属目标。两条当前技术路径均无需业务模型配置，沿用现有五个Agent方法。见[技术CLI详细合同](../modules/technical-analysis/cli-and-runtime.md)。
 
 完整目标仍保留 validate、trace 两个操作名，未来接入同一 Agent，不是第二 public seam：
 

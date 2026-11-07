@@ -334,8 +334,8 @@ final class ActivityHistoricalReuseResolver {
     if (!"activity-reading-plan-v1".equals(schemaVersion)) {
       throw provenanceInvalid();
     }
-    ActivityReadingCoordinator.HistoricalV1ScopeObligations finalScopes =
-        ActivityReadingCoordinator.finalV1ScopeObligations(plan);
+    ActivityReadingCoordinator.HistoricalSelectionObligations finalScopes =
+        ActivityReadingCoordinator.finalHistoricalSelectionObligations(plan);
     int totalPages = planRecord.path("totalNavigationPages").intValue();
     int remainingPages = planRecord.path("remainingNavigationPages").intValue();
     List<String> currentIssues =

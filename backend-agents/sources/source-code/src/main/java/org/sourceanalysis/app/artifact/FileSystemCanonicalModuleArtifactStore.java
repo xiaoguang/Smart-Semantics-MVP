@@ -1,5 +1,7 @@
 package org.sourceanalysis.app.artifact;
 
+import java.util.Set;
+
 /** Filesystem-backed implementation of the single public module-artifact store contract. */
 public final class FileSystemCanonicalModuleArtifactStore implements CanonicalModuleArtifactStore {
 
@@ -35,5 +37,23 @@ public final class FileSystemCanonicalModuleArtifactStore implements CanonicalMo
   @Override
   public ReopenedModulePublication reopen(ModulePublicationReference reference) {
     return publicationEngine.reopenModule(reference);
+  }
+
+  @Override
+  public PublicationBytesVerification verifyPublicationBytes(
+      ModulePublicationReference reference, Set<String> selectedPayloadFileNames) {
+    return publicationEngine.verifyPublicationBytes(reference, selectedPayloadFileNames);
+  }
+
+  @Override
+  public <T> VerifiedPayloadVisits<T> visitVerifiedPayloads(ModulePublicationReference reference,
+      Set<String> selectedPayloadFileNames, PayloadStreamVisitor<T> visitor) {
+    return publicationEngine.visitVerifiedPayloads(reference, selectedPayloadFileNames, visitor);
+  }
+
+  @Override
+  public VerifiedPublicationBytes readVerifiedPublicationBytes(
+      ModulePublicationReference reference, Set<String> selectedPayloadFileNames) {
+    return publicationEngine.readVerifiedPublicationBytes(reference, selectedPayloadFileNames);
   }
 }

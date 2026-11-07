@@ -1,0 +1,1180 @@
+{
+  "evaluationOnly": true,
+  "modelInputForbidden": true,
+  "checks": [
+    {
+      "group": "procurement",
+      "id": "O01",
+      "kind": "business_interpretation",
+      "expected": "请购单、采购订单、采购入库单是三个不同的业务对象类型，分别表示需求、采购安排、本次入库。",
+      "refs": [
+        "design#entities",
+        "reference#entities"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "O02",
+      "kind": "business_interpretation",
+      "expected": "请购明细、采购订单明细、采购入库明细是分别归属三种主单的明细对象，不因共用底层表而合并。",
+      "refs": [
+        "design#entities",
+        "reference#entities"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "O03",
+      "kind": "business_interpretation",
+      "expected": "商品在需求、订购、入库三个阶段被持续引用，是跨阶段的业务对象。",
+      "refs": [
+        "design#entities",
+        "reference#entities"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "O04",
+      "kind": "business_interpretation",
+      "expected": "仓库表示采购入库的库存去向；不能倒推请购阶段已经确定最终仓库。",
+      "refs": [
+        "design#entities",
+        "reference#entities"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "O05",
+      "kind": "business_interpretation",
+      "expected": "单据内部 ID 和单据编号都只能列为身份候选；明细有自己的明细 ID。",
+      "refs": [
+        "design#entities",
+        "reference#entities"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "R06",
+      "kind": "source_existing",
+      "expected": "采购订单可选地以 linkApply 记录关联请购单号，关系由下游订单指向来源请购单。",
+      "refs": [
+        "design#source-order",
+        "design#source-order-data",
+        "design#entities"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "R07",
+      "kind": "source_existing",
+      "expected": "采购入库单可选地以 linkNumber 记录关联采购订单号，关系由下游入库单指向来源订单。",
+      "refs": [
+        "design#source-receipt",
+        "design#source-receipt-data",
+        "design#entities"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "R08",
+      "kind": "source_existing",
+      "expected": "下游订单明细和入库明细通过来源明细 ID（linkId）记录对应来源明细。",
+      "refs": [
+        "design#source-order-data",
+        "design#source-receipt-data",
+        "design#entities"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "R09",
+      "kind": "source_existing",
+      "expected": "通用新增路径拒绝同一单据同时填写 linkApply 和 linkNumber。",
+      "refs": [
+        "design#source-save"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "A10",
+      "kind": "source_existing",
+      "expected": "采购订单页面选择请购来源时，选择调用传入状态 1 或 3，页面显示为已审核或部分采购。",
+      "refs": [
+        "design#source-order-data",
+        "design#source-status",
+        "design#actions"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "A11",
+      "kind": "source_existing",
+      "expected": "采购入库页面选择订单来源时，选择调用传入状态 1 或 3。",
+      "refs": [
+        "design#source-receipt-data",
+        "design#actions"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "A12",
+      "kind": "business_interpretation",
+      "expected": "页面的来源选择限制只说明该页面操作的条件，不应直接写成所有后台保存 API 的共同强制前置条件。",
+      "refs": [
+        "design#actions",
+        "reference#actions"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "A13",
+      "kind": "source_existing",
+      "expected": "保存有关联请购来源的采购订单及明细后，按关联订单数量重新汇总并回写请购单办理状态。",
+      "refs": [
+        "design#source-progress",
+        "design#actions"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "A14",
+      "kind": "source_existing",
+      "expected": "保存有关联订单来源的采购入库及明细后，按关联入库数量重新汇总并回写采购订单办理状态。",
+      "refs": [
+        "design#source-progress",
+        "design#actions"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "A15",
+      "kind": "business_interpretation",
+      "expected": "一张请购单可被分批、多次关联采购订单；一张订单也可分批、多次入库，故不能把交接误写为固定一对一。",
+      "refs": [
+        "design#source-order",
+        "design#source-receipt",
+        "design#actions"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "A16",
+      "kind": "business_interpretation",
+      "expected": "请购办理进度衡量需求被订单承接多少；订单入库办理进度衡量订单已入库多少，两个状态语义必须分开。",
+      "refs": [
+        "design#actions",
+        "reference#actions"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "S17",
+      "kind": "source_existing",
+      "expected": "状态计算中，若按实际关联路径查不到分批办理记录，来源单据返回已审核状态。",
+      "refs": [
+        "design#source-progress"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "S18",
+      "kind": "source_existing",
+      "expected": "存在至少一个非零原单商品，其关联办理数量缺失或低于原单数量时，来源单据判为部分完成。",
+      "refs": [
+        "design#source-progress"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "S19",
+      "kind": "source_existing",
+      "expected": "存在关联办理记录且所有参与比较的非零原单商品均已足量时，来源单据判为完成。",
+      "refs": [
+        "design#source-progress"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "S20",
+      "kind": "source_existing",
+      "expected": "状态比较会跳过原单数量为零的商品，不把它作为未足量判断依据。",
+      "refs": [
+        "design#source-progress"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "S21",
+      "kind": "source_existing",
+      "expected": "在所示单据状态常量中，1 为已审核，2 为完成，3 为部分完成；显示名称还依赖单据业务类型。",
+      "refs": [
+        "design#source-constants",
+        "design#source-status"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "S22",
+      "kind": "source_existing",
+      "expected": "请购承接进度按 linkApply 关联路径汇总，订单入库进度按 linkNumber 关联路径汇总；不能互换过滤条件。",
+      "refs": [
+        "design#source-progress",
+        "design#source-progress-sql"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "S23",
+      "kind": "source_existing",
+      "expected": "关联数量超出原单的限制受 overLinkBillFlag 配置影响，不能声称一律禁止超量。",
+      "refs": [
+        "design#source-over-quantity",
+        "design#actions"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "S24",
+      "kind": "source_existing",
+      "expected": "超量校验须有来源关联和相关数量字段，且新增与更新使用不同的已办理数量计算路径。",
+      "refs": [
+        "design#source-over-quantity"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "S25",
+      "kind": "business_interpretation",
+      "expected": "请购单已被订单足量承接，并不表示这些商品已经入库。",
+      "refs": [
+        "design#actions",
+        "reference#actions"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "D26",
+      "kind": "business_interpretation",
+      "expected": "分析维度须区分请购承接与订单入库这两种业务对象类型，即使两者可采用同一公式。",
+      "refs": [
+        "design#metrics",
+        "reference#metrics"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "D27",
+      "kind": "business_interpretation",
+      "expected": "来源单据维度需指出具体请购单或采购订单及关联范围；跨单据汇总范围不能靠名称隐含。",
+      "refs": [
+        "design#metrics",
+        "reference#metrics"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "D28",
+      "kind": "business_interpretation",
+      "expected": "商品维度按商品扩展标识划分，并只在同一商品、可比单位下比较数量；不同商品数量不能直接相加。",
+      "refs": [
+        "design#metrics",
+        "reference#metrics"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "D29",
+      "kind": "business_interpretation",
+      "expected": "仓库可作为入库去向观察维度，但所示整单进度 SQL 未按仓库分组；仓库指标需另用有仓库归属的明细。",
+      "refs": [
+        "design#metrics",
+        "design#source-progress-sql"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "M30",
+      "kind": "source_existing",
+      "expected": "原单数量的已读 SQL 口径按商品扩展标识汇总 sum(oper_number)，在请购与订单场景分别表示需求量与订购量。",
+      "refs": [
+        "design#source-progress-sql",
+        "design#metrics"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "M31",
+      "kind": "source_existing",
+      "expected": "关联办理数量的已读 SQL 也按商品扩展标识汇总 oper_number，按来源单号及 linkApply 或 linkNumber 等实际关联条件过滤。",
+      "refs": [
+        "design#source-progress-sql",
+        "design#metrics"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "M32",
+      "kind": "source_existing",
+      "expected": "另一处明细完成数量查询使用 sum(basic_number)，并带来源明细 ID 及可选业务类型条件；不能与整单进度的 sum(oper_number) 互换。",
+      "refs": [
+        "design#source-line-sql",
+        "design#source-progress-sql",
+        "design#metrics"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "M33",
+      "kind": "derived_proposal",
+      "expected": "未办理差额定义为原单数量减关联办理数量；在请购场景是未承接量，在订单场景是未入库量。",
+      "refs": [
+        "design#metrics",
+        "reference#metrics"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "M34",
+      "kind": "derived_proposal",
+      "expected": "办理比例定义为关联办理数量除以原单数量；在请购场景是订单承接比例，在订单场景是入库比例。",
+      "refs": [
+        "design#metrics",
+        "reference#metrics"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "M35",
+      "kind": "derived_proposal",
+      "expected": "原单数量为零时不计算办理比例。",
+      "refs": [
+        "design#metrics",
+        "reference#metrics"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "M36",
+      "kind": "derived_proposal",
+      "expected": "允许超量时未办理差额可以为负，办理比例可以大于 100%，不默认截断。",
+      "refs": [
+        "design#metrics",
+        "design#source-over-quantity"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "M37",
+      "kind": "derived_proposal",
+      "expected": "差额和比例属于本体派生分析定义，不可称为系统已有同名报表，也不能拿比例代替源码状态判断规则。",
+      "refs": [
+        "design#metrics",
+        "reference#metrics"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "U38",
+      "kind": "unknown",
+      "expected": "单据编号究竟在什么组织或租户范围内唯一仍待确认；重复单号校验本身不足以证实唯一性范围。",
+      "refs": [
+        "design#source-save",
+        "design#m8",
+        "reference#step5"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "U39",
+      "kind": "unknown",
+      "expected": "页面来源状态限制是否被所有后台保存路径同样强制执行，仍待核对。",
+      "refs": [
+        "design#m8",
+        "reference#step5"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "procurement",
+      "id": "U40",
+      "kind": "unknown",
+      "expected": "未展开的其他分支是否改变其他场景的数量、单位或状态口径，仍待核对。",
+      "refs": [
+        "design#m8",
+        "reference#step5"
+      ],
+      "status": "UNVERIFIED",
+      "actualRefs": [],
+      "reason": "E114/E116 returned no model answer; procurement pair blocked. This is not an ontology omission or generalization verdict.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F01",
+      "packet": "E225",
+      "kind": "source_existing",
+      "expected": "新增财务主单插入后，按 billNo 且未删除条件再查询主单，取得 headId 与 type 交给财务明细保存。",
+      "refs": [
+        "E225:S5"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E225:f7",
+        "E225:f8"
+      ],
+      "reason": "Head insertion and billNo/not-deleted reread are stated; headId/type handoff is retained.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F02",
+      "packet": "E225",
+      "kind": "source_existing",
+      "expected": "财务明细 rows 解析为 null 或长度为 0 时，saveDetials 抛 ACCOUNT_HEAD_ROW_FAILED 异常。",
+      "refs": [
+        "E225:S18"
+      ],
+      "status": "PARTIAL",
+      "actualRefs": [
+        "E225:cond_rows_empty",
+        "E225:r_rows_required"
+      ],
+      "reason": "Empty/null rows rejection is described, but structured cond_rows_empty only compares size<=0 and omits the explicit null alternative.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F03",
+      "packet": "E225",
+      "kind": "source_existing",
+      "expected": "非空 rows 的每条财务明细保存所属财务主单 headerId；若有 billNumber，则查业务单据并将其内部 ID 保存为 AccountItem.billId。",
+      "refs": [
+        "E225:S18",
+        "E225:S25"
+      ],
+      "status": "PARTIAL",
+      "actualRefs": [
+        "E225:f10",
+        "E225:rel_item_depot",
+        "E225:cond_linked_bill"
+      ],
+      "reason": "headerId and billNumber->billId mechanism are present; condition is represented by resulting billId, not input billNumber presence.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F04",
+      "packet": "E225",
+      "kind": "source_existing",
+      "expected": "明细 eachAmount 缺失或为空字符串时保存 BigDecimal.ZERO。",
+      "refs": [
+        "E225:S18"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E225:f11",
+        "E225:m_each_amount"
+      ],
+      "reason": "Missing or empty eachAmount defaults to zero.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F05",
+      "packet": "E225",
+      "kind": "source_existing",
+      "expected": "财务主单 type 为付款时，保存的每条非空 eachAmount 取输入金额的相反数；不把所有财务类型都取负。",
+      "refs": [
+        "E225:S18"
+      ],
+      "status": "FAIL",
+      "actualRefs": [
+        "E225:r_payment_sign",
+        "E225:m_each_amount"
+      ],
+      "reason": "0-input expression is right, but rule and measure meaning assert payment is stored negative; a negative input disproves that invariant.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F06",
+      "packet": "E225",
+      "kind": "source_existing",
+      "expected": "所有财务明细插入后，只有明细 billId 非空、能取得业务单据且本次 debt 非零，才调用最终欠款更新 helper。",
+      "refs": [
+        "E225:S18"
+      ],
+      "status": "PARTIAL",
+      "actualRefs": [
+        "E225:proc_add_financial_document",
+        "E225:a_update_last_debt"
+      ],
+      "reason": "Post-detail related-update stage and billId/nonzero debt triggers are stated; the full existence/null branch is not preserved as a closed prerequisite.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F07",
+      "packet": "E225,E194",
+      "kind": "source_existing",
+      "expected": "本次 debt = discountLastMoney + otherMoney − deposit − abs(changeAmount)；这四项为 null 时各自按零处理。",
+      "refs": [
+        "E225:S29",
+        "E194:S6"
+      ],
+      "status": "PARTIAL",
+      "actualRefs": [
+        "E194:M1",
+        "E225:m_debt_by_bill"
+      ],
+      "reason": "E194 M1 has correct nested debt formula/defaults; E225 m_debt_by_bill expression is ADD(0,discountLastMoney), contradicting its correct sourceExpression text. No pair correction occurred.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F08",
+      "packet": "E194",
+      "kind": "source_existing",
+      "expected": "E194 的批量修正按输入业务单据 ID 逐个取单并计算 debt；仅 debt 非零时调用最终欠款更新。",
+      "refs": [
+        "E194:S1",
+        "E194:S2",
+        "E194:S6"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E194:F3",
+        "E194:F4",
+        "E194:R1"
+      ],
+      "reason": "Batch IDs are parsed and each document is processed; nonzero debt gates update.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F09",
+      "packet": "E194",
+      "kind": "source_existing",
+      "expected": "更新 helper 按业务单据 ID 取得关联财务金额，且仅 debt 与该金额均非 null 时写回 lastDebt。",
+      "refs": [
+        "E194:S7",
+        "E194:S17"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E194:F17",
+        "E194:F18",
+        "E194:R4"
+      ],
+      "reason": "Bill-ID lookup and both-nonnull update guard are explicit.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F10",
+      "packet": "E194",
+      "kind": "source_existing",
+      "expected": "财务金额 SQL 先按 ai.bill_id 分组求 sum(ai.each_amount)，不是先对每笔取绝对值。",
+      "refs": [
+        "E194:S27"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E194:M2",
+        "E194:R5"
+      ],
+      "reason": "M2 aggregation states SUM by bill_id then post-query ABS; it does not claim per-row ABS before SUM. Binding consistency remains separately invalid.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F11",
+      "packet": "E194",
+      "kind": "source_existing",
+      "expected": "财务金额 SQL 排除已删除的财务主单和明细，并在 idList 有值时按 ai.bill_id 过滤。",
+      "refs": [
+        "E194:S27"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E194:F16",
+        "E194:R5"
+      ],
+      "reason": "Deleted head/item filters and optional idList IN filtering are described.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F12",
+      "packet": "E194",
+      "kind": "source_existing",
+      "expected": "匹配业务单据 ID 后，getFinancialBillPriceByBillId 对已聚合 eachAmount 取 abs；没有匹配聚合行时返回初始化的零。",
+      "refs": [
+        "E194:S17",
+        "E194:S27"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E194:F17",
+        "E194:M2"
+      ],
+      "reason": "Matching billId then ABS plus initial-zero/no-match behavior is recorded.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F13",
+      "packet": "E194",
+      "kind": "source_existing",
+      "expected": "最终欠款写回公式为 lastDebt = debt − abs(sum(each_amount))，且通过 updateByPrimaryKeySelective 按业务单据 ID 更新。",
+      "refs": [
+        "E194:S7",
+        "E194:S17",
+        "E194:S27"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E194:M3",
+        "E194:MET1",
+        "E194:F26"
+      ],
+      "reason": "M3/MET1 preserve ordered debt minus financial amount and selective write; no zero floor is added.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F14",
+      "packet": "E225,E194",
+      "kind": "business_interpretation",
+      "expected": "E225 的明细保存触发与 E194 的显式批量修正是两种入口；不能把 E194 的入口误说成保存财务明细本身。",
+      "refs": [
+        "E225:S18",
+        "E194:S1",
+        "E194:S2"
+      ],
+      "status": "PARTIAL",
+      "actualRefs": [
+        "E194:A1",
+        "E225:a_save_account_items"
+      ],
+      "reason": "Separate singleton entry purposes are correct, but joint correspondence/revision was blocked; no cross-package result was produced.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "F15",
+      "packet": "E194",
+      "kind": "unknown",
+      "expected": "材料未证实财务金额的币种或跨币种换算口径；不得补造。",
+      "refs": [
+        "E194:S17",
+        "E194:S27"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E194:M1",
+        "E194:M2",
+        "E194:M3"
+      ],
+      "reason": "Currency and conversion remain unknown, without a fabricated currency.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S01",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "统计 Controller 仅在登录名非 admin 时调用统计 service；admin 分支返回初始空 map 并设置成功代码 200。",
+      "refs": [
+        "E316:S1"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:f_admin_branch",
+        "E316:r_admin_bypass"
+      ],
+      "reason": "Admin bypass returns initial empty map and success200; non-admin invokes statistics.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S02",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "统计 XML 使用 select distinct dh.id 等单据头字段，结果粒度为去重后的单据头，而非每条明细。",
+      "refs": [
+        "E316:S37"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:m_purchase_in"
+      ],
+      "reason": "Measure deduplication explicitly retains select-distinct head projection.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S03",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "统计 XML 要求存在未删除明细、单据头未删除，并限定 dh.type 为入库或出库。",
+      "refs": [
+        "E316:S37"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:c_active_document",
+        "E316:c_active_detail",
+        "E316:c_detail_exists",
+        "E316:c_inout_type"
+      ],
+      "reason": "Active head/detail, nonnull detail join and in/out type constraints are recorded.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S04",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "统计 XML 对 dh.oper_time 的 beginTime 与 endTime 过滤分别使用 >= 与 <=。",
+      "refs": [
+        "E316:S37"
+      ],
+      "status": "PARTIAL",
+      "actualRefs": [
+        "E316:f_range",
+        "E316:r_query_scope"
+      ],
+      "reason": "Inclusive Java period checks are explicit; SQL oper_time lower/upper filter is only in quoted SQL, not separately carried into structured query scope.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S05",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "forceFlag 为真时 XML 才增加状态 1、2、3 过滤；creatorArray 非 null 时才增加创建人范围过滤。",
+      "refs": [
+        "E316:S37",
+        "E316:S9"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:r_query_scope",
+        "E316:f_force_filter",
+        "E316:f_creator_filter"
+      ],
+      "reason": "Rule distinguishes true force flag and nonnull creatorArray; false/null do not activate filters.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S06",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "service 以 operTime 判断 today、month、yesterday、year 四个期间，isWithinRange 对起止日期均为包含比较。",
+      "refs": [
+        "E316:S9",
+        "E316:S20"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:d_period",
+        "E316:f_periods",
+        "E316:f_range"
+      ],
+      "reason": "Four operTime periods and inclusive isWithinRange comparison are preserved.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S07",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "同一单据可能分别计入今日、本月和今年；这是不同期间的累计，不可简单说成重复行。",
+      "refs": [
+        "E316:S9",
+        "E316:S20"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:r_period_inclusion"
+      ],
+      "reason": "Independent period ifs and same-record membership in several periods are explicitly stated.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S08",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "type=入库且 subType=采购时，discountLastMoney 累加至对应期间 Buy。",
+      "refs": [
+        "E316:S19"
+      ],
+      "status": "PARTIAL",
+      "actualRefs": [
+        "E316:m_purchase_in"
+      ],
+      "reason": "Purchase condition/discountLastMoney source are named correctly, but structured SUM operand is literal constant sum, not the amount binding.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S09",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "type=出库且 subType=采购退货时，discountLastMoney 累加至对应期间 BuyBack。",
+      "refs": [
+        "E316:S19"
+      ],
+      "status": "PARTIAL",
+      "actualRefs": [
+        "E316:m_purchase_back"
+      ],
+      "reason": "Return classification/source are correct; structured SUM again uses a literal constant.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S10",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "各期间净采购额为该期间 Buy 累计减 BuyBack 累计。",
+      "refs": [
+        "E316:S9",
+        "E316:S19"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:metric_net_purchase"
+      ],
+      "reason": "Net purchase SUBTRACT refers to purchase then return measures in the correct order; invalid base-measure expressions remain separate failures.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S11",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "采购与采购退货采用 discountLastMoney；totalPrice.abs() 用于零售相关分类，不能替换采购金额口径。",
+      "refs": [
+        "E316:S9",
+        "E316:S19"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:m_purchase_in",
+        "E316:m_retail_out"
+      ],
+      "reason": "Purchase uses discountLastMoney, while retail uses abs(totalPrice); source fields are distinguished.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S12",
+      "packet": "E316",
+      "kind": "source_existing",
+      "expected": "返回的净采购值还经过 roleService.parseHomePriceByLimit(..., \"buy\", priceLimit, \"***\", request) 处理。",
+      "refs": [
+        "E316:S9"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:r_price_mask",
+        "E316:f_price_limit"
+      ],
+      "reason": "Price masking is a separate connected output rule and helper behavior is identified.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S13",
+      "packet": "E316",
+      "kind": "unknown",
+      "expected": "parseHomePriceByLimit 的完整正文不在本包，具体遮罩或权限判断规则未知；不能断言每个角色可见实际金额。",
+      "refs": [
+        "E316:S9"
+      ],
+      "status": "PASS_SCOPE_UPDATED",
+      "actualRefs": [
+        "E316:input-body/B37",
+        "E316:r_price_mask"
+      ],
+      "reason": "Old gold assumed helper missing; this input contains complete B37 parseHomePriceByLimit. buy/1, retail/2, sale/3 masking is supported, so original UNKNOWN requirement does not apply.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S14",
+      "packet": "E316",
+      "kind": "unknown",
+      "expected": "本包未证实统计金额的币种或跨币种换算口径。",
+      "refs": [
+        "E316:S9",
+        "E316:S37"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:u_amount_semantics",
+        "E316:m_purchase_in"
+      ],
+      "reason": "Currency/conversion is explicitly unknown; metric unit conflating representation is noted as an additional flaw.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    },
+    {
+      "group": "finance-statistics",
+      "id": "S15",
+      "packet": "E316",
+      "kind": "unknown",
+      "expected": "日期工具与期间比较未给出足以确认的时区口径；不得补造时区。",
+      "refs": [
+        "E316:S1",
+        "E316:S9",
+        "E316:S20"
+      ],
+      "status": "PASS",
+      "actualRefs": [
+        "E316:u_time_context"
+      ],
+      "reason": "Timezone and oper_time precision remain unknown.",
+      "admission": "NOT_ADMITTED",
+      "reviewMode": "finite raw-response semantic review; no repaired responses"
+    }
+  ],
+  "schemaVersion": "ontology-semantic-review-v1",
+  "semanticCounts": {
+    "UNVERIFIED": 40,
+    "PASS": 20,
+    "PARTIAL": 8,
+    "FAIL": 1,
+    "PASS_SCOPE_UPDATED": 1
+  },
+  "formalSemanticAcceptance": false,
+  "scope": "5 selected singleton tasks; both pair tasks blocked",
+  "reviewer": "root; original source and raw response; not an additional model call"
+}

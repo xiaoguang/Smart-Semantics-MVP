@@ -1,10 +1,14 @@
 package org.sourceanalysis.app.artifact;
 
+import org.sourceanalysis.app.analysis.knowledge.OntologyUsePublicationContract;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
@@ -17,6 +21,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -26,8 +31,14 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
+import org.sourceanalysis.app.analysis.material.publish.EntryEvidenceContract;
+import org.sourceanalysis.app.analysis.knowledge.OntologyCitationLifecycleContract;
+import org.sourceanalysis.app.analysis.interpretation.BusinessReadingPublicationContract;
+
+import org.sourceanalysis.app.analysis.inventory.SourcePreparationPublisher;
 
 /** Shared package-private receipt-last filesystem publisher for the three canonical stores. */
 final class AtomicCanonicalPublicationEngine {
@@ -39,10 +50,14 @@ final class AtomicCanonicalPublicationEngine {
   private static final String MODULE_RECEIPT_ID_DOMAIN = "canonical-module-receipt-id-v1";
   private static final String ENTRY_EVIDENCE_TYPE = "ENTRY_EVIDENCE";
   private static final String ENTRY_EVIDENCE_SCHEMA = "entry-evidence-v1";
+  private static final String ENTRY_EVIDENCE_V2_SCHEMA = "entry-evidence-v2";
   private static final String ENTRY_EVIDENCE_INDEX_TYPE = "ENTRY_EVIDENCE_INDEX";
   private static final String ENTRY_EVIDENCE_INDEX_SCHEMA = "entry-evidence-index-v1";
+  private static final String ENTRY_EVIDENCE_INDEX_V2_SCHEMA = "entry-evidence-index-v2";
   private static final String FRONTEND_EVIDENCE_COVERAGE_TYPE = "FRONTEND_EVIDENCE_COVERAGE";
   private static final String FRONTEND_EVIDENCE_COVERAGE_SCHEMA = "frontend-evidence-coverage-v1";
+  private static final String FRONTEND_EVIDENCE_COVERAGE_V2_SCHEMA =
+      "frontend-evidence-coverage-v2";
   private static final String ENTRY_EVIDENCE_INDEX_FILE = "entry-evidence-index.json";
   private static final String FRONTEND_EVIDENCE_COVERAGE_FILE = "frontend-coverage.jsonl";
   private static final String ENTRY_EVIDENCE_FILE_PLACEHOLDER = "<entry-evidence-file>";
@@ -109,6 +124,231 @@ final class AtomicCanonicalPublicationEngine {
     } catch (ArtifactStoreException failure) {
       throw failure;
     } catch (IOException failure) {
+      throw invalidPublication();
+    }
+  }
+
+  CanonicalModuleArtifactStore.PublicationBytesVerification verifyPublicationBytes(
+      ModulePublicationReference reference, Set<String> selectedPayloadFileNames) {
+    try {
+      if (reference == null || selectedPayloadFileNames == null) {
+        throw invalidPublication();
+      }
+      Set<String> selected = Set.copyOf(selectedPayloadFileNames);
+      Path directory = existingModuleDirectory(reference.address());
+      ReceiptBytes receiptBytes = readReceipt(directory);
+      ModuleReceipt receipt = receiptBytes.receipt();
+      if (!artifactPolicies.reference().equals(receipt.controls().artifactPolicyRegistryRef())) {
+        throw policyMismatch();
+      }
+      validateReceiptIdentity(receiptBytes, reference);
+      List<ArtifactDescriptor> descriptors = receipt.payloadArtifacts();
+      requireExpectedPayloadSet(receipt.address(), receipt.moduleVersion(), descriptors, false);
+      validateDescriptorPolicies(receipt, descriptors);
+      if (!moduleArtifactRoot(descriptors).equals(receipt.moduleArtifactRoot())) {
+        throw invalidPublication();
+      }
+      requireExactDirectoryContents(directory, descriptors);
+      Set<String> remaining = new HashSet<>(selected);
+      List<ArtifactDescriptor> checked = new ArrayList<>();
+      for (ArtifactDescriptor descriptor : descriptors) {
+        if (remaining.remove(descriptor.fileName())) {
+          verifyPayloadBytes(directory.resolve(descriptor.fileName()), descriptor);
+          checked.add(descriptor);
+        }
+      }
+      if (!remaining.isEmpty()) {
+        throw invalidPublication();
+      }
+      return new CanonicalModuleArtifactStore.PublicationBytesVerification(receipt, checked);
+    } catch (ArtifactStoreException failure) {
+      throw failure;
+    } catch (IOException | RuntimeException failure) {
+      throw invalidPublication();
+    }
+  }
+
+  CanonicalModuleArtifactStore.VerifiedPublicationBytes readVerifiedPublicationBytes(
+      ModulePublicationReference reference, Set<String> selectedPayloadFileNames) {
+    try {
+      CanonicalModuleArtifactStore.PublicationBytesVerification verified =
+          verifyPublicationBytes(reference, selectedPayloadFileNames);
+      Path directory = existingModuleDirectory(reference.address());
+      List<CanonicalModuleArtifactStore.VerifiedPayloadBytes> selected = new ArrayList<>();
+      long verifiedBytes = 0, capturedBytes = 0;
+      for (ArtifactDescriptor descriptor : verified.checkedPayloads()) {
+        verifiedBytes = Math.addExact(verifiedBytes, descriptor.sizeBytes());
+        Path path = directory.resolve(descriptor.fileName());
+        BasicFileAttributes before = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!before.isRegularFile() || before.isSymbolicLink()
+            || before.size() != descriptor.sizeBytes() || descriptor.sizeBytes() > Integer.MAX_VALUE)
+          throw invalidPublication();
+        byte[] bytes;
+        try (InputStream input = Files.newInputStream(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+          bytes = input.readNBytes((int) descriptor.sizeBytes());
+          if (bytes.length != descriptor.sizeBytes() || input.read() != -1) throw invalidPublication();
+        }
+        BasicFileAttributes after = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!after.isRegularFile() || after.isSymbolicLink() || after.size() != descriptor.sizeBytes()
+            || !Objects.equals(before.fileKey(), after.fileKey())
+            || !before.lastModifiedTime().equals(after.lastModifiedTime())
+            || !sha256Hex(bytes).equals(descriptor.sha256().value())) throw invalidPublication();
+        capturedBytes = Math.addExact(capturedBytes, bytes.length);
+        selected.add(new CanonicalModuleArtifactStore.VerifiedPayloadBytes(descriptor, ImmutableBytes.copyOf(bytes)));
+      }
+      return new CanonicalModuleArtifactStore.VerifiedPublicationBytes(verified.receipt(), selected, verifiedBytes, capturedBytes);
+    } catch (ArtifactStoreException failure) {
+      throw failure;
+    } catch (IOException | RuntimeException failure) {
+      throw invalidPublication();
+    }
+  }
+
+  <T> CanonicalModuleArtifactStore.VerifiedPayloadVisits<T> visitVerifiedPayloads(
+      ModulePublicationReference reference, Set<String> selectedPayloadFileNames,
+      CanonicalModuleArtifactStore.PayloadStreamVisitor<T> visitor) {
+    Objects.requireNonNull(visitor, "payload visitor");
+    try {
+      var verified = verifyPublicationBytes(reference, selectedPayloadFileNames);
+      Path directory = existingModuleDirectory(reference.address());
+      List<CanonicalModuleArtifactStore.VerifiedPayloadVisit<T>> values = new ArrayList<>();
+      long verifiedBytes = 0, streamedBytes = 0;
+      for (ArtifactDescriptor descriptor : verified.checkedPayloads()) {
+        verifiedBytes = Math.addExact(verifiedBytes, descriptor.sizeBytes());
+        Path path = directory.resolve(descriptor.fileName());
+        BasicFileAttributes before = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!before.isRegularFile() || before.isSymbolicLink() || before.size() != descriptor.sizeBytes()) throw invalidPublication();
+        MessageDigest digest;
+        try { digest = MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException unavailable) { throw new IllegalStateException(unavailable); }
+        CountingDigestStream counted;
+        T value;
+        try (InputStream raw = Files.newInputStream(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+          counted = new CountingDigestStream(new java.security.DigestInputStream(raw, digest));
+          InputStream visitorStream = new java.io.FilterInputStream(counted) {
+            @Override public void close() {}
+            @Override public long skip(long n) throws IOException {
+              long skipped = 0; byte[] buffer = new byte[8192];
+              while (skipped < n) { int read = read(buffer, 0, (int) Math.min(buffer.length, n - skipped)); if (read < 0) break; skipped += read; }
+              return skipped;
+            }
+            @Override public boolean markSupported() { return false; }
+            @Override public void reset() throws IOException { throw new IOException("mark unsupported"); }
+          };
+          value = visitor.visit(descriptor, visitorStream);
+          byte[] buffer = new byte[8192];
+          while (counted.read(buffer) != -1) { }
+        }
+        BasicFileAttributes after = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!after.isRegularFile() || after.isSymbolicLink() || after.size() != descriptor.sizeBytes()
+            || !Objects.equals(before.fileKey(), after.fileKey()) || !before.lastModifiedTime().equals(after.lastModifiedTime())
+            || counted.count != descriptor.sizeBytes() || !HexFormat.of().formatHex(digest.digest()).equals(descriptor.sha256().value())) throw invalidPublication();
+        streamedBytes = Math.addExact(streamedBytes, counted.count);
+        values.add(new CanonicalModuleArtifactStore.VerifiedPayloadVisit<>(descriptor, value));
+      }
+      return new CanonicalModuleArtifactStore.VerifiedPayloadVisits<>(verified.receipt(), values, verifiedBytes, streamedBytes);
+    } catch (ArtifactStoreException failure) {
+      throw failure;
+    } catch (IOException | ArithmeticException failure) {
+      throw invalidPublication();
+    }
+  }
+
+  private static final class CountingDigestStream extends java.io.FilterInputStream {
+    private long count;
+    private CountingDigestStream(InputStream input) { super(input); }
+    @Override public int read() throws IOException { int value = in.read(); if (value >= 0) count++; return value; }
+    @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+      int size = in.read(bytes, offset, length); if (size > 0) count += size; return size;
+    }
+  }
+
+  private void validateDescriptorPolicies(
+      ModuleReceipt receipt, List<ArtifactDescriptor> descriptors) {
+    requireNonNegativeLimits();
+    if (receipt.moduleVersion().isBlank()) {
+      throw invalidPublication();
+    }
+    long totalBytes = 0;
+    for (ArtifactDescriptor descriptor : descriptors) {
+      CanonicalModulePayload metadata =
+          new CanonicalModulePayload(
+              descriptor.fileName(),
+              descriptor.artifactType(),
+              descriptor.schemaVersion(),
+              descriptor.artifactId(),
+              descriptor.mediaType(),
+              null);
+      ModuleArtifactContract contract = moduleArtifactContract(metadata);
+      if (!(isEntryEvidencePayload(metadata)
+              ? isEntryEvidenceFileName(descriptor.fileName())
+              : contract.fileName().equals(descriptor.fileName()))
+          || (!contract.addressFor(receipt.address().runId()).equals(receipt.address())
+              && !isJavaCodeIndexGraphEnhancement(receipt.address(), metadata))) {
+        throw invalidPublication();
+      }
+      ModuleInstallRequest request =
+          new ModuleInstallRequest(
+              receipt.address(),
+              receipt.moduleVersion(),
+              receipt.upstreamArtifacts(),
+              receipt.controls(),
+              receipt.status(),
+              receipt.gapRefs(),
+              List.of(metadata));
+      requireVerifiedSourceInventoryModuleVersion(request, metadata);
+      CanonicalArtifactPolicy policy =
+          artifactPolicies.resolve(
+              new ArtifactPolicyKey(descriptor.artifactType(), descriptor.schemaVersion()));
+      if (policy.envelopeKind() != contract.envelopeKind()
+          || policy.mediaType() != descriptor.mediaType()
+          || !descriptor.artifactId().value().startsWith(policy.artifactIdPrefix() + ":")
+          || descriptor.sizeBytes() > limits.maxArtifactBytes()) {
+        throw invalidPublication();
+      }
+      totalBytes = Math.addExact(totalBytes, descriptor.sizeBytes());
+      if (totalBytes > limits.maxPublicationBytes()) {
+        throw invalidPublication();
+      }
+    }
+  }
+
+  private void verifyPayloadBytes(Path path, ArtifactDescriptor descriptor) throws IOException {
+    BasicFileAttributes before =
+        Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    if (!before.isRegularFile()
+        || before.isSymbolicLink()
+        || before.size() != descriptor.sizeBytes()) {
+      throw invalidPublication();
+    }
+    MessageDigest digest;
+    try {
+      digest = MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 is unavailable", impossible);
+    }
+    long length = 0;
+    try (InputStream input =
+        Files.newInputStream(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+      byte[] buffer = new byte[8192];
+      int count;
+      while ((count = input.read(buffer)) != -1) {
+        length = Math.addExact(length, count);
+        if (length > descriptor.sizeBytes()) {
+          throw invalidPublication();
+        }
+        digest.update(buffer, 0, count);
+      }
+    }
+    BasicFileAttributes after =
+        Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    if (!after.isRegularFile()
+        || after.isSymbolicLink()
+        || after.size() != descriptor.sizeBytes()
+        || !Objects.equals(before.fileKey(), after.fileKey())
+        || !before.lastModifiedTime().equals(after.lastModifiedTime())
+        || length != descriptor.sizeBytes()
+        || !HexFormat.of().formatHex(digest.digest()).equals(descriptor.sha256().value())) {
       throw invalidPublication();
     }
   }
@@ -268,8 +508,7 @@ final class AtomicCanonicalPublicationEngine {
     switch (policy.envelopeKind()) {
       case MODULE_ARTIFACT_JSON ->
           validateModuleArtifactEnvelope(request, payload, parseCanonicalPayload(payload), policy);
-      case STANDALONE_JSON ->
-          validateStandaloneJsonArtifact(payload, parseCanonicalPayload(payload), policy);
+      case STANDALONE_JSON -> validateStandaloneJsonPayload(payload, policy);
       case CANONICAL_JSONL -> validateCanonicalJsonlArtifact(payload, policy);
       case RAW_UTF8 -> validateRawUtf8Artifact(payload, policy);
     }
@@ -316,7 +555,7 @@ final class AtomicCanonicalPublicationEngine {
     requireSameCanonicalJson(controlsNode(request.controls()), envelope.get("controls"));
     requireSameCanonicalJson(
         completionNode(request.status(), request.gapRefs()), envelope.get("completion"));
-    ObjectNode withoutArtifactId = envelope.deepCopy();
+    ObjectNode withoutArtifactId = JsonNodeFactory.instance.objectNode().setAll(envelope);
     withoutArtifactId.remove("artifactId");
     String expectedId =
         policy.artifactIdPrefix()
@@ -348,7 +587,7 @@ final class AtomicCanonicalPublicationEngine {
         || !payload.artifactId().value().equals(requiredTextForInstall(document, "artifactId"))) {
       throw invalidInstall();
     }
-    ObjectNode withoutArtifactId = document.deepCopy();
+    ObjectNode withoutArtifactId = JsonNodeFactory.instance.objectNode().setAll(document);
     withoutArtifactId.remove("artifactId");
     String expectedId =
         policy.artifactIdPrefix()
@@ -361,6 +600,215 @@ final class AtomicCanonicalPublicationEngine {
                     frame(canonicalJson.encodeCanonical(withoutArtifactId).copyToByteArray())));
     if (!expectedId.equals(payload.artifactId().value())) {
       throw invalidInstall();
+    }
+  }
+
+  private void validateStandaloneJsonPayload(
+      CanonicalModulePayload payload, CanonicalArtifactPolicy policy) {
+    if (!isOntologyUseTaskManifest(payload)) {
+      validateStandaloneJsonArtifact(payload, parseCanonicalPayload(payload), policy);
+      return;
+    }
+    JsonNode strict = parseStrictPayload(payload);
+    if (!(strict instanceof ObjectNode document)) {
+      validateStandaloneJsonArtifact(payload, parseCanonicalPayload(payload), policy);
+      return;
+    }
+    validateOntologyUseTaskManifest(payload, document, policy);
+  }
+
+  private static boolean isOntologyUseTaskManifest(CanonicalModulePayload payload) {
+    return "FLOW_INTERPRETATION_ONTOLOGY_TASK_MANIFEST".equals(payload.artifactType())
+        && ("ontology-use-task-manifest-v1".equals(payload.schemaVersion())
+            || OntologyUsePublicationContract.matchesSchema("ontology-use-task-manifest-v2", payload.schemaVersion()));
+  }
+
+  private JsonNode parseStrictPayload(CanonicalModulePayload payload) {
+    try {
+      return canonicalJson.parseStrictJson(payload.canonicalUtf8());
+    } catch (RuntimeException failure) {
+      throw payloadNotCanonical();
+    }
+  }
+
+  private void validateOntologyUseTaskManifest(
+      CanonicalModulePayload payload, ObjectNode document, CanonicalArtifactPolicy policy) {
+    OntologyUseTaskManifestProof proof;
+    try {
+      proof = proveCanonicalOntologyUseTaskManifest(document, payload);
+    } catch (ArtifactStoreException failure) {
+      throw failure;
+    } catch (RuntimeException failure) {
+      throw payloadNotCanonical();
+    }
+    if (!payload.schemaVersion().equals(requiredTextForInstall(document, "schemaVersion"))
+        || !payload.artifactType().equals(requiredTextForInstall(document, "artifactType"))
+        || !payload.artifactId().value().equals(requiredTextForInstall(document, "artifactId"))
+        || proof.artifactIdField() == null) {
+      throw invalidInstall();
+    }
+    String expectedId =
+        policy.artifactIdPrefix()
+            + ":"
+            + ontologyUseTaskManifestArtifactIdWithoutArtifactId(
+                payload.schemaVersion(), payload.artifactType(), proof);
+    if (!expectedId.equals(payload.artifactId().value())) {
+      throw invalidInstall();
+    }
+  }
+
+  private OntologyUseTaskManifestProof proveCanonicalOntologyUseTaskManifest(
+      ObjectNode document, CanonicalModulePayload payload) {
+    byte[] raw = payload.canonicalUtf8().copyToByteArray();
+    OntologyUseTaskManifestByteMatcher matcher = new OntologyUseTaskManifestByteMatcher(raw);
+    List<OntologyUseTaskManifestRootField> fields = new ArrayList<>();
+    document
+        .fields()
+        .forEachRemaining(
+            field ->
+                fields.add(new OntologyUseTaskManifestRootField(field.getKey(), field.getValue())));
+    fields.sort(Comparator.comparing(OntologyUseTaskManifestRootField::name, UTF8_ORDER));
+
+    matcher.consume((byte) '{');
+    OntologyUseTaskManifestArtifactIdField artifactIdField = null;
+    for (int index = 0; index < fields.size(); index++) {
+      if (index > 0) {
+        matcher.consume((byte) ',');
+      }
+      int fieldStart = matcher.offset();
+      OntologyUseTaskManifestRootField field = fields.get(index);
+      matcher.consume(
+          canonicalJson
+              .encodeCanonical(JSON.getNodeFactory().textNode(field.name()))
+              .copyToByteArray());
+      matcher.consume((byte) ':');
+      consumeCanonicalRootValue(matcher, field);
+      if ("artifactId".equals(field.name())) {
+        artifactIdField =
+            new OntologyUseTaskManifestArtifactIdField(
+                fieldStart, matcher.offset(), index, fields.size());
+      }
+    }
+    matcher.consume((byte) '}');
+    matcher.requireComplete();
+    return new OntologyUseTaskManifestProof(raw, artifactIdField);
+  }
+
+  private void consumeCanonicalRootValue(
+      OntologyUseTaskManifestByteMatcher matcher, OntologyUseTaskManifestRootField field) {
+    if ("nativeManifestV1".equals(field.name())
+        && field.value() instanceof ObjectNode nativeManifest) {
+      List<OntologyUseTaskManifestRootField> nested = new ArrayList<>();
+      nativeManifest
+          .fields()
+          .forEachRemaining(
+              entry ->
+                  nested.add(
+                      new OntologyUseTaskManifestRootField(entry.getKey(), entry.getValue())));
+      nested.sort(Comparator.comparing(OntologyUseTaskManifestRootField::name, UTF8_ORDER));
+      matcher.consume((byte) '{');
+      for (int index = 0; index < nested.size(); index++) {
+        if (index > 0) matcher.consume((byte) ',');
+        OntologyUseTaskManifestRootField item = nested.get(index);
+        matcher.consume(
+            canonicalJson
+                .encodeCanonical(JSON.getNodeFactory().textNode(item.name()))
+                .copyToByteArray());
+        matcher.consume((byte) ':');
+        consumeCanonicalRootValue(matcher, item);
+      }
+      matcher.consume((byte) '}');
+      return;
+    }
+    if ("tasks".equals(field.name()) && field.value() instanceof ArrayNode tasks) {
+      matcher.consume((byte) '[');
+      for (int index = 0; index < tasks.size(); index++) {
+        if (index > 0) {
+          matcher.consume((byte) ',');
+        }
+        matcher.consume(canonicalJson.encodeCanonical(tasks.get(index)).copyToByteArray());
+      }
+      matcher.consume((byte) ']');
+      return;
+    }
+    matcher.consume(canonicalJson.encodeCanonical(field.value()).copyToByteArray());
+  }
+
+  private static String ontologyUseTaskManifestArtifactIdWithoutArtifactId(
+      String schemaVersion, String artifactType, OntologyUseTaskManifestProof proof) {
+    OntologyUseTaskManifestArtifactIdField field = proof.artifactIdField();
+    int removalStart;
+    int removalEnd;
+    if (field.fieldCount() == 1) {
+      removalStart = field.fieldStart();
+      removalEnd = field.fieldEnd();
+    } else if (field.fieldIndex() < field.fieldCount() - 1) {
+      removalStart = field.fieldStart();
+      removalEnd = field.fieldEnd() + 1;
+    } else {
+      removalStart = field.fieldStart() - 1;
+      removalEnd = field.fieldEnd();
+    }
+    byte[] raw = proof.raw();
+    long unsignedLength = raw.length - (removalEnd - removalStart);
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      digest.update(frame("canonical-standalone-json-artifact-id-v1"));
+      digest.update(frame(schemaVersion));
+      digest.update(frame(artifactType));
+      digest.update(u64(unsignedLength));
+      digest.update(raw, 0, removalStart);
+      digest.update(raw, removalEnd, raw.length - removalEnd);
+      return HexFormat.of().formatHex(digest.digest());
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 is unavailable", impossible);
+    }
+  }
+
+  private record OntologyUseTaskManifestRootField(String name, JsonNode value) {}
+
+  private record OntologyUseTaskManifestArtifactIdField(
+      int fieldStart, int fieldEnd, int fieldIndex, int fieldCount) {}
+
+  private record OntologyUseTaskManifestProof(
+      byte[] raw, OntologyUseTaskManifestArtifactIdField artifactIdField) {}
+
+  private static final class OntologyUseTaskManifestByteMatcher {
+
+    private final byte[] raw;
+    private int offset;
+
+    private OntologyUseTaskManifestByteMatcher(byte[] raw) {
+      this.raw = raw;
+    }
+
+    private int offset() {
+      return offset;
+    }
+
+    private void consume(byte expected) {
+      if (offset == raw.length || raw[offset] != expected) {
+        throw payloadNotCanonical();
+      }
+      offset++;
+    }
+
+    private void consume(byte[] expected) {
+      if (expected.length > raw.length - offset) {
+        throw payloadNotCanonical();
+      }
+      for (int index = 0; index < expected.length; index++) {
+        if (raw[offset + index] != expected[index]) {
+          throw payloadNotCanonical();
+        }
+      }
+      offset += expected.length;
+    }
+
+    private void requireComplete() {
+      if (offset != raw.length) {
+        throw payloadNotCanonical();
+      }
     }
   }
 
@@ -1113,7 +1561,7 @@ final class AtomicCanonicalPublicationEngine {
                         : null;
                 case 6 ->
                     "frontend-http-discovery".equals(analysisStepAddress.moduleKey())
-                        ? List.of("frontend-http-index.jsonl")
+                        ? frontendHttpIndexPublicationFiles(moduleVersion, descriptors)
                         : null;
                 default -> null;
               };
@@ -1199,9 +1647,7 @@ final class AtomicCanonicalPublicationEngine {
                     switch (analysisStepAddress.moduleKey()) {
                       case "code-reading-materials" -> List.of("code-reading-materials.jsonl");
                       case "entry-evidence" ->
-                          "v3".equals(moduleVersion)
-                              ? entryEvidencePublicationFiles(descriptors)
-                              : null;
+                          entryEvidencePublicationFiles(moduleVersion, descriptors);
                       default -> null;
                     };
                 default -> null;
@@ -1214,22 +1660,33 @@ final class AtomicCanonicalPublicationEngine {
                         : null;
                 case 11 ->
                     "activity-explainer".equals(analysisStepAddress.moduleKey())
-                        ? List.of("activity-coverage.json", "activity-explanations.jsonl")
+                        ? activityPublisherFiles(moduleVersion, descriptors)
+                        : null;
+                case 12 ->
+                    "ontology-single-recognizer".equals(analysisStepAddress.moduleKey())
+                        ? ontologyCheckpointFiles(moduleVersion, descriptors)
                         : null;
                 default -> null;
               };
           case REPOSITORY_KNOWLEDGE ->
-              analysisStepAddress.moduleNumber() != 1
-                  ? null
-                  : switch (analysisStepAddress.moduleKey()) {
-                    case "business-process-publisher" -> businessProcessPublisherFiles(descriptors);
-                    case "process-explainer" ->
-                        List.of(
-                            "business-processes.jsonl",
-                            "process-coverage.json",
-                            "repository-business-knowledge.json");
-                    default -> null;
-                  };
+              switch (analysisStepAddress.moduleNumber()) {
+                case 1 ->
+                    switch (analysisStepAddress.moduleKey()) {
+                      case "business-process-publisher" ->
+                          businessProcessPublisherFiles(moduleVersion, descriptors);
+                      case "process-explainer" ->
+                          List.of(
+                              "business-processes.jsonl",
+                              "process-coverage.json",
+                              "repository-business-knowledge.json");
+                      default -> null;
+                    };
+                case 6 ->
+                    "ontology-catalog-publisher".equals(analysisStepAddress.moduleKey())
+                        ? ontologyCatalogFiles(moduleVersion, descriptors)
+                        : null;
+                default -> null;
+              };
           case NINE_SECTION_DOCUMENT ->
               "business-report-publisher".equals(analysisStepAddress.moduleKey())
                       && analysisStepAddress.moduleNumber() == 1
@@ -1253,7 +1710,7 @@ final class AtomicCanonicalPublicationEngine {
   private static List<String> verifiedSourceInventoryPublicationFiles(String moduleVersion) {
     return switch (moduleVersion) {
       case "v2" -> List.of("source-input.json", "source-inventory.jsonl", "verified-snapshot.json");
-      case "v3" ->
+      case "v3", SourcePreparationPublisher.SEMANTIC_PRODUCER ->
           List.of(
               "source-input.json",
               "source-inventory.jsonl",
@@ -1261,6 +1718,339 @@ final class AtomicCanonicalPublicationEngine {
               "source-preparation-result.json");
       default -> null;
     };
+  }
+
+  private static List<String> ontologyCheckpointFiles(
+      String moduleVersion, List<ArtifactDescriptor> descriptors) {
+    List<String> files =
+        List.of(
+            "ontology-single-coverage.json",
+            "ontology-single-results.jsonl",
+            "ontology-task-manifest.json");
+    if (!List.of("v1", "v2", "v4", "v9", OntologyUsePublicationContract.PRODUCER).contains(moduleVersion)
+        || !descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files))
+      return null;
+    String coverageSchema =
+        switch (moduleVersion) {
+          case "v1" -> "ontology-coverage-v1";
+          case "v2" -> "ontology-use-coverage-v1";
+          case "v9" -> "ontology-use-coverage-v3";
+          default -> "ontology-use-coverage-v2";
+        };
+    String resultsSchema =
+        switch (moduleVersion) {
+          case "v1" -> "ontology-round-result-v1";
+          case "v2" -> "ontology-use-round-result-v1";
+          default -> "ontology-use-round-result-v2";
+        };
+    String manifestSchema =
+        switch (moduleVersion) {
+          case "v1" -> "ontology-task-manifest-v1";
+          case "v2" -> "ontology-use-task-manifest-v1";
+          default -> "ontology-use-task-manifest-v2";
+        };
+    return descriptors.stream()
+            .allMatch(
+                descriptor ->
+                    switch (descriptor.fileName()) {
+                      case "ontology-single-coverage.json" ->
+                          OntologyUsePublicationContract.schemaForProducer(moduleVersion, coverageSchema).equals(descriptor.schemaVersion());
+                      case "ontology-single-results.jsonl" ->
+                          OntologyUsePublicationContract.schemaForProducer(moduleVersion, resultsSchema).equals(descriptor.schemaVersion());
+                      case "ontology-task-manifest.json" ->
+                          OntologyUsePublicationContract.schemaForProducer(moduleVersion, manifestSchema).equals(descriptor.schemaVersion());
+                      default -> false;
+                    })
+        ? files
+        : null;
+  }
+
+  private static List<String> ontologyCatalogFiles(
+      String moduleVersion, List<ArtifactDescriptor> descriptors) {
+    if (Set.of("v28","v29","v30","v31","v32", OntologyCitationLifecycleContract.PRODUCER).contains(moduleVersion)) {
+      List<String> files = List.of("ontology-admission.json", "ontology-catalog.json",
+          "ontology-coverage.json", "ontology-refinement.jsonl", "ontology-source-map.jsonl");
+      if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files)) return null;
+      return descriptors.stream().allMatch(d -> {
+        String part = switch (d.fileName()) {
+          case "ontology-admission.json" -> "admission";
+          case "ontology-catalog.json" -> "catalog";
+          case "ontology-coverage.json" -> "coverage";
+          case "ontology-refinement.jsonl" -> "log";
+          case "ontology-source-map.jsonl" -> "source-map";
+          default -> "";
+        };
+        if (OntologyCitationLifecycleContract.PRODUCER.equals(moduleVersion))
+          return OntologyCitationLifecycleContract.schema(part).equals(d.schemaVersion());
+        return ("ontology-scoped-relation-" + part + ("v32".equals(moduleVersion)?"-v5":"v31".equals(moduleVersion)?"-v4":"v30".equals(moduleVersion)?"-v3":"v29".equals(moduleVersion)?"-v2":"-v1")).equals(d.schemaVersion());
+      }) ? files : null;
+    }
+    if ("v27".equals(moduleVersion)) {
+      List<String> files = List.of("ontology-admission.json", "ontology-catalog.json",
+          "ontology-coverage.json", "ontology-refinement.jsonl", "ontology-source-map.jsonl");
+      if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files)) return null;
+      return descriptors.stream().allMatch(d -> {
+        String part = switch (d.fileName()) {
+          case "ontology-admission.json" -> "admission";
+          case "ontology-catalog.json" -> "catalog";
+          case "ontology-coverage.json" -> "coverage";
+          case "ontology-refinement.jsonl" -> "log";
+          case "ontology-source-map.jsonl" -> "source-map";
+          default -> "";
+        };
+        return ("ontology-reviewed-composition-" + part + "-v1").equals(d.schemaVersion());
+      }) ? files : null;
+    }
+    if ("v25".equals(moduleVersion)) {
+      List<String> files =
+          List.of(
+              "ontology-admission.json",
+              "ontology-catalog.json",
+              "ontology-coverage.json",
+              "ontology-refinement.jsonl",
+              "ontology-source-map.jsonl");
+      if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files)) return null;
+      return descriptors.stream()
+              .allMatch(
+                  descriptor ->
+                      switch (descriptor.fileName()) {
+                        case "ontology-admission.json" ->
+                            "ontology-current-business-view-admission-v3"
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-catalog.json" ->
+                            "ontology-current-business-view-catalog-v3"
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-coverage.json" ->
+                            "ontology-current-business-view-coverage-v3"
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-refinement.jsonl" ->
+                            "ontology-current-business-view-log-v3"
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-source-map.jsonl" ->
+                            "ontology-current-business-view-source-map-v3"
+                                .equals(descriptor.schemaVersion());
+                        default -> false;
+                      })
+          ? files
+          : null;
+    }
+    if ("v13".equals(moduleVersion) || "v14".equals(moduleVersion) || "v15".equals(moduleVersion) || "v16".equals(moduleVersion) || "v17".equals(moduleVersion) || "v18".equals(moduleVersion) || "v19".equals(moduleVersion) || "v20".equals(moduleVersion) || "v21".equals(moduleVersion) || "v22".equals(moduleVersion) || "v23".equals(moduleVersion) || "v24".equals(moduleVersion)) {
+      List<String> files = List.of("ontology-admission.json", "ontology-catalog.json",
+          "ontology-coverage.json", "ontology-refinement.jsonl", "ontology-source-map.jsonl");
+      if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files)) return null;
+      return descriptors.stream().allMatch(d -> switch (d.fileName()) {
+        case "ontology-admission.json" -> "ontology-current-business-view-admission-v2".equals(d.schemaVersion());
+        case "ontology-catalog.json" -> "ontology-current-business-view-catalog-v2".equals(d.schemaVersion());
+        case "ontology-coverage.json" -> "ontology-current-business-view-coverage-v2".equals(d.schemaVersion());
+        case "ontology-refinement.jsonl" -> "ontology-current-business-view-log-v2".equals(d.schemaVersion());
+        case "ontology-source-map.jsonl" -> "ontology-current-business-view-source-map-v2".equals(d.schemaVersion());
+        default -> false;
+      }) ? files : null;
+    }
+    if ("v11".equals(moduleVersion) || "v12".equals(moduleVersion)) {
+      List<String> files = List.of("ontology-admission.json", "ontology-catalog.json",
+          "ontology-coverage.json", "ontology-refinement.jsonl", "ontology-source-map.jsonl");
+      if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files)) return null;
+      boolean handoff = "v11".equals(moduleVersion);
+      return descriptors.stream().allMatch(d -> switch (d.fileName()) {
+        case "ontology-admission.json" -> (handoff ? "ontology-semantic-handoff-admission-v1"
+            : "ontology-current-business-view-admission-v1").equals(d.schemaVersion());
+        case "ontology-catalog.json" -> (handoff ? "ontology-semantic-handoff-catalog-v1"
+            : "ontology-current-business-view-catalog-v1").equals(d.schemaVersion());
+        case "ontology-coverage.json" -> (handoff ? "ontology-semantic-handoff-coverage-v1"
+            : "ontology-current-business-view-coverage-v1").equals(d.schemaVersion());
+        case "ontology-refinement.jsonl" -> (handoff ? "ontology-semantic-handoff-log-v1"
+            : "ontology-current-business-view-log-v1").equals(d.schemaVersion());
+        case "ontology-source-map.jsonl" -> (handoff ? "ontology-semantic-handoff-source-map-v1"
+            : "ontology-current-business-view-source-map-v1").equals(d.schemaVersion());
+        default -> false;
+      }) ? files : null;
+    }
+    if ("v10".equals(moduleVersion)) {
+      List<String> files = List.of("ontology-admission.json", "ontology-catalog.json",
+          "ontology-coverage.json", "ontology-refinement.jsonl", "ontology-source-map.jsonl");
+      if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files)) return null;
+      return descriptors.stream().allMatch(d -> switch (d.fileName()) {
+        case "ontology-admission.json" -> "ontology-protected-by-target-admission-v1".equals(d.schemaVersion());
+        case "ontology-catalog.json" -> "ontology-protected-by-target-catalog-v1".equals(d.schemaVersion());
+        case "ontology-coverage.json" -> "ontology-protected-by-target-coverage-v1".equals(d.schemaVersion());
+        case "ontology-refinement.jsonl" -> "ontology-protected-by-target-log-v1".equals(d.schemaVersion());
+        case "ontology-source-map.jsonl" -> "ontology-protected-by-target-source-map-v1".equals(d.schemaVersion());
+        default -> false;
+      }) ? files : null;
+    }
+    if ("v9".equals(moduleVersion)
+        && descriptors.stream().anyMatch(d -> "ontology-native-relation-adoption-catalog-v1".equals(d.schemaVersion()))) {
+      List<String> files = List.of("ontology-admission.json", "ontology-catalog.json",
+          "ontology-coverage.json", "ontology-refinement.jsonl", "ontology-source-map.jsonl");
+      if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files)) return null;
+      return descriptors.stream().allMatch(d -> switch (d.fileName()) {
+        case "ontology-admission.json" -> "ontology-native-relation-adoption-admission-v1".equals(d.schemaVersion());
+        case "ontology-catalog.json" -> "ontology-native-relation-adoption-catalog-v1".equals(d.schemaVersion());
+        case "ontology-coverage.json" -> "ontology-native-relation-adoption-coverage-v1".equals(d.schemaVersion());
+        case "ontology-refinement.jsonl" -> "ontology-native-relation-adoption-log-v1".equals(d.schemaVersion());
+        case "ontology-source-map.jsonl" -> "ontology-native-relation-adoption-source-map-v1".equals(d.schemaVersion());
+        default -> false;
+      }) ? files : null;
+    }
+    if ("v6".equals(moduleVersion)) {
+      List<String> refinedFiles =
+          List.of(
+              "ontology-admission.json",
+              "ontology-catalog.json",
+              "ontology-coverage.json",
+              "ontology-refinement.jsonl",
+              "ontology-source-map.jsonl");
+      if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(refinedFiles)) {
+        return null;
+      }
+      return descriptors.stream()
+              .allMatch(
+                  descriptor ->
+                      switch (descriptor.fileName()) {
+                        case "ontology-admission.json" ->
+                            "ontology-refinement-protected-admission-v1"
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-catalog.json" ->
+                            "ontology-refinement-protected-catalog-v1"
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-coverage.json" ->
+                            "ontology-refinement-protected-coverage-v1"
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-refinement.jsonl" ->
+                            "ontology-refinement-protected-log-v1"
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-source-map.jsonl" ->
+                            "ontology-refinement-protected-source-map-v1"
+                                .equals(descriptor.schemaVersion());
+                        default -> false;
+                      })
+          ? refinedFiles
+          : null;
+    }
+    if ("v5".equals(moduleVersion) || "v7".equals(moduleVersion) || "v8".equals(moduleVersion)) {
+      List<String> refinedFiles =
+          List.of(
+              "ontology-admission.json",
+              "ontology-catalog.json",
+              "ontology-coverage.json",
+              "ontology-refinement.jsonl",
+              "ontology-source-map.jsonl");
+      if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(refinedFiles)) {
+        return null;
+      }
+      String schemaVersion = "v7".equals(moduleVersion) ? "v3" : "v2";
+      return descriptors.stream()
+              .allMatch(
+                  descriptor ->
+                      switch (descriptor.fileName()) {
+                        case "ontology-admission.json" ->
+                            ("ontology-refinement-admission-" + schemaVersion)
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-catalog.json" ->
+                            ("ontology-refinement-catalog-" + schemaVersion)
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-coverage.json" ->
+                            ("ontology-refinement-coverage-" + schemaVersion)
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-refinement.jsonl" ->
+                            ("ontology-refinement-log-" + schemaVersion)
+                                .equals(descriptor.schemaVersion());
+                        case "ontology-source-map.jsonl" ->
+                            ("ontology-refinement-source-map-" + schemaVersion)
+                                .equals(descriptor.schemaVersion());
+                        default -> false;
+                      })
+          ? refinedFiles
+          : null;
+    }
+    if ("v3".equals(moduleVersion)) {
+      List<String> refinedFiles =
+          List.of(
+              "ontology-admission.json",
+              "ontology-catalog.json",
+              "ontology-coverage.json",
+              "ontology-refinement.jsonl",
+              "ontology-source-map.jsonl");
+      if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(refinedFiles)) {
+        return null;
+      }
+      return descriptors.stream()
+              .allMatch(
+                  descriptor ->
+                      switch (descriptor.fileName()) {
+                        case "ontology-admission.json" ->
+                            "ontology-refinement-admission-v1".equals(descriptor.schemaVersion());
+                        case "ontology-catalog.json" ->
+                            "ontology-refinement-catalog-v1".equals(descriptor.schemaVersion());
+                        case "ontology-coverage.json" ->
+                            "ontology-refinement-coverage-v1".equals(descriptor.schemaVersion());
+                        case "ontology-refinement.jsonl" ->
+                            "ontology-refinement-log-v1".equals(descriptor.schemaVersion());
+                        case "ontology-source-map.jsonl" ->
+                            "ontology-refinement-source-map-v1".equals(descriptor.schemaVersion());
+                        default -> false;
+                      })
+          ? refinedFiles
+          : null;
+    }
+    List<String> files =
+        List.of(
+            "ontology-admission.json",
+            "ontology-catalog.json",
+            "ontology-coverage.json",
+            "ontology-pair-results.jsonl",
+            "ontology-source-map.jsonl");
+    if (!List.of("v1", "v2", "v4", "v9", OntologyUsePublicationContract.PRODUCER).contains(moduleVersion)
+        || !descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files))
+      return null;
+    String admissionSchema =
+        "v1".equals(moduleVersion)
+            ? "ontology-admission-v1"
+            : OntologyUsePublicationContract.isScopedProducer(moduleVersion)
+                ? "ontology-use-admission-v2"
+                : "ontology-use-admission-v1";
+    String catalogSchema =
+        "v1".equals(moduleVersion)
+            ? "ontology-catalog-v1"
+            : OntologyUsePublicationContract.isScopedProducer(moduleVersion) ? "ontology-use-catalog-v2" : "ontology-use-catalog-v1";
+    String coverageSchema =
+        "v1".equals(moduleVersion)
+            ? "ontology-coverage-v1"
+            : "v9".equals(moduleVersion) ? "ontology-use-coverage-v3"
+            : OntologyUsePublicationContract.isScopedProducer(moduleVersion) ? "ontology-use-coverage-v2" : "ontology-use-coverage-v1";
+    String resultsSchema =
+        "v1".equals(moduleVersion)
+            ? "ontology-round-result-v1"
+            : OntologyUsePublicationContract.isScopedProducer(moduleVersion)
+                ? "ontology-use-round-result-v2"
+                : "ontology-use-round-result-v1";
+    String sourceMapSchema =
+        "v1".equals(moduleVersion)
+            ? "ontology-source-map-v1"
+            : OntologyUsePublicationContract.isScopedProducer(moduleVersion)
+                ? "ontology-use-source-map-v2"
+                : "ontology-use-source-map-v1";
+    return descriptors.stream()
+            .allMatch(
+                descriptor ->
+                    switch (descriptor.fileName()) {
+                      case "ontology-admission.json" ->
+                          OntologyUsePublicationContract.schemaForProducer(moduleVersion, admissionSchema).equals(descriptor.schemaVersion());
+                      case "ontology-catalog.json" ->
+                          OntologyUsePublicationContract.schemaForProducer(moduleVersion, catalogSchema).equals(descriptor.schemaVersion());
+                      case "ontology-coverage.json" ->
+                          OntologyUsePublicationContract.schemaForProducer(moduleVersion, coverageSchema).equals(descriptor.schemaVersion());
+                      case "ontology-pair-results.jsonl" ->
+                          OntologyUsePublicationContract.schemaForProducer(moduleVersion, resultsSchema).equals(descriptor.schemaVersion())
+                              || ("v9".equals(moduleVersion) && "ontology-use-round-result-v3".equals(descriptor.schemaVersion()))
+                              || (OntologyUsePublicationContract.PRODUCER.equals(moduleVersion) && OntologyUsePublicationContract.semanticSchema("ontology-use-round-result-v3").equals(descriptor.schemaVersion()));
+                      case "ontology-source-map.jsonl" ->
+                          OntologyUsePublicationContract.schemaForProducer(moduleVersion, sourceMapSchema).equals(descriptor.schemaVersion());
+                      default -> false;
+                    })
+        ? files
+        : null;
   }
 
   private static List<String> factPublicationFiles(List<ArtifactDescriptor> descriptors) {
@@ -1271,7 +2061,30 @@ final class AtomicCanonicalPublicationEngine {
             "fact-accounting.json", "gap-ledger.json", "proof-pack.json", "proven-facts.json");
   }
 
-  private static List<String> businessProcessPublisherFiles(List<ArtifactDescriptor> descriptors) {
+  private static List<String> activityPublisherFiles(String producer, List<ArtifactDescriptor> descriptors) {
+    List<String> files = List.of("activity-coverage.json", "activity-explanations.jsonl");
+    boolean semantic = BusinessReadingPublicationContract.ACTIVITY_PRODUCER.equals(producer);
+    boolean hasSemanticSchema = descriptors.stream().anyMatch(value ->
+        BusinessReadingPublicationContract.ACTIVITY_COVERAGE.equals(value.schemaVersion())
+            || BusinessReadingPublicationContract.ACTIVITIES.equals(value.schemaVersion()));
+    if (!semantic) return hasSemanticSchema ? null : files;
+    return descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files)
+        && descriptors.stream().allMatch(value -> switch (value.fileName()) {
+          case "activity-coverage.json" -> BusinessReadingPublicationContract.ACTIVITY_COVERAGE.equals(value.schemaVersion());
+          case "activity-explanations.jsonl" -> BusinessReadingPublicationContract.ACTIVITIES.equals(value.schemaVersion());
+          default -> false;
+        }) ? files : null;
+  }
+
+  private static List<String> businessProcessPublisherFiles(String producer, List<ArtifactDescriptor> descriptors) {
+    if (BusinessReadingPublicationContract.PROCESS_PRODUCER.equals(producer)) {
+      List<String> files = List.of("business-processes.md", "process-coverage.json",
+          "repository-business-process-catalog.json", "source-refs.jsonl", "sources.md");
+      return descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files)
+          && descriptors.stream().allMatch(value ->
+              BusinessReadingPublicationContract.processSchema(value.artifactType()).equals(value.schemaVersion()))
+          ? files : null;
+    }
     List<String> legacy =
         List.of(
             "business-processes.md",
@@ -1368,7 +2181,49 @@ final class AtomicCanonicalPublicationEngine {
     return List.of("persistence-material-index.jsonl");
   }
 
-  private static List<String> entryEvidencePublicationFiles(List<ArtifactDescriptor> descriptors) {
+  private static List<String> frontendHttpIndexPublicationFiles(
+      String moduleVersion, List<ArtifactDescriptor> descriptors) {
+    String expectedSchema =
+        switch (moduleVersion) {
+          case "v1" -> "frontend-http-index-v1";
+          case "v2" -> "frontend-http-index-v2";
+          case "v3" -> "frontend-http-index-v3";
+          default -> null;
+        };
+    if (expectedSchema == null
+        || descriptors.size() != 1
+        || !"frontend-http-index.jsonl".equals(descriptors.get(0).fileName())
+        || !"APPLICATION_DISCOVERY_FRONTEND_HTTP_INDEX".equals(descriptors.get(0).artifactType())
+        || !expectedSchema.equals(descriptors.get(0).schemaVersion())) {
+      return null;
+    }
+    return List.of("frontend-http-index.jsonl");
+  }
+
+  private static List<String> entryEvidencePublicationFiles(
+      String moduleVersion, List<ArtifactDescriptor> descriptors) {
+    EntryEvidenceSchemas schemas =
+        switch (moduleVersion) {
+          case "v3" ->
+              new EntryEvidenceSchemas(
+                  ENTRY_EVIDENCE_SCHEMA,
+                  ENTRY_EVIDENCE_INDEX_SCHEMA,
+                  FRONTEND_EVIDENCE_COVERAGE_SCHEMA);
+          case "v4" ->
+              new EntryEvidenceSchemas(
+                  ENTRY_EVIDENCE_V2_SCHEMA,
+                  ENTRY_EVIDENCE_INDEX_V2_SCHEMA,
+                  FRONTEND_EVIDENCE_COVERAGE_V2_SCHEMA);
+          case EntryEvidenceContract.FRONTEND_CONTEXT_MODULE ->
+              new EntryEvidenceSchemas(
+                  EntryEvidenceContract.FRONTEND_CONTEXT_ENTRY_SCHEMA,
+                  EntryEvidenceContract.FRONTEND_CONTEXT_INDEX_SCHEMA,
+                  EntryEvidenceContract.FRONTEND_CONTEXT_COVERAGE_SCHEMA);
+          default -> null;
+        };
+    if (schemas == null) {
+      return null;
+    }
     List<String> names = descriptors.stream().map(ArtifactDescriptor::fileName).toList();
     List<String> entryFiles =
         names.stream().filter(AtomicCanonicalPublicationEngine::isEntryEvidenceFileName).toList();
@@ -1376,7 +2231,28 @@ final class AtomicCanonicalPublicationEngine {
     expected.add(ENTRY_EVIDENCE_INDEX_FILE);
     expected.add(FRONTEND_EVIDENCE_COVERAGE_FILE);
     expected.sort(UTF8_ORDER);
-    return names.equals(expected) ? expected : null;
+    if (!names.equals(expected)) {
+      return null;
+    }
+    for (ArtifactDescriptor descriptor : descriptors) {
+      boolean valid =
+          switch (descriptor.artifactType()) {
+            case ENTRY_EVIDENCE_TYPE ->
+                isEntryEvidenceFileName(descriptor.fileName())
+                    && schemas.entrySchema().equals(descriptor.schemaVersion());
+            case ENTRY_EVIDENCE_INDEX_TYPE ->
+                ENTRY_EVIDENCE_INDEX_FILE.equals(descriptor.fileName())
+                    && schemas.indexSchema().equals(descriptor.schemaVersion());
+            case FRONTEND_EVIDENCE_COVERAGE_TYPE ->
+                FRONTEND_EVIDENCE_COVERAGE_FILE.equals(descriptor.fileName())
+                    && schemas.coverageSchema().equals(descriptor.schemaVersion());
+            default -> false;
+          };
+      if (!valid) {
+        return null;
+      }
+    }
+    return expected;
   }
 
   private void requireEntryEvidencePayloadSet(
@@ -1463,8 +2339,13 @@ final class AtomicCanonicalPublicationEngine {
 
   private static boolean isEntryEvidencePayload(CanonicalModulePayload payload) {
     return ENTRY_EVIDENCE_TYPE.equals(payload.artifactType())
-        && ENTRY_EVIDENCE_SCHEMA.equals(payload.schemaVersion());
+        && (ENTRY_EVIDENCE_SCHEMA.equals(payload.schemaVersion())
+            || ENTRY_EVIDENCE_V2_SCHEMA.equals(payload.schemaVersion())
+            || EntryEvidenceContract.FRONTEND_CONTEXT_ENTRY_SCHEMA.equals(payload.schemaVersion()));
   }
+
+  private record EntryEvidenceSchemas(
+      String entrySchema, String indexSchema, String coverageSchema) {}
 
   private static boolean isEntryEvidenceFileName(String fileName) {
     return fileName != null && fileName.matches("entry-[0-9a-f]{64}\\.json");
@@ -1678,6 +2559,9 @@ final class AtomicCanonicalPublicationEngine {
               "source-preparation-issues-v1",
               "source-preparation-result-v1" ->
               "v3";
+          case "admitted-prepared-source-request", "verified-prepared-source-index",
+              "prepared-source-input", "prepared-source-inventory", "prepared-source-issues",
+              "prepared-source-readiness" -> SourcePreparationPublisher.SEMANTIC_PRODUCER;
           default -> null;
         };
     if (expectedVersion != null && !expectedVersion.equals(request.moduleVersion())) {
@@ -1691,7 +2575,7 @@ final class AtomicCanonicalPublicationEngine {
     return switch (payload.artifactType()) {
       case "VERIFIED_SOURCE_INVENTORY_ADMITTED_SOURCE_REQUEST" ->
           schemaVersion.equals("verified-source-inventory-admitted-source-request-v2")
-                  || schemaVersion.equals("verified-source-inventory-admitted-source-request-v3")
+                  || (schemaVersion.equals("verified-source-inventory-admitted-source-request-v3") || schemaVersion.equals("admitted-prepared-source-request"))
               ? new ModuleArtifactContract(
                   AnalysisStepKey.VERIFIED_SOURCE_INVENTORY,
                   1,
@@ -1701,7 +2585,7 @@ final class AtomicCanonicalPublicationEngine {
               : null;
       case "VERIFIED_SOURCE_INVENTORY_VERIFIED_SOURCE_INDEX" ->
           schemaVersion.equals("verified-source-inventory-verified-source-index-v2")
-                  || schemaVersion.equals("verified-source-inventory-verified-source-index-v3")
+                  || (schemaVersion.equals("verified-source-inventory-verified-source-index-v3") || schemaVersion.equals("verified-prepared-source-index"))
               ? new ModuleArtifactContract(
                   AnalysisStepKey.VERIFIED_SOURCE_INVENTORY,
                   2,
@@ -1737,7 +2621,7 @@ final class AtomicCanonicalPublicationEngine {
                   CanonicalEnvelopeKind.STANDALONE_JSON)
               : null;
       case "SOURCE_PREPARATION_INPUT" ->
-          schemaVersion.equals("source-preparation-input-v1")
+          (schemaVersion.equals("source-preparation-input-v1") || schemaVersion.equals("prepared-source-input"))
               ? new ModuleArtifactContract(
                   AnalysisStepKey.VERIFIED_SOURCE_INVENTORY,
                   3,
@@ -1746,7 +2630,7 @@ final class AtomicCanonicalPublicationEngine {
                   CanonicalEnvelopeKind.STANDALONE_JSON)
               : null;
       case "SOURCE_PREPARATION_INVENTORY" ->
-          schemaVersion.equals("source-preparation-inventory-v1")
+          (schemaVersion.equals("source-preparation-inventory-v1") || schemaVersion.equals("prepared-source-inventory"))
               ? new ModuleArtifactContract(
                   AnalysisStepKey.VERIFIED_SOURCE_INVENTORY,
                   3,
@@ -1755,7 +2639,7 @@ final class AtomicCanonicalPublicationEngine {
                   CanonicalEnvelopeKind.CANONICAL_JSONL)
               : null;
       case "SOURCE_PREPARATION_ISSUES" ->
-          schemaVersion.equals("source-preparation-issues-v1")
+          (schemaVersion.equals("source-preparation-issues-v1") || schemaVersion.equals("prepared-source-issues"))
               ? new ModuleArtifactContract(
                   AnalysisStepKey.VERIFIED_SOURCE_INVENTORY,
                   3,
@@ -1764,7 +2648,7 @@ final class AtomicCanonicalPublicationEngine {
                   CanonicalEnvelopeKind.CANONICAL_JSONL)
               : null;
       case "SOURCE_PREPARATION_RESULT" ->
-          schemaVersion.equals("source-preparation-result-v1")
+          (schemaVersion.equals("source-preparation-result-v1") || schemaVersion.equals("prepared-source-readiness"))
               ? new ModuleArtifactContract(
                   AnalysisStepKey.VERIFIED_SOURCE_INVENTORY,
                   3,
@@ -1791,7 +2675,9 @@ final class AtomicCanonicalPublicationEngine {
                   CanonicalEnvelopeKind.CANONICAL_JSONL)
               : null;
       case ENTRY_EVIDENCE_TYPE ->
-          schemaVersion.equals(ENTRY_EVIDENCE_SCHEMA)
+          (schemaVersion.equals(ENTRY_EVIDENCE_SCHEMA)
+                  || schemaVersion.equals(ENTRY_EVIDENCE_V2_SCHEMA)
+                  || schemaVersion.equals(EntryEvidenceContract.FRONTEND_CONTEXT_ENTRY_SCHEMA))
               ? new ModuleArtifactContract(
                   AnalysisStepKey.BUSINESS_FLOWS,
                   4,
@@ -1800,7 +2686,9 @@ final class AtomicCanonicalPublicationEngine {
                   CanonicalEnvelopeKind.STANDALONE_JSON)
               : null;
       case ENTRY_EVIDENCE_INDEX_TYPE ->
-          schemaVersion.equals(ENTRY_EVIDENCE_INDEX_SCHEMA)
+          (schemaVersion.equals(ENTRY_EVIDENCE_INDEX_SCHEMA)
+                  || schemaVersion.equals(ENTRY_EVIDENCE_INDEX_V2_SCHEMA)
+                  || schemaVersion.equals(EntryEvidenceContract.FRONTEND_CONTEXT_INDEX_SCHEMA))
               ? new ModuleArtifactContract(
                   AnalysisStepKey.BUSINESS_FLOWS,
                   4,
@@ -1809,7 +2697,9 @@ final class AtomicCanonicalPublicationEngine {
                   CanonicalEnvelopeKind.STANDALONE_JSON)
               : null;
       case FRONTEND_EVIDENCE_COVERAGE_TYPE ->
-          schemaVersion.equals(FRONTEND_EVIDENCE_COVERAGE_SCHEMA)
+          (schemaVersion.equals(FRONTEND_EVIDENCE_COVERAGE_SCHEMA)
+                  || schemaVersion.equals(FRONTEND_EVIDENCE_COVERAGE_V2_SCHEMA)
+                  || schemaVersion.equals(EntryEvidenceContract.FRONTEND_CONTEXT_COVERAGE_SCHEMA))
               ? new ModuleArtifactContract(
                   AnalysisStepKey.BUSINESS_FLOWS,
                   4,
@@ -1821,7 +2711,215 @@ final class AtomicCanonicalPublicationEngine {
     };
   }
 
+  private static ModuleArtifactContract ontologyArtifactContract(CanonicalModulePayload payload) {
+    String type = payload.artifactType();
+    String schema = OntologyUsePublicationContract.legacySchemaForRead(payload.schemaVersion());
+    return switch (type) {
+      case "FLOW_INTERPRETATION_ONTOLOGY_TASK_MANIFEST" ->
+          switch (schema) {
+            case "ontology-task-manifest-v1",
+                "ontology-use-task-manifest-v1",
+                "ontology-use-task-manifest-v2" ->
+                new ModuleArtifactContract(
+                    AnalysisStepKey.FLOW_INTERPRETATION,
+                    12,
+                    "ontology-single-recognizer",
+                    "ontology-task-manifest.json",
+                    CanonicalEnvelopeKind.STANDALONE_JSON);
+            default -> null;
+          };
+      case "FLOW_INTERPRETATION_ONTOLOGY_SINGLE_RESULTS" ->
+          switch (schema) {
+            case "ontology-round-result-v1",
+                "ontology-use-round-result-v1",
+                "ontology-use-round-result-v2" ->
+                new ModuleArtifactContract(
+                    AnalysisStepKey.FLOW_INTERPRETATION,
+                    12,
+                    "ontology-single-recognizer",
+                    "ontology-single-results.jsonl",
+                    CanonicalEnvelopeKind.CANONICAL_JSONL);
+            default -> null;
+          };
+      case "FLOW_INTERPRETATION_ONTOLOGY_COVERAGE" ->
+          switch (schema) {
+            case "ontology-coverage-v1", "ontology-use-coverage-v1", "ontology-use-coverage-v2",
+                "ontology-use-coverage-v3" ->
+                new ModuleArtifactContract(
+                    AnalysisStepKey.FLOW_INTERPRETATION,
+                    12,
+                    "ontology-single-recognizer",
+                    "ontology-single-coverage.json",
+                    CanonicalEnvelopeKind.STANDALONE_JSON);
+            default -> null;
+          };
+      case "REPOSITORY_KNOWLEDGE_ONTOLOGY_CATALOG" ->
+          switch (schema) {
+            case "ontology-catalog-v1",
+                "ontology-use-catalog-v1",
+                "ontology-use-catalog-v2",
+                "ontology-refinement-catalog-v1",
+                "ontology-refinement-catalog-v2",
+                "ontology-refinement-catalog-v3",
+                "ontology-native-relation-adoption-catalog-v1",
+                "ontology-refinement-protected-catalog-v1",
+                "ontology-semantic-handoff-catalog-v1",
+                "ontology-current-business-view-catalog-v1",
+                "ontology-current-business-view-catalog-v2",
+                "ontology-current-business-view-catalog-v3",
+                "ontology-reviewed-composition-catalog-v1",
+                "ontology-scoped-relation-catalog-v1",
+                "ontology-scoped-relation-catalog-v2",
+                "ontology-scoped-relation-catalog-v3",
+                "ontology-scoped-relation-catalog-v4",
+                "ontology-scoped-relation-catalog-v5",
+                "ontology-catalog-with-citation-lifecycle",
+                "ontology-protected-by-target-catalog-v1" ->
+                new ModuleArtifactContract(
+                    AnalysisStepKey.REPOSITORY_KNOWLEDGE,
+                    6,
+                    "ontology-catalog-publisher",
+                    "ontology-catalog.json",
+                    CanonicalEnvelopeKind.STANDALONE_JSON);
+            default -> null;
+          };
+      case "REPOSITORY_KNOWLEDGE_ONTOLOGY_PAIR_RESULTS" ->
+          switch (schema) {
+            case "ontology-round-result-v1",
+                "ontology-use-round-result-v1",
+                "ontology-use-round-result-v2",
+                "ontology-use-round-result-v3" ->
+                new ModuleArtifactContract(
+                    AnalysisStepKey.REPOSITORY_KNOWLEDGE,
+                    6,
+                    "ontology-catalog-publisher",
+                    "ontology-pair-results.jsonl",
+                    CanonicalEnvelopeKind.CANONICAL_JSONL);
+            default -> null;
+          };
+      case "REPOSITORY_KNOWLEDGE_ONTOLOGY_COVERAGE" ->
+          switch (schema) {
+            case "ontology-coverage-v1",
+                "ontology-use-coverage-v1",
+                "ontology-use-coverage-v2",
+                "ontology-use-coverage-v3",
+                "ontology-refinement-coverage-v1",
+                "ontology-refinement-coverage-v2",
+                "ontology-refinement-coverage-v3",
+                "ontology-native-relation-adoption-coverage-v1",
+                "ontology-refinement-protected-coverage-v1",
+                "ontology-semantic-handoff-coverage-v1",
+                "ontology-current-business-view-coverage-v1",
+                "ontology-current-business-view-coverage-v2",
+                "ontology-current-business-view-coverage-v3",
+                "ontology-reviewed-composition-coverage-v1",
+                "ontology-scoped-relation-coverage-v1",
+                "ontology-scoped-relation-coverage-v2",
+                "ontology-scoped-relation-coverage-v3",
+                "ontology-scoped-relation-coverage-v4",
+                "ontology-scoped-relation-coverage-v5",
+                "ontology-coverage-with-citation-lifecycle",
+                "ontology-protected-by-target-coverage-v1" ->
+                new ModuleArtifactContract(
+                    AnalysisStepKey.REPOSITORY_KNOWLEDGE,
+                    6,
+                    "ontology-catalog-publisher",
+                    "ontology-coverage.json",
+                    CanonicalEnvelopeKind.STANDALONE_JSON);
+            default -> null;
+          };
+      case "REPOSITORY_KNOWLEDGE_ONTOLOGY_SOURCE_MAP" ->
+          switch (schema) {
+            case "ontology-source-map-v1",
+                "ontology-use-source-map-v1",
+                "ontology-use-source-map-v2",
+                "ontology-refinement-source-map-v1",
+                "ontology-refinement-source-map-v2",
+                "ontology-refinement-source-map-v3",
+                "ontology-native-relation-adoption-source-map-v1",
+                "ontology-refinement-protected-source-map-v1",
+                "ontology-semantic-handoff-source-map-v1",
+                "ontology-current-business-view-source-map-v1",
+                "ontology-current-business-view-source-map-v2",
+                "ontology-current-business-view-source-map-v3",
+                "ontology-reviewed-composition-source-map-v1",
+                "ontology-scoped-relation-source-map-v1",
+                "ontology-scoped-relation-source-map-v2",
+                "ontology-scoped-relation-source-map-v3",
+                "ontology-scoped-relation-source-map-v4",
+                "ontology-scoped-relation-source-map-v5",
+                "ontology-source-map-with-citation-lifecycle",
+                "ontology-protected-by-target-source-map-v1" ->
+                new ModuleArtifactContract(
+                    AnalysisStepKey.REPOSITORY_KNOWLEDGE,
+                    6,
+                    "ontology-catalog-publisher",
+                    "ontology-source-map.jsonl",
+                    CanonicalEnvelopeKind.CANONICAL_JSONL);
+            default -> null;
+          };
+      case "REPOSITORY_KNOWLEDGE_ONTOLOGY_ADMISSION" ->
+          switch (schema) {
+            case "ontology-admission-v1",
+                "ontology-use-admission-v1",
+                "ontology-use-admission-v2",
+                "ontology-refinement-admission-v1",
+                "ontology-refinement-admission-v2",
+                "ontology-refinement-admission-v3",
+                "ontology-native-relation-adoption-admission-v1",
+                "ontology-refinement-protected-admission-v1",
+                "ontology-semantic-handoff-admission-v1",
+                "ontology-current-business-view-admission-v1",
+                "ontology-current-business-view-admission-v2",
+                "ontology-current-business-view-admission-v3",
+                "ontology-reviewed-composition-admission-v1",
+                "ontology-scoped-relation-admission-v1",
+                "ontology-scoped-relation-admission-v2",
+                "ontology-scoped-relation-admission-v3",
+                "ontology-scoped-relation-admission-v4",
+                "ontology-scoped-relation-admission-v5",
+                "ontology-admission-with-citation-lifecycle",
+                "ontology-protected-by-target-admission-v1" ->
+                new ModuleArtifactContract(
+                    AnalysisStepKey.REPOSITORY_KNOWLEDGE,
+                    6,
+                    "ontology-catalog-publisher",
+                    "ontology-admission.json",
+                    CanonicalEnvelopeKind.STANDALONE_JSON);
+            default -> null;
+          };
+      case "REPOSITORY_KNOWLEDGE_ONTOLOGY_REFINEMENT" ->
+          ("ontology-refinement-log-v1".equals(schema)
+                  || "ontology-refinement-log-v2".equals(schema)
+                  || "ontology-refinement-log-v3".equals(schema)
+                  || "ontology-native-relation-adoption-log-v1".equals(schema)
+                  || "ontology-refinement-protected-log-v1".equals(schema)
+                  || "ontology-semantic-handoff-log-v1".equals(schema)
+                  || "ontology-current-business-view-log-v1".equals(schema)
+                  || "ontology-current-business-view-log-v2".equals(schema)
+                  || "ontology-current-business-view-log-v3".equals(schema)
+                  || "ontology-reviewed-composition-log-v1".equals(schema)
+                  || "ontology-scoped-relation-log-v1".equals(schema)
+                  || "ontology-scoped-relation-log-v2".equals(schema)
+                  || "ontology-scoped-relation-log-v3".equals(schema)
+                  || "ontology-scoped-relation-log-v4".equals(schema)
+                  || "ontology-scoped-relation-log-v5".equals(schema)
+                  || "ontology-refinement-log-with-citation-lifecycle".equals(schema)
+                  || "ontology-protected-by-target-log-v1".equals(schema))
+              ? new ModuleArtifactContract(
+                  AnalysisStepKey.REPOSITORY_KNOWLEDGE,
+                  6,
+                  "ontology-catalog-publisher",
+                  "ontology-refinement.jsonl",
+                  CanonicalEnvelopeKind.CANONICAL_JSONL)
+              : null;
+      default -> null;
+    };
+  }
+
   private static ModuleArtifactContract moduleArtifactContract(CanonicalModulePayload payload) {
+    ModuleArtifactContract ontologyContract = ontologyArtifactContract(payload);
+    if (ontologyContract != null) return ontologyContract;
     ModuleArtifactContract businessProcessContract = businessProcessArtifactContract(payload);
     if (businessProcessContract != null) {
       return businessProcessContract;
@@ -1860,7 +2958,8 @@ final class AtomicCanonicalPublicationEngine {
     }
     if ("APPLICATION_DISCOVERY_FRONTEND_HTTP_INDEX".equals(payload.artifactType())
         && ("frontend-http-index-v1".equals(payload.schemaVersion())
-            || "frontend-http-index-v2".equals(payload.schemaVersion()))) {
+            || "frontend-http-index-v2".equals(payload.schemaVersion())
+            || "frontend-http-index-v3".equals(payload.schemaVersion()))) {
       return new ModuleArtifactContract(
           AnalysisStepKey.APPLICATION_DISCOVERY,
           6,
@@ -2229,7 +3328,8 @@ final class AtomicCanonicalPublicationEngine {
     if ("FLOW_INTERPRETATION_ACTIVITY_COVERAGE".equals(payload.artifactType())
         && ("flow-interpretation-activity-coverage-v2".equals(payload.schemaVersion())
             || "flow-interpretation-activity-coverage-v3".equals(payload.schemaVersion())
-            || "flow-interpretation-activity-coverage-v4".equals(payload.schemaVersion()))) {
+            || "flow-interpretation-activity-coverage-v4".equals(payload.schemaVersion())
+            || BusinessReadingPublicationContract.ACTIVITY_COVERAGE.equals(payload.schemaVersion()))) {
       return new ModuleArtifactContract(
           AnalysisStepKey.FLOW_INTERPRETATION,
           11,
@@ -2239,7 +3339,8 @@ final class AtomicCanonicalPublicationEngine {
     }
     if ("FLOW_INTERPRETATION_ACTIVITY_EXPLANATIONS".equals(payload.artifactType())
         && ("flow-interpretation-activity-explanations-v1".equals(payload.schemaVersion())
-            || "flow-interpretation-activity-explanations-v2".equals(payload.schemaVersion()))) {
+            || "flow-interpretation-activity-explanations-v2".equals(payload.schemaVersion())
+            || BusinessReadingPublicationContract.ACTIVITIES.equals(payload.schemaVersion()))) {
       return new ModuleArtifactContract(
           AnalysisStepKey.FLOW_INTERPRETATION,
           11,
@@ -2252,6 +3353,22 @@ final class AtomicCanonicalPublicationEngine {
 
   private static ModuleArtifactContract businessProcessArtifactContract(
       CanonicalModulePayload payload) {
+    String semanticFile = switch (payload.artifactType()) {
+      case "REPOSITORY_KNOWLEDGE_BUSINESS_PROCESSES_MARKDOWN" -> "business-processes.md";
+      case "REPOSITORY_KNOWLEDGE_PROCESS_COVERAGE" -> "process-coverage.json";
+      case "REPOSITORY_KNOWLEDGE_BUSINESS_PROCESS_CATALOG" -> "repository-business-process-catalog.json";
+      case "REPOSITORY_KNOWLEDGE_SOURCE_REFERENCES" -> "source-refs.jsonl";
+      case "REPOSITORY_KNOWLEDGE_BUSINESS_PROCESS_SOURCES_MARKDOWN" -> "sources.md";
+      default -> null;
+    };
+    if (semanticFile != null
+        && BusinessReadingPublicationContract.processSchema(payload.artifactType()).equals(payload.schemaVersion())) {
+      CanonicalEnvelopeKind envelope = semanticFile.endsWith(".md") ? CanonicalEnvelopeKind.RAW_UTF8
+          : semanticFile.endsWith(".jsonl") ? CanonicalEnvelopeKind.CANONICAL_JSONL : CanonicalEnvelopeKind.STANDALONE_JSON;
+      return new ModuleArtifactContract(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 1,
+          "business-process-publisher", semanticFile, envelope);
+    }
+
     if ("REPOSITORY_KNOWLEDGE_BUSINESS_PROCESSES".equals(payload.artifactType())
         && "repository-knowledge-business-processes-v1".equals(payload.schemaVersion())) {
       return new ModuleArtifactContract(

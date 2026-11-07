@@ -284,10 +284,10 @@ class SourceAnalysisModelJobsConfigurationTest {
     ModelJobsConfiguration modelJobs = configuration.modelJobs();
     AnalysisRunId sourceRun = AnalysisRunId.parse("analysis-run:" + "a".repeat(64));
     AnalysisRunId modelBatch = AnalysisRunId.parse("analysis-run:" + "b".repeat(64));
-    RepositoryRunStateV4.SavedState materials =
-        new RepositoryRunStateV4.SavedState(
+    SavedCodeReadingMaterialRunStateCodec.SavedState materials =
+        new SavedCodeReadingMaterialRunStateCodec.SavedState(
             sourceRun,
-            RepositoryRunStateV4.CheckpointKind.CODE_READING_MATERIALS,
+            SavedCodeReadingMaterialRunStateCodec.CheckpointKind.CODE_READING_MATERIALS,
             publication(sourceRun, AnalysisStepKey.BUSINESS_FLOWS, '1'),
             new VerifiedSourceInventoryReference(
                 publication(sourceRun, AnalysisStepKey.VERIFIED_SOURCE_INVENTORY, '2')),
@@ -1446,15 +1446,15 @@ class SourceAnalysisModelJobsConfigurationTest {
   private static void writeStep05ExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      RepositoryRunStateV4.SavedState materials,
+      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
       AnalysisRunId modelBatch)
       throws Exception {
     Method writer =
         SourceAnalysisExecution.class.getDeclaredMethod(
-            "writeStep05ModelJobExecutionConfiguration",
+            "writeCodeReadingModelJobExecutionConfiguration",
             RepositoryRunConfiguration.class,
             ModelJobsConfiguration.class,
-            RepositoryRunStateV4.SavedState.class,
+            SavedCodeReadingMaterialRunStateCodec.SavedState.class,
             AnalysisRunId.class,
             AnalysisRunId.class,
             AnalysisRunId.class,
@@ -1470,7 +1470,7 @@ class SourceAnalysisModelJobsConfigurationTest {
   private static void requireStep05ExecutionConfiguration(ObjectNode value) throws Exception {
     Method reader =
         SourceAnalysisExecution.class.getDeclaredMethod(
-            "requireStep05ModelJobExecutionConfiguration", ObjectNode.class);
+            "requireCodeReadingModelJobExecutionConfiguration", ObjectNode.class);
     reader.setAccessible(true);
     try {
       reader.invoke(null, value);

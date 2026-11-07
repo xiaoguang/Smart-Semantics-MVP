@@ -1,5 +1,8 @@
 package org.sourceanalysis.app.artifact;
 
+import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
+import java.io.InputStream;
 import java.util.Arrays;
 import java.util.Objects;
 
@@ -32,6 +35,17 @@ public final class ImmutableBytes {
   /** Returns a new defensive copy of this value's bytes. */
   public byte[] copyToByteArray() {
     return Arrays.copyOf(ownedCopy, ownedCopy.length);
+  }
+
+  /**
+   * Opens an independent read-only stream over this value's owned bytes.
+   *
+   * <p>The stream's transfer operations never expose the backing array and do not copy the
+   * complete value.
+   */
+  public InputStream openStream() {
+    // Preserve InputStream's buffered transferTo implementation instead of ByteArrayInputStream's.
+    return new FilterInputStream(new ByteArrayInputStream(ownedCopy)) {};
   }
 
   @Override

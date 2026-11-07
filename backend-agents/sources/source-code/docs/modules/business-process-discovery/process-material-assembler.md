@@ -50,7 +50,8 @@ DRAFT外层实际输入另带investigationContext和readingSelections，分别�
 
 定向验证应检查全文/公式/条件不丢、多variant共享正文、真实行段、空保留/空补读、context引用合法但非成员、未知R/ref拒绝、重开与零上游调用。来源/容量结构正确不表示真实语义充分。
 
-## 本次目标：候选局部引用编码与完整包v2
+<a id="本次目标候选局部引用编码与完整包v2"></a>
+## 候选局部引用编码与完整阅读包
 
 在CHECK结束、实际补读完成后，对封闭包构造process-local-reference-map-v1：按全局稳定顺序建立A→真实Activity、T→(ActivityId,field,index)原statement、S→真实SourceRef。仅模型投影使用短ID；私有映射保留真实来源身份。F/R负责选材定位，process/use键另有命名空间；阶段沿现有(processLocalId,order)，不新增stageLocalId。
 
@@ -65,3 +66,7 @@ process-reading-packet-v2保存同入口关联和编码合同；完整Activity�
 直接测试：不同候选均有A1/T1不串源；A10不按前缀映射；业务正文恰好含A1/T1字符串不被改写；完整包编码/解码业务内容一致；多variant与候选拆分保留；改变映射或输入使相关复用失效；实际最终核对保留原文和两稿。
 
 实现状态：`ProcessLocalReferenceMap`已作为候选包私有值对象接入过程输入和最终结构化引用解码；104项直接Step07回归通过，包含A1/A10、同名局部编号不同真实身份、完整包/源码传递、重开复用与来源归属。真实模型的上下文容量及完整本地CI尚未验收。完整Activity自带但本次未展开的来源保留可逆短编号，输出Schema只允许本次实际展开的`sourceExcerpts`，不能把未读原文当作已核对来源。
+
+## 明确选择语义发布格式
+
+语义配置 `repository-run-with-reviewed-business-publications` 通过独立的输出策略选择已审活动与业务过程格式，输入策略显式提供。过程生产者使用 `reviewed-business-processes-with-source-index`，五件文件的地址、内容字段及阅读算法保持原合同。Reader 由已认证生产者决定准确格式，Markdown 仍使用带来源索引的同一渲染规则。旧配置、旧读取与旧公开 Java 构造方法保持。实际状态以语义命名执行记录为准。

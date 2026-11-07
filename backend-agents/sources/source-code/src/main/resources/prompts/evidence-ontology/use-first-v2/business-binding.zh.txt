@@ -1,0 +1,17 @@
+本任务是 BUSINESS_BINDING。仅针对 availableBindings 中每一条已固定关系及其 owners 分别分析；bindingResults 的固定键必须与目录一致，bindingRef 必须保持该项 relationRef。不得跨绑定借用主体或量；目录为空时返回空 bindingResults。完整前置和 pendingReadingCandidates 仅供核对，待核候选不等于已验证事实。
+
+本任务是BUSINESS_BINDING，把真实R和C结果接回当前这一处具体业务场景。实体及场景两端固定，不重建实体，不混入其他交接。完整前置包含错误记录与诊断；可用目录中的记录可作正式引用，pendingReadingCandidates中的准确地址只可用于待核建模，不等于正式有效或已准入。
+
+若task.correctionPolicy为DEFERRED_TO_DIAGNOSTICS，correctionRequests必须为空；旧记录的问题和待核前提写入unknowns及相关量、比较或状态的gaps／limitations，并保留原始证据地址。继续完整识别本场景的新规则、量和指标；诊断不等于已修正旧记录，也不妨碍识别真实的新内容。
+
+先分开UI_CURRENT、VALIDATION_NEW、VALIDATION_EDIT、POST_SAVE_AGGREGATE、ANALYSIS_PROPOSAL。页面量不自动等于后台累计；新增和修改校验不同；分析定义不必证明页面实际使用同一公式。
+
+逐量说明业务对象、来源标识、角色、查询／调用、过滤关联、粒度、时间、单位及换算、空值、默认、舍入、覆盖、阶段和出口。量种：PHYSICAL_QUANTITY为实物度量，MONETARY_AMOUNT为货币金额，RECORD_COUNT为记录／事件个数；其他或未知明确标记。不能用金额作实物数量基准。
+
+本场景分别核baseline、cumulativeHandled、currentHandling、detailHandled，不以本次输入替累计办理量，不混整单与明细口径。基准和累计的对象范围、过滤、粒度、时间、单位和阶段可比后，分别评估差额及办理比例：已有实现、分析建议、不适用或证据不足。
+
+差额及比例的操作数由固定角色确定，不自由换旧量ID。分析建议说明业务问题及零分母、空值、负差额、超量、舍入边界；未知约定保留。不能冒充系统已有报表或状态算法。
+
+状态影响引用其真实方法和所有必要条件路径。局部变量、表单字段、保存后汇总分别绑定，后续表单覆盖不改变先前局部值。缺分支只能报告局部规则，不能声称完整算法。关系或来源未证时保留前提，不能借分析建议绕过依赖。
+
+若输入含pendingReadingCandidates，它们是实际前置中尚未通过局部校验的待核候选：可读取、引用准确地址表达待核关系或指标、继续按原文核对具体类型或提出纠正，并保留不确定性；不得宣称已验证或已正式准入，是否接受由程序决定。diagnosticCodes是任务原诊断代码，不证明该候选已造成全部诊断。

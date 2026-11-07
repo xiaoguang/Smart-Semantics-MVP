@@ -57,12 +57,70 @@ public final class SourcePreparationPublisher {
   static final String INDEX_SCHEMA = "verified-source-inventory-verified-source-index-v3";
   static final String VERSION = "v3";
 
+  public static final String SEMANTIC_PRODUCER = "verified-source-with-readiness-and-exclusions";
+
+  public enum PublicationFormat {
+    LEGACY_PREPARED_SOURCE(VERSION),
+    VERIFIED_SOURCE_WITH_READINESS_AND_EXCLUSIONS(SEMANTIC_PRODUCER);
+
+    private final String producer;
+
+    PublicationFormat(String producer) {
+      this.producer = producer;
+    }
+
+    public String producer() {
+      return producer;
+    }
+
+    String schemaFor(String artifactType) {
+      return switch (artifactType) {
+        case INPUT_TYPE -> this == LEGACY_PREPARED_SOURCE ? INPUT_SCHEMA : "prepared-source-input";
+        case INVENTORY_TYPE -> this == LEGACY_PREPARED_SOURCE ? INVENTORY_SCHEMA : "prepared-source-inventory";
+        case ISSUES_TYPE -> this == LEGACY_PREPARED_SOURCE ? ISSUES_SCHEMA : "prepared-source-issues";
+        case RESULT_TYPE -> this == LEGACY_PREPARED_SOURCE ? RESULT_SCHEMA : "prepared-source-readiness";
+        case ADMITTED_TYPE -> this == LEGACY_PREPARED_SOURCE ? ADMITTED_SCHEMA : "admitted-prepared-source-request";
+        case INDEX_TYPE -> this == LEGACY_PREPARED_SOURCE ? INDEX_SCHEMA : "verified-prepared-source-index";
+        default -> throw new IllegalArgumentException("PREPARED_SOURCE_ARTIFACT_TYPE_INVALID");
+      };
+    }
+
+    static PublicationFormat forProducer(String producer) {
+      for (var format : values()) if (format.producer.equals(producer)) return format;
+      throw new IllegalArgumentException("PREPARED_SOURCE_PRODUCER_INVALID");
+    }
+  }
+
+  /** Selects metadata from an already authenticated report and its exact policy owner. */
+  public static String schemaForPublishedReport(
+      org.sourceanalysis.app.artifact.ReopenedAnalysisStepPublication report, String artifactType) {
+    Objects.requireNonNull(report, "authenticated prepared-source report");
+    if (report.reference().address().analysisStepKey() != AnalysisStepKey.VERIFIED_SOURCE_INVENTORY) {
+      throw new IllegalArgumentException("PREPARED_SOURCE_REPORT_ADDRESS_INVALID");
+    }
+    boolean semantic = report.receipt().controls().artifactPolicyRegistryRef()
+        .equals(semanticPolicies(new CanonicalJsonCodec()).reference());
+    return (semantic ? PublicationFormat.VERIFIED_SOURCE_WITH_READINESS_AND_EXCLUSIONS
+        : PublicationFormat.LEGACY_PREPARED_SOURCE).schemaFor(artifactType);
+  }
+
+  public static CanonicalArtifactPolicyRegistry semanticPolicies(CanonicalJsonCodec json) {
+    String resource = "/org/sourceanalysis/app/artifact/policies/prepared-source-with-readiness-and-exclusions.json";
+    try (var input = SourcePreparationPublisher.class.getResourceAsStream(resource)) {
+      if (input == null) throw new IllegalStateException("PREPARED_SOURCE_POLICY_UNAVAILABLE");
+      return CanonicalArtifactPolicyRegistry.load(ImmutableBytes.copyOf(input.readAllBytes()), json);
+    } catch (IOException failure) {
+      throw new IllegalStateException("PREPARED_SOURCE_POLICY_UNAVAILABLE", failure);
+    }
+  }
+
   private static final Comparator<String> UTF8_ORDER = SourcePreparationPublisher::compareUtf8;
 
   private final CanonicalModuleArtifactStore modules;
   private final CanonicalAnalysisStepArtifactStore steps;
   private final PreparedSourceArchive archive;
   private final CanonicalArtifactPolicyRegistry policies;
+  private final PublicationFormat publicationFormat;
   private final CanonicalJsonCodec json = new CanonicalJsonCodec();
 
   public SourcePreparationPublisher(
@@ -70,6 +128,19 @@ public final class SourcePreparationPublisher {
       CanonicalAnalysisStepArtifactStore steps,
       PreparedSourceArchive archive,
       CanonicalArtifactPolicyRegistry policies) {
+    this(modules, steps, archive, policies, PublicationFormat.LEGACY_PREPARED_SOURCE);
+  }
+
+  public SourcePreparationPublisher(
+      CanonicalModuleArtifactStore modules,
+      CanonicalAnalysisStepArtifactStore steps,
+      PreparedSourceArchive archive,
+      CanonicalArtifactPolicyRegistry policies,
+      PublicationFormat publicationFormat) {
+    this.publicationFormat = Objects.requireNonNull(publicationFormat, "source publication format");
+    if (publicationFormat != PublicationFormat.LEGACY_PREPARED_SOURCE
+        && !semanticPolicies(json).reference().equals(policies.reference()))
+      throw new IllegalArgumentException("PREPARED_SOURCE_POLICY_MISMATCH");
     this.modules = Objects.requireNonNull(modules, "canonical module artifact store");
     this.steps = Objects.requireNonNull(steps, "canonical analysis-step artifact store");
     this.archive = Objects.requireNonNull(archive, "prepared source archive");
@@ -98,7 +169,7 @@ public final class SourcePreparationPublisher {
         modulePayload(
             "admitted-source-request.json",
             ADMITTED_TYPE,
-            ADMITTED_SCHEMA,
+            publicationFormat.schemaFor(ADMITTED_TYPE),
             m1Address,
             controls,
             m1Upstream(stored, safelyRegistered),
@@ -109,7 +180,7 @@ public final class SourcePreparationPublisher {
         modules.install(
             new ModuleInstallRequest(
                 m1Address,
-                VERSION,
+                publicationFormat.producer(),
                 m1Upstream(stored, safelyRegistered),
                 controls,
                 ModuleCompletionStatus.SUCCEEDED,
@@ -131,7 +202,7 @@ public final class SourcePreparationPublisher {
         modulePayload(
             "verified-source-index.json",
             INDEX_TYPE,
-            INDEX_SCHEMA,
+            publicationFormat.schemaFor(INDEX_TYPE),
             m2Address,
             controls,
             m2Upstream,
@@ -142,7 +213,7 @@ public final class SourcePreparationPublisher {
         modules.install(
             new ModuleInstallRequest(
                 m2Address,
-                VERSION,
+                publicationFormat.producer(),
                 m2Upstream,
                 controls,
                 resultStatus,
@@ -162,7 +233,7 @@ public final class SourcePreparationPublisher {
     InstalledModulePublication m3 =
         modules.install(
             new ModuleInstallRequest(
-                m3Address, VERSION, m3Upstream, controls, resultStatus, gapRefs, publicPayloads));
+                m3Address, publicationFormat.producer(), m3Upstream, controls, resultStatus, gapRefs, publicPayloads));
 
     List<CanonicalAnalysisStepPayload> stepPayloads =
         publicPayloads.stream().map(SourcePreparationPublisher::stepPayload).toList();
@@ -190,9 +261,9 @@ public final class SourcePreparationPublisher {
         new PreparedSourcePublicationFacts(
             stored.capabilityProfileRef(),
             descriptorReference(
-                installedStep, "source-inventory.jsonl", INVENTORY_TYPE, INVENTORY_SCHEMA),
+                installedStep, "source-inventory.jsonl", INVENTORY_TYPE, publicationFormat.schemaFor(INVENTORY_TYPE)),
             descriptorReference(
-                installedStep, "source-preparation-result.json", RESULT_TYPE, RESULT_SCHEMA),
+                installedStep, "source-preparation-result.json", RESULT_TYPE, publicationFormat.schemaFor(RESULT_TYPE)),
             controls);
     return new SavedSourcePreparation(
         installedStep.reference(),
@@ -214,17 +285,17 @@ public final class SourcePreparationPublisher {
     ObjectNode input = inputBody(stored);
     ObjectNode result = resultBody(stored);
     CanonicalModulePayload sourceInput =
-        standalonePayload("source-input.json", INPUT_TYPE, INPUT_SCHEMA, input);
+        standalonePayload("source-input.json", INPUT_TYPE, publicationFormat.schemaFor(INPUT_TYPE), input);
     CanonicalModulePayload inventory =
         jsonlPayload(
             "source-inventory.jsonl",
             INVENTORY_TYPE,
-            INVENTORY_SCHEMA,
+            publicationFormat.schemaFor(INVENTORY_TYPE),
             inventoryRows(stored.result()));
     CanonicalModulePayload issues =
-        jsonlPayload("source-issues.jsonl", ISSUES_TYPE, ISSUES_SCHEMA, issueRows(stored.result()));
+        jsonlPayload("source-issues.jsonl", ISSUES_TYPE, publicationFormat.schemaFor(ISSUES_TYPE), issueRows(stored.result()));
     CanonicalModulePayload sourceResult =
-        standalonePayload("source-preparation-result.json", RESULT_TYPE, RESULT_SCHEMA, result);
+        standalonePayload("source-preparation-result.json", RESULT_TYPE, publicationFormat.schemaFor(RESULT_TYPE), result);
     return List.of(sourceInput, inventory, issues, sourceResult);
   }
 
@@ -583,7 +654,7 @@ public final class SourcePreparationPublisher {
     return List.copyOf(sorted);
   }
 
-  private static ObjectNode producer(AnalysisStepModuleAddress address) {
+  private ObjectNode producer(AnalysisStepModuleAddress address) {
     ObjectNode node = JsonNodeFactory.instance.objectNode();
     ObjectNode location = node.putObject("address");
     location.put("kind", "ANALYSIS_STEP");
@@ -591,7 +662,7 @@ public final class SourcePreparationPublisher {
     location.put("analysisStepKey", address.analysisStepKey().wireValue());
     location.put("moduleNumber", address.moduleNumber());
     location.put("moduleKey", address.moduleKey());
-    node.put("moduleVersion", VERSION);
+    node.put("moduleVersion", publicationFormat.producer());
     return node;
   }
 
