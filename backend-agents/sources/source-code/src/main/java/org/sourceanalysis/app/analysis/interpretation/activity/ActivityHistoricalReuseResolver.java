@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -20,7 +21,7 @@ import org.sourceanalysis.app.artifact.ImmutableBytes;
 import org.sourceanalysis.app.runtime.modeljob.PrivateModelJobResultStore;
 
 /** Adopts verified historical Activity output without constructing a current model execution. */
-final class ActivityHistoricalReuseResolver {
+public final class ActivityHistoricalReuseResolver {
 
   private static final String ACTIVITY_PHASE = "activity";
   private static final String DIRECT_RESULT_SCHEMA = "model-job-reviewed-result-v4";
@@ -37,8 +38,433 @@ final class ActivityHistoricalReuseResolver {
   private final Path journalDirectory;
   private final CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
 
-  ActivityHistoricalReuseResolver(Path journalDirectory) {
+  public ActivityHistoricalReuseResolver(Path journalDirectory) {
     this.journalDirectory = Objects.requireNonNull(journalDirectory, "model job journal directory");
+  }
+
+  /** A published slice whose historical request and reviewed result were authenticated. */
+  public static final class VerifiedSlice {
+    private final ActivityReadingPlan.Slice slice;
+    private final List<ReviewedActivity> activities;
+    private final List<UnexplainedActivityEntry> unexplained;
+    private final Set<String> substantiveGapEntryIds;
+
+    private VerifiedSlice(
+        ActivityReadingPlan.Slice slice,
+        List<ReviewedActivity> activities,
+        List<UnexplainedActivityEntry> unexplained,
+        List<ActivityEntryCoverage> coverage) {
+      this.slice = slice;
+      this.activities = List.copyOf(activities);
+      this.unexplained = List.copyOf(unexplained);
+      this.substantiveGapEntryIds =
+          coverage.stream()
+              .filter(value -> "ANALYZED_WITH_GAPS".equals(value.disposition())
+                  && value.reasonCode() == null)
+              .map(ActivityEntryCoverage::entryId)
+              .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+  }
+
+  /** Certifies the ordinary saved DRAFT/REVIEW pair against one archived plan and publication. */
+  public VerifiedSlice certifySlice(
+      CodeReadingMaterialSet.Packet packet,
+      ObjectNode originatingPlan,
+      String sliceKey,
+      AnalysisRunId owner,
+      String jobKey,
+      ActivityExplanationResult published) {
+    requireSourceOwner(published, owner);
+    ActivityReadingPlan.Slice slice = findSlice(packet, originatingPlan, sliceKey);
+    PrivateModelJobResultStore results =
+        new PrivateModelJobResultStore(journalDirectory, owner, ACTIVITY_PHASE);
+    ObjectNode result = results.readReviewedResult(jobKey)
+        .orElseThrow(ActivityHistoricalReuseResolver::provenanceInvalid);
+    StagePair pair = requireScopedSliceProvenance(packet.packetId(), result, results, owner);
+    if (!jobKey.equals(requiredText(result, "jobKey")) || !matchesScopedPacketRequest(slice, pair)) {
+      throw provenanceInvalid();
+    }
+    Set<String> ids = indexedTopLevel(result.path("reviewedActivities"), "activityId").keySet();
+    List<ReviewedActivity> activities = published.reviewedActivities().stream()
+        .filter(activity -> ids.contains(activity.activityId()))
+        .toList();
+    Set<String> unexplainedIds =
+        indexedTopLevel(result.path("unexplainedActivityEntries"), "entryId").keySet();
+    List<UnexplainedActivityEntry> unexplained = published.unexplainedActivityEntries().stream()
+        .filter(entry -> packet.packetId().equals(entry.materialId())
+            && unexplainedIds.contains(entry.entryId()))
+        .toList();
+    requireSameTopLevelContent(JSON.valueToTree(activities), result.path("reviewedActivities"),
+        "activityId");
+    requireSameTopLevelContent(JSON.valueToTree(unexplained), result.path("unexplainedActivityEntries"),
+        "entryId");
+    return verifiedSlice(slice, activities, unexplained, published.coverage());
+  }
+
+  /** Checks a rederived, ledger-authenticated pair against its original final scope and native journal. */
+  public VerifiedSlice certifySettledSlice(
+      CodeReadingMaterialSet.Packet packet,
+      AnalysisRunId originalRun,
+      String jobKey,
+      ActivityExplainer.RecoveredDraft draft,
+      ActivityExplainer.CapturedReview capture,
+      ActivityExplanationResult rederived) {
+    ObjectNode draftRequest = draft.savedDraftRequest();
+    ObjectNode draftInput = requiredObject(draftRequest, "input");
+    String sliceKey = requiredText(requiredObject(draftInput, "interpretationScope"), "sliceKey");
+    ActivityReadingPlan plan = reopenPlan(packet, draft.savedReadingPlan());
+    ActivityReadingPlan.Slice slice = ActivityReadingCoordinator.finalHistoricalSelectionObligations(plan)
+        .matchingSlicesByKey().get(sliceKey);
+    if (slice == null) throw provenanceInvalid();
+
+    var results = new PrivateModelJobResultStore(journalDirectory, originalRun, ACTIVITY_PHASE);
+    ObjectNode saved = results.readReviewedResult(jobKey)
+        .orElseThrow(ActivityHistoricalReuseResolver::provenanceInvalid);
+    StagePair pair = requireScopedSliceProvenance(packet.packetId(), saved, results, originalRun);
+    if (!jobKey.equals(requiredText(saved, "jobKey")) || !matchesScopedPacketRequest(slice, pair)
+        || !draftRequest.equals(pair.draft().request())
+        || !capture.savedReviewRequest().equals(pair.review().request())
+        || !sameSettledResponse(draft.rawDraft(), pair.draft().rawResponse())
+        || !sameSettledResponse(capture.rawReview(), pair.review().rawResponse())) {
+      throw provenanceInvalid();
+    }
+    requireSameTopLevelContent(JSON.valueToTree(rederived.reviewedActivities()),
+        saved.path("reviewedActivities"), "activityId");
+    requireSameTopLevelContent(JSON.valueToTree(rederived.unexplainedActivityEntries()),
+        saved.path("unexplainedActivityEntries"), "entryId");
+    requireSameTopLevelContent(JSON.valueToTree(rederived.coverage()), saved.path("coverage"), "entryId");
+    return verifiedSlice(slice, rederived.reviewedActivities(), rederived.unexplainedActivityEntries(),
+        rederived.coverage());
+  }
+
+  private boolean sameSettledResponse(ImmutableBytes providerRaw, ImmutableBytes nativeRaw) {
+    if (providerRaw.equals(nativeRaw)) return true;
+    // Provider capture and the validated native stage retain their own original bytes.
+    try {
+      return canonicalJson.canonicalizeStrictJson(providerRaw)
+          .equals(canonicalJson.canonicalizeStrictJson(nativeRaw));
+    } catch (IllegalArgumentException invalidJson) {
+      return false;
+    }
+  }
+
+  /** Binds a separately rederived captured REVIEW to its exact historical DRAFT scope and parent. */
+  public VerifiedSlice certifyReopenedSlice(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplainer.RecoveredDraft recovered,
+      AnalysisRunId owner,
+      ActivityExplanationResult published,
+      ActivityExplanationResult rederived) {
+    requireSourceOwner(published, owner);
+    ObjectNode draftInput = requiredObject(recovered.savedDraftRequest(), "input");
+    ActivityReadingPlan.Slice slice = findSlice(
+        packet, recovered.savedReadingPlan(),
+        requiredText(requiredObject(draftInput, "interpretationScope"), "sliceKey"));
+    if (!scopedDraftInput(slice).equals(draftInput)) {
+      throw provenanceInvalid();
+    }
+    requireSameTopLevelContent(
+        JSON.valueToTree(rederived.reviewedActivities()),
+        JSON.valueToTree(published.reviewedActivities()), "activityId");
+    requireSameTopLevelContent(
+        JSON.valueToTree(rederived.unexplainedActivityEntries()),
+        JSON.valueToTree(published.unexplainedActivityEntries()), "entryId");
+    return verifiedSlice(slice, rederived.reviewedActivities(),
+        rederived.unexplainedActivityEntries(), rederived.coverage());
+  }
+
+  private static ActivityReadingPlan.Slice findSlice(
+      CodeReadingMaterialSet.Packet packet, ObjectNode plan, String sliceKey) {
+    ActivityReadingPlan.Slice slice = slicesByKey(reopenPlan(packet, plan).slices()).get(sliceKey);
+    if (slice == null) {
+      throw provenanceInvalid();
+    }
+    return slice;
+  }
+
+  private static ActivityReadingPlan reopenPlan(
+      CodeReadingMaterialSet.Packet packet, ObjectNode plan) {
+    return ActivityReadingCoordinator.reopenSaved(
+        new ActivityMaterialProjector().project(packet, PROJECTION_ONLY_PROFILE), plan);
+  }
+
+  private static VerifiedSlice verifiedSlice(
+      ActivityReadingPlan.Slice slice,
+      List<ReviewedActivity> activities,
+      List<UnexplainedActivityEntry> unexplained,
+      List<ActivityEntryCoverage> coverage) {
+    ActivityReadingPacket input = slice.readingPacket();
+    Set<String> entryIds = Set.copyOf(input.entryIds());
+    Map<String, String> sourceIds = input.sourceIdsByRef();
+    Set<String> accountedFor = new HashSet<>();
+    for (ReviewedActivity activity : activities) {
+      if (!input.packetId().equals(activity.materialId())
+          || !slice.sliceKey().equals(activity.sliceKey())
+          || !entryIds.containsAll(activity.entryIds())
+          || !activity.originalSourceRefs().equals(sourceIds)) {
+        throw provenanceInvalid();
+      }
+      accountedFor.addAll(activity.entryIds());
+    }
+    Map<String, String> entryIdsByKey = input.entryIdsByKey();
+    for (UnexplainedActivityEntry entry : unexplained) {
+      if (!input.packetId().equals(entry.materialId())
+          || !entry.entryId().equals(entryIdsByKey.get(entry.entryKey()))
+          || !accountedFor.add(entry.entryId())) {
+        throw provenanceInvalid();
+      }
+    }
+    if (!accountedFor.equals(entryIds)) {
+      throw provenanceInvalid();
+    }
+    return new VerifiedSlice(slice, activities, unexplained, coverage);
+  }
+
+  /**
+   * Retains the audited baseline and certified slices. Only an exact current slice request can
+   * discharge the corresponding current scope; a same-name older publication remains visible.
+   */
+  public ActivityExplanationResult aggregate(
+      CodeReadingMaterialSet materials,
+      ActivityExplanationResult authenticatedBaseline,
+      Map<String, ObjectNode> currentPlans,
+      List<VerifiedSlice> slices) {
+    return aggregate(materials, authenticatedBaseline, currentPlans, slices, CumulativeCoverageBasis.AS_ARCHIVED);
+  }
+
+  public enum CumulativeCoverageBasis {
+    AS_ARCHIVED,
+    EXACT_SETTLED_ACTIVITY_SCOPE,
+    EXACT_RETAINED_ACTIVITY_SCOPE
+  }
+
+  /** Allows an exact reviewed slice to satisfy an input-size restriction on a new dispatch. */
+  public ActivityExplanationResult aggregate(
+      CodeReadingMaterialSet materials,
+      ActivityExplanationResult authenticatedBaseline,
+      Map<String, ObjectNode> currentPlans,
+      List<VerifiedSlice> slices,
+      boolean allowExactPaidCapacity) {
+    return aggregate(materials, authenticatedBaseline, currentPlans, slices,
+        allowExactPaidCapacity ? CumulativeCoverageBasis.EXACT_SETTLED_ACTIVITY_SCOPE : CumulativeCoverageBasis.AS_ARCHIVED);
+  }
+
+  public ActivityExplanationResult aggregate(
+      CodeReadingMaterialSet materials,
+      ActivityExplanationResult authenticatedBaseline,
+      Map<String, ObjectNode> currentPlans,
+      List<VerifiedSlice> slices,
+      CumulativeCoverageBasis basis) {
+    Objects.requireNonNull(basis, "activity coverage basis");
+    List<ActivityPacketCompletion> baselineCompletion = authenticatedBaseline.packetCompletion()
+        .orElseThrow(ActivityHistoricalReuseResolver::sourceInvalid);
+    ActivityPacketCompletionVerification.requireExactStep05Packets(materials, baselineCompletion);
+    ActivityPacketCompletionVerification.requireInternalConsistency(baselineCompletion,
+        authenticatedBaseline.reviewedActivities(), authenticatedBaseline.unexplainedActivityEntries());
+    Map<String, ActivityPacketCompletion> byPacket = new HashMap<>();
+    baselineCompletion.forEach(value -> byPacket.put(value.packetId(), value));
+    if (!byPacket.keySet().containsAll(currentPlans.keySet())) {
+      throw sourceInvalid();
+    }
+    Map<String, ReviewedActivity> activities = new HashMap<>();
+    Map<String, UnexplainedActivityEntry> unexplained = new HashMap<>();
+    authenticatedBaseline.reviewedActivities().forEach(
+        activity -> putIdentical(activities, activity.activityId(), activity));
+    authenticatedBaseline.unexplainedActivityEntries().forEach(
+        entry -> putIdentical(unexplained, entry.entryId(), entry));
+    Map<String, List<VerifiedSlice>> byEvidencePacket = new HashMap<>();
+    Set<String> affectedPackets = new HashSet<>(currentPlans.keySet());
+    Set<String> substantiveGapEntries = new HashSet<>();
+    for (VerifiedSlice proof : slices) {
+      String packetId = proof.slice.readingPacket().packetId();
+      if (!byPacket.containsKey(packetId)) {
+        throw sourceInvalid();
+      }
+      affectedPackets.add(packetId);
+      byEvidencePacket.computeIfAbsent(packetId, ignored -> new ArrayList<>()).add(proof);
+      proof.activities.forEach(activity -> putIdentical(activities, activity.activityId(), activity));
+      proof.unexplained.forEach(entry -> putIdentical(unexplained, entry.entryId(), entry));
+      substantiveGapEntries.addAll(proof.substantiveGapEntryIds);
+    }
+    for (CodeReadingMaterialSet.Packet packet : materials.packets()) {
+      ObjectNode plan = currentPlans.get(packet.packetId());
+      if (plan != null) {
+        byPacket.put(packet.packetId(), cumulativePacketCompletion(
+            reopenPlan(packet, plan), byEvidencePacket.getOrDefault(packet.packetId(), List.of()),
+            basis));
+      }
+    }
+    List<ActivityPacketCompletion> completions =
+        materials.packets().stream().map(packet -> byPacket.get(packet.packetId())).toList();
+    List<ReviewedActivity> reviewed = activities.values().stream()
+        .sorted(Comparator.comparing(ReviewedActivity::activityId)).toList();
+    List<UnexplainedActivityEntry> retainedUnexplained = unexplained.values().stream()
+        .sorted(Comparator.comparing(UnexplainedActivityEntry::entryId)).toList();
+    Map<String, ActivityEntryCoverage> baselineCoverage = new HashMap<>();
+    authenticatedBaseline.coverage().forEach(entry -> baselineCoverage.put(entry.entryId(), entry));
+    Map<String, List<ReviewedActivity>> activitiesByEntry = new HashMap<>();
+    reviewed.forEach(activity -> activity.entryIds().forEach(entry ->
+        activitiesByEntry.computeIfAbsent(entry, ignored -> new ArrayList<>()).add(activity)));
+    List<ActivityEntryCoverage> coverage = new ArrayList<>();
+    for (CodeReadingMaterialSet.EntryCoverage source : materials.coverage()) {
+      ActivityEntryCoverage baseline = baselineCoverage.remove(source.entryId());
+      if (baseline == null || !byPacket.keySet().containsAll(source.packetIds())) {
+        throw sourceInvalid();
+      }
+      if (source.packetIds().stream().noneMatch(affectedPackets::contains)) {
+        coverage.add(baseline);
+      } else {
+        coverage.add(cumulativeEntryCoverage(source, baseline, byPacket,
+            activitiesByEntry.getOrDefault(source.entryId(), List.of()),
+            unexplained.get(source.entryId()), substantiveGapEntries.contains(source.entryId())));
+      }
+    }
+    if (!baselineCoverage.isEmpty() || !materials.coverage().stream()
+        .map(CodeReadingMaterialSet.EntryCoverage::entryId)
+        .collect(java.util.stream.Collectors.toSet()).containsAll(activitiesByEntry.keySet())) {
+      throw sourceInvalid();
+    }
+    coverage.sort(Comparator.comparing(ActivityEntryCoverage::entryId));
+    ActivityPacketCompletionVerification.requireInternalConsistency(
+        completions, reviewed, retainedUnexplained);
+    return new ActivityExplanationResult(reviewed, coverage, retainedUnexplained, completions, null);
+  }
+
+  private ActivityPacketCompletion cumulativePacketCompletion(
+      ActivityReadingPlan plan, List<VerifiedSlice> evidence, CumulativeCoverageBasis basis) {
+    CodeReadingMaterialSet.Packet packet = plan.materialView().packet();
+    List<String> entryIds = entryIdsFor(packet);
+    ObjectNode record = plan.toPrivateRecord();
+    SavedScopeObligations reopened = savedScopeObligations(plan, record, slicesByKey(plan.slices()));
+    ActivityReadingCoordinator.HistoricalSelectionObligations exact =
+        ActivityReadingCoordinator.finalHistoricalSelectionObligations(plan);
+    List<String> required = exact.requiredSliceKeys();
+    List<String> known = ActivityExplainer.knownSliceKeys(plan, record, required);
+    Set<String> verifiedKeys = new HashSet<>();
+    for (VerifiedSlice proof : evidence) {
+      String key = proof.slice.sliceKey();
+      if (!verifiedKeys.contains(key)
+          && matchesCumulativeScope(exact.matchingSlicesByKey().get(key), proof.slice, basis, canonicalJson)) {
+        verifiedKeys.add(key);
+      }
+    }
+    List<ActivityPacketCompletion.IncompleteScope> incomplete = new ArrayList<>();
+    for (String issue : reopened.currentOpenScopeIssues()) {
+      String sliceKey = ActivityExplainer.scopeKeyForIssue(issue, known);
+      if (basis != CumulativeCoverageBasis.AS_ARCHIVED && issue.startsWith("INPUT_CAPACITY_EXCEEDED:")
+          && verifiedKeys.contains(sliceKey)) {
+        continue;
+      }
+      incomplete.add(new ActivityPacketCompletion.IncompleteScope(
+          sliceKey, ActivityExplainer.entryIdsForScope(plan, record, sliceKey, entryIds), issue));
+    }
+    List<String> completed = new ArrayList<>();
+    for (String sliceKey : required) {
+      ActivityReadingPlan.Slice expected = exact.matchingSlicesByKey().get(sliceKey);
+      boolean alreadyDocumented = incomplete.stream()
+          .anyMatch(scope -> sliceKey.equals(scope.sliceKey()));
+      if (!alreadyDocumented && verifiedKeys.contains(sliceKey)) {
+        completed.add(sliceKey);
+      } else if (!alreadyDocumented) {
+        incomplete.add(new ActivityPacketCompletion.IncompleteScope(
+            sliceKey, expected == null
+                ? ActivityExplainer.entryIdsForScope(plan, record, sliceKey, entryIds)
+                : entryIdsForSlice(plan.materialView(), expected),
+            "ACTIVITY_SLICE_RESULT_UNEXPLAINED"));
+      }
+    }
+    if (required.isEmpty() && incomplete.isEmpty()) {
+      incomplete.add(new ActivityPacketCompletion.IncompleteScope(
+          null, entryIds, "READING_SCOPE_NOT_FINALIZED"));
+    }
+    return new ActivityPacketCompletion(packet.packetId(), entryIds,
+        incomplete.isEmpty()
+            ? ActivityPacketCompletion.Completion.COMPLETE
+            : ActivityPacketCompletion.Completion.INCOMPLETE,
+        required, completed, incomplete);
+  }
+
+  static boolean matchesCumulativeScope(ActivityReadingPlan.Slice expected, ActivityReadingPlan.Slice paid,
+      CumulativeCoverageBasis basis, CanonicalJsonCodec codec) {
+    if (paid.equals(expected)) return true;
+    if (basis != CumulativeCoverageBasis.EXACT_RETAINED_ACTIVITY_SCOPE || expected == null
+        || !expected.sliceKey().equals(paid.sliceKey()) || !expected.entryKeys().equals(paid.entryKeys())
+        || !expected.requiredUnitKeys().equals(paid.requiredUnitKeys())
+        || !expected.sharedContextUnitKeys().equals(paid.sharedContextUnitKeys())
+        || !expected.scope().equals(paid.scope())) return false;
+    var current = expected.readingPacket();
+    var input = codec.parseCanonical(current.modelInputJson());
+    if (input.has("boundaryCalls") || input.has("boundaryCallFields")) return false;
+    // Credit only the body actually reviewed. A new encoding cannot confer reviewed status on its extra fields.
+    return ActivityReadingCoordinator.compactBoundaryCallRows(current, codec).equals(paid.readingPacket());
+  }
+
+  private static ActivityEntryCoverage cumulativeEntryCoverage(
+      CodeReadingMaterialSet.EntryCoverage source,
+      ActivityEntryCoverage baseline,
+      Map<String, ActivityPacketCompletion> byPacket,
+      List<ReviewedActivity> activities,
+      UnexplainedActivityEntry unexplained,
+      boolean additionalSubstantiveGap) {
+    if (activities.stream().anyMatch(activity -> !source.packetIds().contains(activity.materialId()))
+        || (unexplained != null && !source.packetIds().contains(unexplained.materialId()))) {
+      throw sourceInvalid();
+    }
+    String entryId = source.entryId();
+    if (activities.isEmpty()) {
+      String reason = unexplained == null ? baseline.reasonCode() : "MODEL_NOT_EXPLAINED";
+      return new ActivityEntryCoverage(entryId, "NOT_ANALYZED", List.of(),
+          reason == null ? "ACTIVITY_READING_INCOMPLETE" : reason);
+    }
+    if (unexplained != null && !independentUnexplained(
+        byPacket.get(unexplained.materialId()), activities)) {
+      // The public contract cannot represent two independent dispositions of this entry.
+      // Keep the original published inputs intact and refuse this incompatible cumulative view.
+      throw new IllegalArgumentException("ACTIVITY_CUMULATIVE_UNEXPLAINED_CONFLICT");
+    }
+    boolean incomplete = unexplained != null || source.packetIds().stream().map(byPacket::get)
+        .flatMap(packet -> packet.incompleteScopes().stream())
+        .anyMatch(scope -> scope.entryIds().contains(entryId));
+    boolean substantiveGap = additionalSubstantiveGap
+        || "ANALYZED_WITH_GAPS".equals(baseline.disposition()) && baseline.reasonCode() == null
+        || source.status() == CodeReadingMaterialSet.CoverageStatus.COLLECTED_WITH_LIMITATIONS;
+    return new ActivityEntryCoverage(entryId,
+        incomplete || substantiveGap ? "ANALYZED_WITH_GAPS" : "ANALYZED",
+        activities.stream().map(ReviewedActivity::activityId).toList(),
+        incomplete ? "ACTIVITY_READING_INCOMPLETE" : null);
+  }
+
+  private static boolean independentUnexplained(
+      ActivityPacketCompletion completion, List<ReviewedActivity> activities) {
+    return completion.completedSliceKeys().stream()
+        .anyMatch(key -> activities.stream().noneMatch(activity -> key.equals(activity.sliceKey())))
+        && activities.stream().allMatch(activity ->
+            "CODE_READING_MATERIALS".equals(activity.materialSource())
+                && completion.packetId().equals(activity.materialId())
+                && activity.sliceKey() != null
+                && completion.requiredSliceKeys().contains(activity.sliceKey())
+                && (completion.completedSliceKeys().contains(activity.sliceKey())
+                    || completion.incompleteScopes().stream().anyMatch(scope ->
+                        activity.sliceKey().equals(scope.sliceKey())
+                            && scope.entryIds().containsAll(activity.entryIds()))));
+  }
+
+  private static <T> void putIdentical(Map<String, T> values, String key, T value) {
+    T previous = values.putIfAbsent(key, value);
+    if (previous != null && !previous.equals(value)) {
+      throw new IllegalArgumentException("ACTIVITY_CUMULATIVE_RESULT_CONFLICT");
+    }
+  }
+
+  /** A recovered slice is independently rederived and checked against its private result. */
+  static void requireRecoveredReview(
+      PrivateModelJobResultStore results, String jobKey, ObjectNode rederived) {
+    ObjectNode saved =
+        results.readReviewedResult(jobKey)
+            .orElseThrow(ActivityHistoricalReuseResolver::provenanceInvalid);
+    if (!rederived.equals(saved)) {
+      throw provenanceInvalid();
+    }
   }
 
   ActivityExplanationResult resolve(
@@ -490,12 +916,7 @@ final class ActivityHistoricalReuseResolver {
   }
 
   private boolean matchesScopedPacketRequest(ActivityReadingPlan.Slice slice, StagePair pair) {
-    ObjectNode expectedDraftInput = JSON.createObjectNode();
-    expectedDraftInput.set(
-        "readingPacket", canonicalJson.parseCanonical(slice.readingPacket().modelInputJson()));
-    ObjectNode expectedScope = expectedDraftInput.putObject("interpretationScope");
-    expectedScope.put("sliceKey", slice.sliceKey());
-    expectedScope.put("scope", slice.scope());
+    ObjectNode expectedDraftInput = scopedDraftInput(slice);
     ObjectNode draftInput = requiredObject(pair.draft().request(), "input");
     ObjectNode reviewInput = requiredObject(pair.review().request(), "input");
     if (draftInput.size() == 1
@@ -516,6 +937,16 @@ final class ActivityHistoricalReuseResolver {
             .path("interpretationScope")
             .equals(reviewInput.path("interpretationScope"))
         && pair.draft().success().path("response").equals(reviewInput.path("actualDraft"));
+  }
+
+  private ObjectNode scopedDraftInput(ActivityReadingPlan.Slice slice) {
+    ObjectNode expected = JSON.createObjectNode();
+    expected.set(
+        "readingPacket", canonicalJson.parseCanonical(slice.readingPacket().modelInputJson()));
+    expected.putObject("interpretationScope")
+        .put("sliceKey", slice.sliceKey())
+        .put("scope", slice.scope());
+    return expected;
   }
 
   private ActivityReadingPlan.Slice matchingSlice(
@@ -760,6 +1191,7 @@ final class ActivityHistoricalReuseResolver {
     requireAttemptIdentity(responseEvent, jobKey, stageKey, attemptOrdinal);
     requireAttemptIdentity(validation, jobKey, stageKey, attemptOrdinal);
     requireAttemptIdentity(outcome, jobKey, stageKey, attemptOrdinal);
+    ImmutableBytes rawResponse = responseBytes(responseEvent);
     if (!"model-job-stage-request-v1".equals(requiredText(request, "schemaVersion"))
         || !"model-job-stage-started-v1".equals(requiredText(started, "schemaVersion"))
         || !"model-job-stage-response-v1".equals(requiredText(responseEvent, "schemaVersion"))
@@ -778,11 +1210,11 @@ final class ActivityHistoricalReuseResolver {
         || !"SUCCESS".equals(requiredText(outcome, "status"))
         || !outcome.path("requestStarted").asBoolean(false)
         || !outcome.path("requestEnded").asBoolean(false)
-        || !response.equals(responseFrom(responseEvent))
+        || !response.equals(responseFrom(rawResponse))
         || !runtimeIdentity.equals(requiredObject(responseEvent, "runtimeIdentity"))) {
       throw provenanceInvalid();
     }
-    return new StageProvenance(success, request);
+    return new StageProvenance(success, request, rawResponse);
   }
 
   private void requireDirectPacketRequest(
@@ -917,11 +1349,17 @@ final class ActivityHistoricalReuseResolver {
         && "REVIEW/success.json".equals(requiredText(successes, "REVIEW"));
   }
 
-  private JsonNode responseFrom(ObjectNode responseEvent) {
+  private static ImmutableBytes responseBytes(ObjectNode responseEvent) {
     try {
-      String encoded = requiredText(responseEvent, "responseBase64");
-      return canonicalJson.parseCanonical(
-          ImmutableBytes.copyOf(Base64.getDecoder().decode(encoded)));
+      return ImmutableBytes.copyOf(Base64.getDecoder().decode(requiredText(responseEvent, "responseBase64")));
+    } catch (IllegalArgumentException invalid) {
+      throw provenanceInvalid(invalid);
+    }
+  }
+
+  private JsonNode responseFrom(ImmutableBytes rawResponse) {
+    try {
+      return canonicalJson.parseCanonical(rawResponse);
     } catch (IllegalArgumentException invalid) {
       throw provenanceInvalid(invalid);
     }
@@ -968,7 +1406,7 @@ final class ActivityHistoricalReuseResolver {
     return new IllegalArgumentException("ACTIVITY_HISTORICAL_REUSE_PROVENANCE_INVALID", cause);
   }
 
-  private record StageProvenance(ObjectNode success, ObjectNode request) {}
+  private record StageProvenance(ObjectNode success, ObjectNode request, ImmutableBytes rawResponse) {}
 
   private record StagePair(StageProvenance draft, StageProvenance review) {}
 

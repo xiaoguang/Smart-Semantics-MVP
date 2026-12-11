@@ -215,6 +215,124 @@ final class OntologyDirectedHydrationTest {
   private static final String SHA = sha(JAVA.getBytes(StandardCharsets.UTF_8));
 
   @Test
+  void sharedDirectoryMatchesFreshHydrationAndIsolatesTwoEntries() throws Exception {
+    F f = new F(SNAPSHOT);
+    OntologySourceSupport support = f.support(f.persistence);
+    ObjectNode first = f.entry("entry-one", List.of("neutral.ReservationService#remaining()"),
+        List.<String[]>of(c("count", COUNT, "neutral.ReservationService#remaining()", "METHOD")), false);
+    ObjectNode second = f.entry("entry-two", List.of(INVOICE_TOTAL),
+        List.<String[]>of(c("invoice", TOTAL_QUANTITY, INVOICE_TOTAL, "METHOD")), false);
+    OntologyEvidenceHydrator hydrator = new OntologyEvidenceHydrator();
+    var expectedFirst = hydrator.hydrate(first, support);
+    var expectedSecond = hydrator.hydrate(second, support);
+    assertThat(expectedFirst.entry()).isNotEqualTo(expectedSecond.entry());
+    assertThat(candidateMethodKeys(expectedFirst.entry())).contains(COUNT);
+    assertThat(candidateMethodKeys(expectedSecond.entry())).contains(TOTAL_QUANTITY).doesNotContain(UNBOUND_QUANTITY);
+    Object directory = sharedDirectory(support);
+
+    var actualFirst = hydrateWithDirectory(hydrator, first, support, directory);
+    var actualSecond = hydrateWithDirectory(hydrator, second, support, directory);
+    assertThat(actualFirst.entry()).isEqualTo(expectedFirst.entry());
+    assertThat(actualFirst.gaps()).isEqualTo(expectedFirst.gaps());
+    assertThat(actualSecond.entry()).isEqualTo(expectedSecond.entry());
+    assertThat(actualSecond.gaps()).isEqualTo(expectedSecond.gaps());
+    actualFirst.entry().with("java").withArray("methods").removeAll();
+    first.put("callerMutation", true);
+    assertThat(hydrateWithDirectory(hydrator, second, support, directory).entry())
+        .isEqualTo(expectedSecond.entry());
+    assertThat(hydrateWithDirectory(hydrator, second, support, directory).gaps())
+        .isEqualTo(expectedSecond.gaps());
+  }
+
+  @Test
+  void sharedDirectoryRejectsDifferentSupportEvenWithTheSameSnapshot() throws Exception {
+    F f = new F(SNAPSHOT);
+    OntologySourceSupport withPersistence = f.support(f.persistence);
+    OntologySourceSupport withoutPersistence = f.support(null);
+    Object directory = sharedDirectory(withPersistence);
+    ObjectNode entry = f.entry("entry-one", List.of(INVOICE_TOTAL),
+        List.<String[]>of(c("invoice", TOTAL_QUANTITY, INVOICE_TOTAL, "METHOD")), false);
+
+    assertThatThrownBy(() -> hydrateWithDirectory(new OntologyEvidenceHydrator(), entry,
+        withoutPersistence, directory)).isInstanceOf(IllegalArgumentException.class);
+    assertThat(new OntologyEvidenceHydrator().hydrate(entry, withoutPersistence)).isNotNull();
+  }
+
+  @Test
+  void preparationWithoutJavaDoesNotBuildAnUnusedMalformedDirectory() {
+    F f = new F(SNAPSHOT);
+    List<JavaDeclarationCatalog.TypeDeclaration> types = new ArrayList<>(f.catalog.types());
+    for (int i = 0; i < types.size(); i++) {
+      var type = types.get(i);
+      if ("neutral.InvoiceQuantityMapper".equals(type.qualifiedName())) {
+        types.set(i, new JavaDeclarationCatalog.TypeDeclaration(type.sourcePath(), type.sourceRange(),
+            null, type.kind(), type.annotationKeys(), type.fieldKeys(), type.methodKeys(), type.supertypeTexts()));
+      }
+    }
+    var catalog = new JavaDeclarationCatalog(f.catalog.snapshotId(), f.catalog.files(), types,
+        f.catalog.methods(), f.catalog.annotations(), f.catalog.fields(), f.catalog.fileDiagnostics());
+    OntologySourceSupport support = new OntologySourceSupport(f.basis, catalog, f.sources, f.persistence);
+    ObjectNode entry = f.entry("no-java", List.of(), List.of(), false);
+    entry.remove("java");
+
+    assertThat(new OntologyEvidenceHydrator().hydrate(entry, support).entry()).isEqualTo(entry);
+    OntologyUseMaterials prepared = new OntologyUseMaterialPreparer(null)
+        .prepare(f.corpus(entry).withSourceSupport(support));
+    assertThat(prepared.sourceMap().path("originalEntries").get(0).path("originalEvidence"))
+        .isEqualTo(entry);
+  }
+
+  @Test
+  void sharedDirectoryOwnsImmutableCatalogCollections() throws Exception {
+    F f = new F(SNAPSHOT);
+    Object directory = sharedDirectory(f.support(f.persistence));
+    int checked = 0;
+    for (var field : directory.getClass().getDeclaredFields()) {
+      field.setAccessible(true);
+      Object value = field.get(directory);
+      if (value instanceof Map<?, ?> map) {
+        checked++;
+        assertThatThrownBy(map::clear).isInstanceOf(UnsupportedOperationException.class);
+        for (Object element : map.values())
+          if (element instanceof List<?> list)
+            assertThatThrownBy(list::clear).isInstanceOf(UnsupportedOperationException.class);
+      } else if (value instanceof Set<?> set) {
+        checked++;
+        assertThatThrownBy(set::clear).isInstanceOf(UnsupportedOperationException.class);
+      } else if (value instanceof List<?> list) {
+        checked++;
+        assertThatThrownBy(list::clear).isInstanceOf(UnsupportedOperationException.class);
+      }
+    }
+    assertThat(checked).isGreaterThan(0);
+  }
+
+  private static Object sharedDirectory(OntologySourceSupport support) throws Exception {
+    var build = java.util.Arrays.stream(OntologyEvidenceHydrator.class.getDeclaredMethods())
+        .filter(method -> method.getName().equals("buildIndex")
+            && java.util.Arrays.equals(method.getParameterTypes(), new Class<?>[] {OntologySourceSupport.class}))
+        .findFirst();
+    assertThat(build).as("one support-bound hydration directory can be reused within preparation").isPresent();
+    var method = build.orElseThrow();
+    method.setAccessible(true);
+    return method.invoke(null, support);
+  }
+
+  private static OntologyEvidenceHydrator.Result hydrateWithDirectory(
+      OntologyEvidenceHydrator hydrator, ObjectNode entry, OntologySourceSupport support, Object directory)
+      throws Exception {
+    var method = OntologyEvidenceHydrator.class.getDeclaredMethod(
+        "hydrate", JsonNode.class, OntologySourceSupport.class, directory.getClass());
+    method.setAccessible(true);
+    try {
+      return (OntologyEvidenceHydrator.Result) method.invoke(hydrator, entry, support, directory);
+    } catch (java.lang.reflect.InvocationTargetException failure) {
+      if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
+      throw failure;
+    }
+  }
+
+  @Test
   void restoresExactQualifiedDeclarationAndPreservesConflict() {
     F f = new F(SNAPSHOT);
     OntologyEvidenceCorpus corpus =

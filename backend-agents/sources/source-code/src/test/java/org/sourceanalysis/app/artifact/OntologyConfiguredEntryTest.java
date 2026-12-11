@@ -403,6 +403,14 @@ class OntologyConfiguredEntryTest {
       return create(root, true, false, true);
     }
 
+    static ConfigFixture createCompleteWithDistinctFrontendFallback(Path root) throws Exception {
+      return create(root, true, false, true, PROFILE, 3, true);
+    }
+
+    static ConfigFixture createCompleteWithThreeSharedBackendEntries(Path root) throws Exception {
+      return create(root, true, false, false, PROFILE, 3);
+    }
+
     static ConfigFixture createCompleteFrontend(Path root) throws Exception {
       return create(root, true, true);
     }
@@ -429,6 +437,17 @@ class OntologyConfiguredEntryTest {
         boolean distinctBackendEntry,
         OntologyProfile profile)
         throws Exception {
+      return create(root, completeSource, completeFrontend, distinctBackendEntry, profile,
+          distinctBackendEntry ? 3 : 2);
+    }
+
+    private static ConfigFixture create(Path root, boolean completeSource, boolean completeFrontend,
+        boolean distinctBackendEntry, OntologyProfile profile, int entryCount) throws Exception {
+      return create(root, completeSource, completeFrontend, distinctBackendEntry, profile, entryCount, false);
+    }
+
+    private static ConfigFixture create(Path root, boolean completeSource, boolean completeFrontend,
+        boolean distinctBackendEntry, OntologyProfile profile, int entryCount, boolean frontendFallback) throws Exception {
       Files.createDirectories(root);
       Path runStore = Files.createDirectories(root.resolve("run-store"));
       Path sourceArchive = Files.createDirectories(root.resolve("prepared-source-archive"));
@@ -449,7 +468,6 @@ class OntologyConfiguredEntryTest {
       OntologyT10CanonicalStoreContractTest.Step05Fixture step05;
       Map<String, byte[]> frozenSources =
           completeSource ? completeSourceFiles(completeFrontend, distinctBackendEntry) : null;
-      int entryCount = distinctBackendEntry ? 3 : 2;
 
       try (RunStoreHandle handle = RunStoreBootstrap.openForTest(runStore)) {
         CanonicalModuleArtifactStore modules =
@@ -470,7 +488,7 @@ class OntologyConfiguredEntryTest {
                     basis,
                     entryCount,
                     completeEntryPayloads(
-                        policies, basis, frozenSources, entryCount, distinctBackendEntry))
+                        policies, basis, frozenSources, entryCount, distinctBackendEntry, frontendFallback))
                 : OntologyT10CanonicalStoreContractTest.frozenStep05(
                     modules, steps, controls, policies, basis);
       }
@@ -673,7 +691,8 @@ class OntologyConfiguredEntryTest {
         org.sourceanalysis.app.runtime.SelectedSourceBasis basis,
         Map<String, byte[]> sourceFiles,
         int entryCount,
-        boolean includeDistinctBackendEntry)
+        boolean includeDistinctBackendEntry,
+        boolean frontendFallback)
         throws Exception {
       List<String> entryIds = EntryEvidenceCanonicalStoreContractTest.entryIds(entryCount);
       List<CanonicalModulePayload> ordinary =
@@ -692,6 +711,10 @@ class OntologyConfiguredEntryTest {
         boolean distinctEntry =
             includeDistinctBackendEntry && entryId.equals(entryIds.get(entryIds.size() - 1));
         completeEntry(body, sourceFiles, distinctEntry);
+        if (frontendFallback && distinctEntry) {
+          // The complete saved page is an eligible FILE_FALLBACK without technical source recovery.
+          ((ObjectNode) body.at("/frontend/units/0")).put("sourceUnitKind", "FILE_FALLBACK");
+        }
         complete.add(
             OntologyT10CanonicalStoreContractTest.standalonePayload(
                 policies,

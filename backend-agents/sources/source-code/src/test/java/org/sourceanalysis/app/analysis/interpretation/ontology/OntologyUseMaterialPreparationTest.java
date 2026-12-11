@@ -191,6 +191,34 @@ class OntologyUseMaterialPreparationTest {
   }
 
   @Test
+  void savedFrontendKeepsPageMembershipWithoutRelabellingInstancesOrWeakeningNativeChecks() {
+    ObjectNode entry = frontendEntry("saved-page-membership");
+    entry.put("schemaVersion", OntologyMaterialAdapter.SAVED_FRONTEND_ENTRY_SCHEMA);
+    ObjectNode frontend = entry.with("frontend");
+    ObjectNode candidate = (ObjectNode) frontend.withArray("candidateRequestUses").get(0);
+    String requestId = candidate.at("/request/requestId").asText();
+    ObjectNode context = frontend.withArray("pageContexts").addObject()
+        .put("contextId", "saved-page").put("pagePath", PAGE_PATH)
+        .put("sourceSha256", candidate.at("/request/sourceSha256").asText())
+        .put("instanceKey", "ReservationPage#selection");
+    context.putArray("requestIds").add(requestId).add("another-entry-request");
+    context.putArray("sourceUnits");context.putArray("observations");context.putArray("requestConditions");
+    candidate.withArray("pageContexts").add("saved-page");
+    var preparer = new OntologyUseMaterialPreparer(actualProjectionSyntaxTool());
+    var saved = preparer.prepareSourceAlignedV2(new OntologyEvidenceCorpus(SOURCE_KEY, Map.of("saved-page-membership", entry)));
+    assertThat(saved.input().path("technicalGaps").toString()).doesNotContain("REQUEST_PAGE_IDENTITY_MISMATCH");
+    assertThat(saved.organizationReceipt().toString()).contains("SAVED_PAGE_REQUEST_MEMBERSHIP");
+    assertThat(context.path("instanceKey").asText()).isEqualTo("ReservationPage#selection");
+    entry.put("schemaVersion", "entry-evidence-v2");
+    var modern = preparer.prepareSourceAlignedV2(new OntologyEvidenceCorpus(SOURCE_KEY, Map.of("saved-page-membership", entry)));
+    assertThat(modern.input().path("technicalGaps").toString()).contains("REQUEST_PAGE_IDENTITY_MISMATCH");
+    entry.put("schemaVersion", OntologyMaterialAdapter.SAVED_FRONTEND_ENTRY_SCHEMA);
+    context.put("pagePath", "other/Page.vue");
+    var wrongPage = preparer.prepareSourceAlignedV2(new OntologyEvidenceCorpus(SOURCE_KEY, Map.of("saved-page-membership", entry)));
+    assertThat(wrongPage.input().path("technicalGaps").toString()).contains("REQUEST_PAGE_IDENTITY_MISMATCH");
+  }
+
+  @Test
   void v2ConfirmedRequestsWithMissingOrWrongPageIdentityProduceLocatedGaps() {
     ObjectNode entry = frontendEntry("invalid-confirmed-request-entry");
     entry.put("schemaVersion", "entry-evidence-v2");

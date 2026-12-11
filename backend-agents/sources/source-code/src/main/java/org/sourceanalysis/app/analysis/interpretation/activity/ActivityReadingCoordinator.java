@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import org.sourceanalysis.app.adapter.provider.StructuredModelProvider;
 import org.sourceanalysis.app.adapter.provider.StructuredModelProviderFailure;
@@ -34,6 +35,13 @@ public final class ActivityReadingCoordinator {
       """
       {"type":"object","additionalProperties":false,"required":["requestedNavigationPages","requestedUnitKeys","slices","unknowns","finalSliceKeys","supersededSlices","finishReading"],"properties":{"requestedNavigationPages":{"type":"array","items":{"type":"string"}},"requestedUnitKeys":{"type":"array","items":{"type":"string"}},"slices":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["sliceKey","entryKeys","requiredUnitKeys","sharedContextUnitKeys","scope"],"properties":{"sliceKey":{"type":"string"},"entryKeys":{"type":"array","items":{"type":"string"}},"requiredUnitKeys":{"type":"array","items":{"type":"string"}},"sharedContextUnitKeys":{"type":"array","items":{"type":"string"}},"scope":{"type":"string"}}}},"unknowns":{"type":"array","items":{"type":"string"}},"finalSliceKeys":{"type":"array","items":{"type":"string"}},"supersededSlices":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["sliceKey","replacementSliceKeys","reason"],"properties":{"sliceKey":{"type":"string"},"replacementSliceKeys":{"type":"array","items":{"type":"string"}},"reason":{"type":"string"}}}},"finishReading":{"type":"boolean"}}}
       """;
+  private static final ImmutableBytes CONTINUATION_RESPONSE_SCHEMA =
+      ImmutableBytes.copyOf(
+          RESPONSE_SCHEMA
+              .replace(
+                  "\"requiredUnitKeys\":{\"type\":\"array\",\"items\"",
+                  "\"requiredUnitKeys\":{\"type\":\"array\",\"minItems\":1,\"items\"")
+              .getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
   private final StructuredModelProvider provider;
   private final ActivityRetryProfile retryProfile;
@@ -230,9 +238,599 @@ public final class ActivityReadingCoordinator {
     return reopenSaved(view, profile, saved, canonicalJson, this);
   }
 
+  /** The next unfinished selection and the exact preceding contract used by the journal. */
+  public static final class PreparedSelection {
+    private final StructuredModelRequest previousRequest;
+    private final StructuredModelRequest request;
+    private final int recoveredDecisions;
+    private final String previousOutcome;
+    private final Function<ImmutableBytes, SelectionAdvance> apply;
+
+    private PreparedSelection(StructuredModelRequest previousRequest, StructuredModelRequest request,
+        int recoveredDecisions, String previousOutcome, Function<ImmutableBytes, SelectionAdvance> apply) {
+      this.previousRequest = previousRequest;
+      this.request = request;
+      this.recoveredDecisions = recoveredDecisions;
+      this.previousOutcome = previousOutcome;
+      this.apply = apply;
+    }
+
+    public StructuredModelRequest previousRequest() { return previousRequest; }
+    public StructuredModelRequest request() { return request; }
+    public int recoveredDecisions() { return recoveredDecisions; }
+    public String previousOutcome() { return previousOutcome; }
+    public ObjectNode applyAnswer(ImmutableBytes response) { return advance(response).plan().toPrivateRecord(); }
+    public SelectionAdvance advance(ImmutableBytes response) { return apply.apply(response); }
+  }
+
+  public enum NextSelectionBodyOrder { SOURCE_ORDER, REQUESTED_MISSING_FIRST }
+
+  private record ProspectiveSelectionBudget(ActivityReadingProfile profile, ModelJobCapacityProfile provider) {}
+
+  /** A verified selection decision and the bounded next step, if the saved decision left one open. */
+  public static final class SelectionAdvance {
+    private final ActivityReadingPlan plan;
+    private final BiFunction<NextSelectionBodyOrder, ProspectiveSelectionBudget, PreparedSelection> following;
+
+    private SelectionAdvance(ActivityReadingPlan plan,
+        BiFunction<NextSelectionBodyOrder, ProspectiveSelectionBudget, PreparedSelection> following) {
+      this.plan = plan;
+      this.following = following;
+    }
+
+    public ActivityReadingPlan plan() { return plan; }
+
+    public PreparedSelection next() {
+      return next(NextSelectionBodyOrder.SOURCE_ORDER);
+    }
+
+    public PreparedSelection next(NextSelectionBodyOrder order) {
+      return next(order, null);
+    }
+
+    /** Applies a different input bound only to the next already authorized slot. */
+    public PreparedSelection next(NextSelectionBodyOrder order, ActivityReadingProfile prospectiveProfile,
+        ModelJobCapacityProfile prospectiveCapacity) {
+      return next(order, new ProspectiveSelectionBudget(
+          Objects.requireNonNull(prospectiveProfile, "prospective reading profile"), prospectiveCapacity));
+    }
+
+    private PreparedSelection next(NextSelectionBodyOrder order, ProspectiveSelectionBudget prospective) {
+      if (following == null) {
+        throw new ActivityExplanationException("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+      }
+      return following.apply(Objects.requireNonNull(order, "body order"), prospective);
+    }
+  }
+
+  private record ContinuationReading(ActivityMaterialView view, ObjectNode full, Set<String> entryMethods,
+      LinkedHashMap<String, JsonNode> units, List<List<JsonNode>> pages, ActivityReadingProfile history,
+      ActivityReadingProfile current, PrivateModelJobResultStore original, String originalJob,
+      boolean historicalIncludesEntries) {}
+
+  /** Authenticates the successful prefix and prepares only the first unresolved decision. */
+  public static PreparedSelection prepareNextSelection(
+      ActivityMaterialView view, ActivityReadingProfile history, ActivityReadingProfile current,
+      ActivityRetryProfile historicalRetry, PrivateModelJobResultStore original, String originalJob,
+      ModelJobCapacityProfile currentCapacity) {
+    return prepareNextSelection(view, history, current, historicalRetry, original, originalJob,
+        currentCapacity, NextSelectionBodyOrder.SOURCE_ORDER);
+  }
+
+  public static PreparedSelection prepareNextSelection(
+      ActivityMaterialView view, ActivityReadingProfile history, ActivityReadingProfile current,
+      ActivityRetryProfile historicalRetry, PrivateModelJobResultStore original, String originalJob,
+      ModelJobCapacityProfile currentCapacity, NextSelectionBodyOrder order) {
+    var coordinator = new ActivityReadingCoordinator(request -> {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_PROVIDER_DENIED");
+    }, historicalRetry, null, null, currentCapacity);
+    return coordinator.recoverSelectionPrefix(view, history, current, original, originalJob,
+        Objects.requireNonNull(order, "body order"), null);
+  }
+
+  private record CapacityRepartition(String sliceKey, ActivityReadingPlan historical,
+      RequestedSlice definition) {}
+
+  /** Prepares one explicit selection for a frozen final scope with a saved capacity gap. */
+  public static PreparedSelection prepareClosedScopeSelection(
+      ActivityMaterialView view, ActivityReadingProfile history, ActivityReadingProfile current,
+      ActivityRetryProfile historicalRetry, PrivateModelJobResultStore original, String originalJob,
+      ModelJobCapacityProfile currentCapacity, String sliceKey) {
+    var coordinator = new ActivityReadingCoordinator(request -> {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_PROVIDER_DENIED");
+    }, historicalRetry, null, null, currentCapacity);
+    var saved = original.readActivityReadingPlan(originalJob)
+        .orElseThrow(() -> new ActivityExplanationException("ACTIVITY_CONTINUATION_ORIGINAL_PLAN_MISSING"));
+    if (!saved.path("finishReading").asBoolean() || saved.path("remainingNavigationPages").asInt(-1) != 0
+        || !strings(saved.path("finalSliceKeys"), "final slices").contains(sliceKey)
+        || strings(saved.path("currentOpenScopeIssues"), "scope issues").stream()
+            .noneMatch(issue -> issue.startsWith("INPUT_CAPACITY_EXCEEDED:" + sliceKey + ":"))) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_CAPACITY_SCOPE_UNPROVEN");
+    }
+    return coordinator.recoverSelectionPrefix(view, history, current, original, originalJob,
+        NextSelectionBodyOrder.SOURCE_ORDER, new CapacityRepartition(sliceKey,
+            coordinator.reopen(view, history, saved), null));
+  }
+
+  private PreparedSelection recoverSelectionPrefix(
+      ActivityMaterialView view, ActivityReadingProfile history, ActivityReadingProfile current,
+      PrivateModelJobResultStore original, String originalJob, NextSelectionBodyOrder order,
+      CapacityRepartition repartition) {
+    ObjectNode full = requireObject(canonicalJson.parseCanonical(
+        new ActivityMaterialProjector().materialize(view).modelInputJson()));
+    Set<String> entryMethods = entryMethodRefs(full);
+    LinkedHashMap<String, JsonNode> knownUnits = units(full, entryMethods);
+    List<List<JsonNode>> historicalPages = pages(full, knownUnits, history, canonicalJson);
+    Set<String> selected = new LinkedHashSet<>(entryMethods);
+    List<String> unknowns = new ArrayList<>();
+    List<ObjectNode> decisions = new ArrayList<>();
+    List<String> shown = new ArrayList<>();
+    ReadingScopeState state = ReadingScopeState.empty();
+    Boolean historicalIncludesEntries = null;
+    StructuredModelRequest lastAcceptedRequest = null;
+    boolean lastAcceptedWasSelection = false;
+    int finalPosition = Math.min(history.maxNavigationPages(), historicalPages.size())
+        + history.maxReadingRounds();
+    int position = 0;
+    for (; position < finalPosition && !state.finishReading(); position++) {
+      boolean navigation = position < historicalPages.size();
+      if (navigation && position >= history.maxNavigationPages()) break;
+      String stage = navigation ? "page-" + (position + 1) : "selection";
+      String stageKey = "READING_" + stage + "_" + position;
+      int pageIndex = navigation ? position : -1;
+      boolean includesEntries = !Boolean.FALSE.equals(historicalIncludesEntries);
+      ObjectNode historicalInput = historicalSelectionInput(view, full, historicalPages,
+          pageIndex, selected, state, unknowns, history, includesEntries);
+      ObjectNode accepted = null;
+      StructuredModelRequest previous = historicalSelectionRequest(view, history, stage, position, 1,
+          historicalInput);
+      String previousOutcome = "NOT_STARTED";
+      for (int attempt = 1; attempt <= retryProfile.maxAttempts("READING_PLAN"); attempt++) {
+        var event = original.readStageAttemptRecord(originalJob, stageKey, attempt, "request");
+        if (event.isEmpty()) break;
+        previous = historicalSelectionRequest(view, history, stage, position, attempt, historicalInput);
+        ImmutableBytes savedEvent = canonicalJson.encodeCanonical(event.get());
+        if (!savedEvent.equals(canonicalJson.encodeCanonical(requestEvent(view, previous, attempt)))) {
+          if (historicalIncludesEntries != null) {
+            throw new ActivityExplanationException("ACTIVITY_CONTINUATION_HISTORICAL_REQUEST_MISMATCH");
+          }
+          // Older v2 requests carried entry keys without the entry table. Rebuild the entire
+          // event before accepting that representation for this historical request sequence.
+          historicalInput = historicalSelectionInput(view, full, historicalPages,
+              pageIndex, selected, state, unknowns, history, false);
+          previous = historicalSelectionRequest(view, history, stage, position, attempt, historicalInput);
+          if (!savedEvent.equals(canonicalJson.encodeCanonical(requestEvent(view, previous, attempt)))) {
+            throw new ActivityExplanationException("ACTIVITY_CONTINUATION_HISTORICAL_REQUEST_MISMATCH");
+          }
+          includesEntries = false;
+        }
+        historicalIncludesEntries = includesEntries;
+        var started = original.readStageAttemptRecord(originalJob, stageKey, attempt, "started");
+        if (started.isPresent()
+            && !started.get().equals(attemptEvent("STARTED", attempt, null))) {
+          throw new ActivityExplanationException("ACTIVITY_CONTINUATION_HISTORICAL_PHASE_MISMATCH");
+        }
+        var outcome = original.readStageAttemptRecord(originalJob, stageKey, attempt, "outcome");
+        previousOutcome = outcome.map(item -> item.path("status").asText()).orElse("STARTED_NO_TERMINAL");
+        if ("SUCCESS".equals(previousOutcome)) {
+          if (started.isEmpty() || !outcome.orElseThrow().equals(attemptEvent("SUCCESS", attempt, null))
+              || !original.readStageAttemptRecord(originalJob, stageKey, attempt, "validation")
+                  .filter(eventValue -> "VALID".equals(eventValue.path("status").asText())
+                      && eventValue.path("attemptOrdinal").asInt(-1)
+                          == outcome.orElseThrow().path("attemptOrdinal").asInt(-2))
+                  .isPresent()) {
+            throw new ActivityExplanationException("ACTIVITY_CONTINUATION_HISTORICAL_PHASE_MISMATCH");
+          }
+          ObjectNode response = original.readStageAttemptRecord(originalJob, stageKey, attempt, "response")
+              .orElseThrow(() -> new ActivityExplanationException("ACTIVITY_CONTINUATION_HISTORICAL_RAW_MISSING"));
+          ImmutableBytes raw = ImmutableBytes.copyOf(Base64.getDecoder().decode(response.path("responseBase64").asText()));
+          if (raw.size() > history.maxModelOutputBytes() || !response.equals(responseEvent(raw, attempt))) {
+            throw new ActivityExplanationException("ACTIVITY_CONTINUATION_HISTORICAL_RAW_MISMATCH");
+          }
+          accepted = requireObject(canonicalJson.parseStrictJson(raw));
+          if (!hasScopeLifecycleDecisionFields(accepted)) {
+            throw new ActivityExplanationException("ACTIVITY_CONTINUATION_HISTORICAL_PHASE_MISMATCH");
+          }
+          break;
+        }
+        if (!"FAILED".equals(previousOutcome)) break;
+      }
+      if (accepted == null) {
+        if (repartition != null) {
+          throw new ActivityExplanationException("ACTIVITY_CONTINUATION_CAPACITY_SCOPE_UNPROVEN");
+        }
+        if (decisions.isEmpty()) {
+          throw new ActivityExplanationException("ACTIVITY_CONTINUATION_AUTHENTICATED_PREFIX_MISSING");
+        }
+        List<String> prioritizedUnits = List.of();
+        if (order == NextSelectionBodyOrder.REQUESTED_MISSING_FIRST) {
+          if (navigation || !lastAcceptedWasSelection) {
+            throw new ActivityExplanationException("ACTIVITY_CONTINUATION_REQUESTED_BODIES_UNAVAILABLE");
+          }
+          Set<String> presented = presentedActivityBodyRefs(
+              canonicalJson.parseCanonical(lastAcceptedRequest.untrustedInputJson()));
+          prioritizedUnits = missingRequestedBodies(decisions.get(decisions.size() - 1), presented);
+        }
+        return prepareUnfinishedSelection(
+            new ContinuationReading(view, full, entryMethods, knownUnits, historicalPages, history,
+                current, original, originalJob, includesEntries),
+            selected, state, unknowns, decisions, shown, stage, position, previous, previousOutcome, 0,
+            prioritizedUnits);
+      }
+      DecisionApplication applied = validateDecision(accepted, full, knownUnits, selected,
+          state, historicalPages, history);
+      selected = new LinkedHashSet<>(applied.selected());
+      state = applied.scopeState();
+      unknowns.addAll(strings(accepted.path("unknowns"), "reading unknowns"));
+      decisions.add(accepted);
+      lastAcceptedRequest = previous;
+      lastAcceptedWasSelection = !navigation;
+      if (navigation) shown.add(stage);
+      evaluateCurrentScopes(view, full, entryMethods, selected, state, unknowns, history);
+    }
+    if (repartition != null && state.finishReading() && lastAcceptedRequest != null
+        && shown.equals(repartition.historical().navigationPages())
+        && canonicalJson.encodeCanonical(JsonNodeFactory.instance.arrayNode().addAll(decisions))
+            .equals(canonicalJson.encodeCanonical(repartition.historical().toPrivateRecord().path("decisions")))) {
+      String key = repartition.sliceKey();
+      RequestedSlice definition = state.definedSlices().stream().filter(slice -> key.equals(slice.sliceKey()))
+          .findFirst().orElseThrow(() -> new ActivityExplanationException("ACTIVITY_CONTINUATION_CAPACITY_SCOPE_UNPROVEN"));
+      var focus = new CapacityRepartition(key, repartition.historical(), definition);
+      var priority = new ArrayList<>(definition.requiredUnitKeys());
+      priority.addAll(definition.sharedContextUnitKeys());
+      return prepareUnfinishedSelection(
+          new ContinuationReading(view, full, entryMethods, knownUnits, historicalPages, history, current,
+              original, originalJob, !Boolean.FALSE.equals(historicalIncludesEntries)),
+          selected, state, unknowns, decisions, shown, "selection", position, lastAcceptedRequest,
+          "SUCCESS", 0, priority, focus);
+    }
+    if (repartition != null) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_CAPACITY_SCOPE_UNPROVEN");
+    }
+    if (order == NextSelectionBodyOrder.REQUESTED_MISSING_FIRST && lastAcceptedWasSelection
+        && !state.finishReading() && shown.size() == historicalPages.size()) {
+      var reading = new ContinuationReading(view, full, entryMethods, knownUnits, historicalPages, history,
+          current, original, originalJob, !Boolean.FALSE.equals(historicalIncludesEntries));
+      return prepareFollowingSelection(reading, selected, state, unknowns, decisions, shown, finalPosition, 0,
+          order, presentedActivityBodyRefs(canonicalJson.parseCanonical(lastAcceptedRequest.untrustedInputJson())),
+          0, false, null);
+    }
+    throw new ActivityExplanationException("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+  }
+
+  private PreparedSelection prepareUnfinishedSelection(
+      ContinuationReading reading, Set<String> selected,
+      ReadingScopeState state, List<String> unknowns, List<ObjectNode> decisions, List<String> shown,
+      String stage, int position, StructuredModelRequest previous, String previousOutcome, int firstMenuOrdinal,
+      List<String> prioritizedUnits) {
+    return prepareUnfinishedSelection(reading, selected, state, unknowns, decisions, shown, stage, position,
+        previous, previousOutcome, firstMenuOrdinal, prioritizedUnits, null);
+  }
+
+  private PreparedSelection prepareUnfinishedSelection(
+      ContinuationReading reading, Set<String> selected,
+      ReadingScopeState state, List<String> unknowns, List<ObjectNode> decisions, List<String> shown,
+      String stage, int position, StructuredModelRequest previous, String previousOutcome, int firstMenuOrdinal,
+      List<String> prioritizedUnits, CapacityRepartition repartition) {
+    ActivityMaterialView view = reading.view();
+    ActivityReadingProfile current = reading.current();
+    ObjectNode full = reading.full();
+    List<List<JsonNode>> historicalPages = reading.pages();
+    String nextStage = repartition == null ? "continuation-" + stage : "continuation-capacity-selection";
+    int presentedBodyLimit = "selection".equals(stage)
+        ? continuationSelectionBodyLimit(view, current, nextStage, position, 1) : 0;
+    ObjectNode nextInput;
+    if ("selection".equals(stage)) {
+      nextInput = continuationSelectionInput(view, full, historicalPages, selected, state,
+          unknowns, current, 0, firstMenuOrdinal, presentedBodyLimit, prioritizedUnits, repartition);
+    } else {
+      nextInput = readingPlanInput(view, full, historicalPages, position, selected, state, unknowns, current);
+    }
+    StructuredModelRequest next = continuationSelectionRequest(view, current, nextStage, position, 1, nextInput);
+    JsonNode menu = nextInput.path("navigation");
+    Set<String> presentedBodyRefs = presentedActivityBodyRefs(nextInput);
+    boolean bodiesClipped = "PARTIAL_FOR_CAPACITY".equals(nextInput.path("completeUnitsStatus").asText());
+    int nextMenuOrdinal = menu.path("catalogRemainingPages").asInt() > 0
+        ? menu.path("catalogEndOrdinal").asInt() + 1 : 0;
+    return new PreparedSelection(previous, next, decisions.size(), previousOutcome, bytes -> {
+      if (bytes.size() > next.maxOutputBytes()) {
+        throw new ActivityExplanationException("ACTIVITY_CONTINUATION_RESPONSE_CAPACITY");
+      }
+      ObjectNode decision = requireObject(canonicalJson.parseStrictJson(bytes));
+      if (!hasScopeLifecycleDecisionFields(decision)) {
+        throw new ActivityExplanationException("ACTIVITY_READING_PLAN_RESPONSE_INVALID");
+      }
+      DecisionApplication applied = validateDecision(decision, full, reading.units(), selected, state,
+          historicalPages, current);
+      var continuedSelection = new LinkedHashSet<>(applied.selected());
+      List<String> finalUnknowns = new ArrayList<>(unknowns);
+      finalUnknowns.addAll(strings(decision.path("unknowns"), "reading unknowns"));
+      List<ObjectNode> finalDecisions = new ArrayList<>(decisions);
+      finalDecisions.add(decision);
+      List<String> pagesShown = new ArrayList<>(shown);
+      if (!"selection".equals(stage)) pagesShown.add(stage);
+      ReadingScopeState nextState = applied.scopeState();
+      ScopeEvaluation coverage = evaluateCurrentScopes(view, full, reading.entryMethods(), continuedSelection,
+          nextState, finalUnknowns, current);
+      if (repartition != null) {
+        var replacements = requireCapacityReplacement(decision, state, nextState, repartition);
+        coverage = retainUnrelatedCapacityScopes(coverage, nextState, repartition, replacements);
+      }
+      var finalSelection = new LinkedHashSet<>(continuedSelection);
+      coverage.slices().forEach(slice -> finalSelection.addAll(slice.requiredUnitKeys()));
+      List<String> issues = new ArrayList<>(coverage.issues());
+      if (pagesShown.size() < historicalPages.size()) {
+        issues.add("READING_NAVIGATION_INCOMPLETE:" + pagesShown.size() + "/" + historicalPages.size());
+      }
+      if (!nextState.finishReading()) issues.add("READING_NOT_FINISHED");
+      boolean progress = !"selection".equals(stage) || nextMenuOrdinal != 0
+          || !selected.equals(continuedSelection) || !state.equals(nextState);
+      if (!nextState.finishReading() && !progress) finalUnknowns.add("READING_PLAN_NO_PROGRESS");
+      List<String> unread = reading.units().keySet().stream().filter(key -> !finalSelection.contains(key)).toList();
+      ObjectNode saved = privateRecord(view, historicalPages, pagesShown, finalSelection, unread,
+          finalDecisions, coverage.slices(), finalUnknowns, nextState, issues,
+          !issues.isEmpty() || coverage.slices().isEmpty());
+      int followingPosition = position + 1;
+      boolean bodyOnlyFinalSlot = position == (long) historicalPages.size() + current.maxReadingRounds();
+      return new SelectionAdvance(new ActivityReadingPlan(view, pagesShown, unread, coverage.slices(), saved),
+          repartition != null || nextState.finishReading() ? null : (order, prospective) -> {
+            if (bodyOnlyFinalSlot && (order != NextSelectionBodyOrder.REQUESTED_MISSING_FIRST || prospective == null
+                || prospective.profile().maxReadingRounds() <= current.maxReadingRounds())) {
+              throw new ActivityExplanationException("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+            }
+            if (!progress && order == NextSelectionBodyOrder.SOURCE_ORDER) {
+              throw new ActivityExplanationException("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+            }
+            return prepareFollowingSelection(reading, continuedSelection, nextState, finalUnknowns,
+                finalDecisions, pagesShown, followingPosition, nextMenuOrdinal, order, presentedBodyRefs,
+                presentedBodyLimit, bodiesClipped, prospective);
+          });
+    });
+  }
+
+  private static List<String> requireCapacityReplacement(ObjectNode decision, ReadingScopeState before,
+      ReadingScopeState after, CapacityRepartition repartition) {
+    String target = repartition.sliceKey();
+    JsonNode declarations = decision.path("supersededSlices");
+    if (declarations.isEmpty() && decision.path("slices").isEmpty()
+        && before.finalSliceKeys().equals(after.finalSliceKeys())) return List.of();
+    if (declarations.size() != 1 || !target.equals(declarations.get(0).path("sliceKey").asText())) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_CAPACITY_REPARTITION_INVALID");
+    }
+    List<String> replacements = strings(declarations.get(0).path("replacementSliceKeys"), "replacement slices");
+    List<String> defined = new ArrayList<>();
+    decision.path("slices").forEach(slice -> defined.add(requiredText(slice, "sliceKey")));
+    Set<String> entries = new LinkedHashSet<>();
+    after.definedSlices().stream().filter(slice -> replacements.contains(slice.sliceKey()))
+        .forEach(slice -> entries.addAll(slice.entryKeys()));
+    if (replacements.isEmpty() || !new HashSet<>(defined).equals(new HashSet<>(replacements))
+        || before.definedSlices().stream().anyMatch(slice -> replacements.contains(slice.sliceKey()))
+        || !before.finalSliceKeys().stream().filter(key -> !target.equals(key)).toList()
+            .equals(after.finalSliceKeys().stream().filter(key -> !replacements.contains(key)).toList())
+        || !entries.equals(new LinkedHashSet<>(repartition.definition().entryKeys()))) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_CAPACITY_REPARTITION_INVALID");
+    }
+    return replacements;
+  }
+
+  private static ScopeEvaluation retainUnrelatedCapacityScopes(ScopeEvaluation successor,
+      ReadingScopeState state, CapacityRepartition repartition, List<String> replacements) {
+    var historical = repartition.historical();
+    Map<String, ActivityReadingPlan.Slice> scopes = new LinkedHashMap<>();
+    historical.slices().forEach(slice -> scopes.put(slice.sliceKey(), slice));
+    successor.slices().stream().filter(slice -> replacements.contains(slice.sliceKey()))
+        .forEach(slice -> scopes.put(slice.sliceKey(), slice));
+    var kept = state.finalSliceKeys().stream().map(scopes::get).filter(Objects::nonNull).toList();
+    var old = historical.toPrivateRecord();
+    List<String> issues = new ArrayList<>();
+    for (String issue : strings(old.path("currentOpenScopeIssues"), "scope issues")) {
+      String key = ActivityExplainer.scopeKeyForIssue(issue, strings(old.path("finalSliceKeys"), "final slices"));
+      if (replacements.isEmpty() || !repartition.sliceKey().equals(key)) issues.add(issue);
+    }
+    for (String issue : successor.issues()) {
+      if (!replacements.isEmpty() && replacements.contains(ActivityExplainer.scopeKeyForIssue(issue, replacements))) {
+        issues.add(issue);
+      }
+    }
+    return new ScopeEvaluation(kept, List.copyOf(issues));
+  }
+
+  private PreparedSelection prepareFollowingSelection(ContinuationReading reading, Set<String> selected,
+      ReadingScopeState state, List<String> unknowns, List<ObjectNode> decisions, List<String> shown,
+      int position, int firstMenuOrdinal, NextSelectionBodyOrder order, Set<String> presentedBodyRefs,
+      int priorBodyLimit, boolean priorBodiesClipped, ProspectiveSelectionBudget prospective) {
+    boolean navigation = position < reading.pages().size();
+    long lastBodyOnlySlot = (long) reading.pages().size() + reading.current().maxReadingRounds();
+    boolean bodyOnlyFinalSlot = order == NextSelectionBodyOrder.REQUESTED_MISSING_FIRST
+        && position == lastBodyOnlySlot && shown.size() == reading.pages().size();
+    boolean extendingRounds = prospective != null && order == NextSelectionBodyOrder.REQUESTED_MISSING_FIRST
+        && shown.size() == reading.pages().size() && position == lastBodyOnlySlot + 1
+        && position <= (long) reading.pages().size() + prospective.profile().maxReadingRounds();
+    if (navigation ? position >= reading.history().maxNavigationPages()
+        : position >= lastBodyOnlySlot && !bodyOnlyFinalSlot && !extendingRounds) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_SELECTION_LIMIT");
+    }
+    String stage = navigation ? "page-" + (position + 1) : "selection";
+    String stageKey = "READING_" + stage + "_" + position;
+    if (reading.original().readStageAttemptRecord(reading.originalJob(), stageKey, 1, "request").isPresent()) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_HISTORICAL_PHASE_PRESENT");
+    }
+    List<String> prioritizedUnits = List.of();
+    if (order == NextSelectionBodyOrder.REQUESTED_MISSING_FIRST) {
+      if (navigation) {
+        throw new ActivityExplanationException("ACTIVITY_CONTINUATION_REQUESTED_BODIES_UNAVAILABLE");
+      }
+      prioritizedUnits = missingRequestedBodies(decisions.get(decisions.size() - 1), presentedBodyRefs);
+    }
+    ObjectNode historicalInput = historicalSelectionInput(reading.view(), reading.full(), reading.pages(),
+        navigation ? position : -1, selected, state, unknowns, reading.history(), reading.historicalIncludesEntries());
+    StructuredModelRequest historical = historicalSelectionRequest(reading.view(), reading.history(), stage,
+        position, 1, historicalInput);
+    var coordinator = this;
+    boolean changingBudget = prospective != null
+        && (!prospective.profile().equals(reading.current()) || !Objects.equals(prospective.provider(), capacity));
+    if (changingBudget) {
+      if (order != NextSelectionBodyOrder.REQUESTED_MISSING_FIRST
+          || (!extendingRounds && !priorBodiesClipped)
+          || (prospective.provider() == null && (!extendingRounds || capacity != null))) {
+        throw new ActivityExplanationException("ACTIVITY_CONTINUATION_PROSPECTIVE_CAPACITY_UNPROVEN");
+      }
+      var priorProfile = reading.current();
+      var newProfile = prospective.profile();
+      if (newProfile.maxModelOutputBytes() != priorProfile.maxModelOutputBytes()
+          || newProfile.maxNavigationPages() != priorProfile.maxNavigationPages()
+          || (!extendingRounds && newProfile.maxReadingRounds() != priorProfile.maxReadingRounds())
+          || newProfile.maxSlicesPerPacket() != priorProfile.maxSlicesPerPacket()) {
+        throw new ActivityExplanationException("ACTIVITY_CONTINUATION_SELECTION_EXECUTION_DRIFT");
+      }
+      reading = new ContinuationReading(reading.view(), reading.full(), reading.entryMethods(), reading.units(),
+          reading.pages(), reading.history(), newProfile, reading.original(), reading.originalJob(),
+          reading.historicalIncludesEntries());
+      coordinator = new ActivityReadingCoordinator(provider, retryProfile, stageStore, jobKey, prospective.provider());
+      if (!extendingRounds && coordinator.continuationSelectionBodyLimit(
+          reading.view(), reading.current(), "continuation-" + stage, position, 1) <= priorBodyLimit) {
+        throw new ActivityExplanationException("ACTIVITY_CONTINUATION_PROSPECTIVE_CAPACITY_NOT_INCREASED");
+      }
+    }
+    var prepared = coordinator.prepareUnfinishedSelection(reading, selected, state, unknowns, decisions, shown, stage,
+        position, historical, "NOT_STARTED", firstMenuOrdinal, prioritizedUnits);
+    if (changingBudget) {
+      var sent = presentedActivityBodyRefs(canonicalJson.parseCanonical(prepared.request().untrustedInputJson()));
+      if (!sent.containsAll(presentedBodyRefs) || !sent.containsAll(prioritizedUnits)) {
+        throw new ActivityExplanationException("ACTIVITY_CONTINUATION_PROSPECTIVE_BODIES_NOT_DELIVERED");
+      }
+    }
+    return prepared;
+  }
+
+  private static Set<String> presentedActivityBodyRefs(JsonNode input) {
+    Set<String> refs = new HashSet<>();
+    input.path("completeUnits").forEach(unit -> refs.add(unit.path("ref").asText()));
+    return refs;
+  }
+
+  private static List<String> missingRequestedBodies(ObjectNode decision, Set<String> presentedBodyRefs) {
+    List<String> missing = strings(decision.path("requestedUnitKeys"), "requested units").stream()
+        .filter(ref -> !presentedBodyRefs.contains(ref)).toList();
+    if (missing.isEmpty()) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_REQUESTED_BODIES_UNAVAILABLE");
+    }
+    return missing;
+  }
+
+  private ObjectNode historicalSelectionInput(ActivityMaterialView view, ObjectNode full,
+      List<List<JsonNode>> pages, int pageIndex, Set<String> selected, ReadingScopeState state,
+      List<String> unknowns, ActivityReadingProfile history, boolean includesEntries) {
+    ObjectNode input = readingPlanInput(view, full, pages, pageIndex, selected, state, unknowns,
+        history, true, includesEntries);
+    if (pageIndex < 0) addAvailableUnitsToSelection(input, pages, history);
+    return input;
+  }
+
+  private StructuredModelRequest historicalSelectionRequest(ActivityMaterialView view,
+      ActivityReadingProfile profile, String stage, int position, int attempt, ObjectNode input) {
+    return new StructuredModelRequest(
+        "activity-reading:" + view.packet().packetId() + ":" + stage + ":" + position + ":attempt-" + attempt,
+        TASK_KIND, ActivityPromptCatalog.instructionsFor(TASK_KIND), canonicalJson.encodeCanonical(input),
+        ImmutableBytes.copyOf(RESPONSE_SCHEMA.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+        profile.maxModelOutputBytes());
+  }
+
+  public static ActivityReadingPlan prepareContinuationSlice(ActivityMaterialView view,
+      ActivityReadingProfile historicalProfile, ActivityReadingProfile currentProfile,
+      ObjectNode saved, String sliceKey) {
+    return prepareContinuationSliceScope(view, historicalProfile, currentProfile, saved, sliceKey).current();
+  }
+
+  /** An authenticated final scope under both contracts. An old capacity exclusion has no old slice. */
+  public record ContinuationSliceScope(ActivityReadingPlan current, ActivityReadingPlan historical) {}
+
+  /** Uses a terminal plan replayed from its saved selection decisions. */
+  public static ContinuationSliceScope prepareContinuationSliceScopeFromSelection(
+      ActivityReadingPlan verified, ActivityReadingProfile currentProfile, String sliceKey) {
+    return new ContinuationSliceScope(exactContinuationSlice(verified, currentProfile, sliceKey), null);
+  }
+
+  /** Preserves any executable native scope carried unchanged into the newer selection. */
+  public static ContinuationSliceScope prepareContinuationSliceScopeFromSelection(
+      ActivityReadingPlan verified, ActivityReadingProfile currentProfile, String sliceKey,
+      ActivityReadingProfile historicalProfile, ObjectNode savedHistorical) {
+    ActivityReadingPlan current = exactContinuationSlice(verified, currentProfile, sliceKey);
+    if (savedHistorical == null) {
+      // Native Activity saves its reading plan before the first DRAFT or REVIEW.
+      return new ContinuationSliceScope(current, null);
+    }
+    var denied = new ActivityReadingCoordinator(request -> {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_PROVIDER_DENIED");
+    });
+    var historical = denied.reopen(verified.materialView(), historicalProfile, savedHistorical);
+    ActivityReadingPlan.Slice currentSlice = current.slices().get(0);
+    var exactHistorical = historical.slices().stream().filter(slice -> slice.sliceKey().equals(sliceKey)
+        && slice.entryKeys().equals(currentSlice.entryKeys())
+        && slice.requiredUnitKeys().equals(currentSlice.requiredUnitKeys())
+        && slice.sharedContextUnitKeys().equals(currentSlice.sharedContextUnitKeys())
+        && slice.scope().equals(currentSlice.scope())).findFirst()
+        .map(slice -> new ActivityReadingPlan(historical.materialView(), historical.navigationPages(),
+            historical.unreadUnitKeys(), List.of(slice), historical.toPrivateRecord())).orElse(null);
+    return new ContinuationSliceScope(current, exactHistorical);
+  }
+
+  public static ContinuationSliceScope prepareContinuationSliceScope(ActivityMaterialView view,
+      ActivityReadingProfile historicalProfile, ActivityReadingProfile currentProfile,
+      ObjectNode saved, String sliceKey) {
+    var coordinator = new ActivityReadingCoordinator(request -> {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_PROVIDER_DENIED");
+    });
+    ActivityReadingPlan verified = coordinator.reopen(view, historicalProfile, saved);
+    requireContinuationSliceKey(saved, sliceKey);
+    ActivityReadingPlan refreshed = saved.path("requiredScopeIncomplete").asBoolean()
+        ? coordinator.reassessSavedCapacity(view, currentProfile, historicalProfile, saved)
+        : verified;
+    ActivityReadingPlan current = exactContinuationSlice(refreshed, currentProfile, sliceKey);
+    ActivityReadingPlan.Slice old = finalHistoricalSelectionObligations(verified)
+        .matchingSlicesByKey().get(sliceKey);
+    if (old == null && strings(verified.toPrivateRecord().path("currentOpenScopeIssues"), "scope issues").stream()
+        .noneMatch(issue -> issue.startsWith("INPUT_CAPACITY_EXCEEDED:" + sliceKey + ":"))) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_HISTORICAL_SLICE_UNPROVEN");
+    }
+    ActivityReadingPlan historical = old == null ? null : new ActivityReadingPlan(view, verified.navigationPages(),
+        verified.unreadUnitKeys(), List.of(old), verified.toPrivateRecord());
+    return new ContinuationSliceScope(current, historical);
+  }
+
+  private static ActivityReadingPlan exactContinuationSlice(
+      ActivityReadingPlan verified, ActivityReadingProfile currentProfile, String sliceKey) {
+    ObjectNode saved = verified.toPrivateRecord();
+    requireContinuationSliceKey(saved, sliceKey);
+    if (strings(saved.path("currentOpenScopeIssues"), "scope issues").stream()
+        .anyMatch(issue -> issue.startsWith("INPUT_CAPACITY_EXCEEDED:" + sliceKey + ":")
+            || issue.equals("READING_INCOMPLETE:" + sliceKey))) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_FINAL_SLICE_MISSING");
+    }
+    var slice = verified.slices().stream().filter(item -> item.sliceKey().equals(sliceKey)).findFirst()
+        .orElseThrow(() -> new ActivityExplanationException("ACTIVITY_CONTINUATION_FINAL_SLICE_MISSING"));
+    if (!currentProfile.fitsDraftAndMaximumReview(slice.readingPacket().modelInputJson().size())) {
+      throw new ActivityExplanationException("ACTIVITY_SLICE_INPUT_CAPACITY_EXCEEDED");
+    }
+    return new ActivityReadingPlan(verified.materialView(), verified.navigationPages(),
+        verified.unreadUnitKeys(), List.of(slice), saved);
+  }
+
+  private static void requireContinuationSliceKey(ObjectNode saved, String sliceKey) {
+    if (!saved.path("finishReading").asBoolean() || saved.path("remainingNavigationPages").asInt(-1) != 0
+        || !strings(saved.path("finalSliceKeys"), "final slices").contains(sliceKey)) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_FINAL_SLICE_MISSING");
+    }
+  }
+
   /** Re-evaluates only derived scope capacity against a verified saved v2 decision history. */
   ActivityReadingPlan reassessSavedCapacity(
       ActivityMaterialView view, ActivityReadingProfile profile, ObjectNode saved) {
+    return reassessSavedCapacity(view, profile, profile, saved);
+  }
+
+  private ActivityReadingPlan reassessSavedCapacity(ActivityMaterialView view,
+      ActivityReadingProfile profile, ActivityReadingProfile pageProfile, ObjectNode saved) {
     if (!"activity-reading-plan-v2".equals(saved.path("schemaVersion").asText())) {
       throw new ActivityExplanationException("ACTIVITY_READING_PLAN_REUSE_INVALID");
     }
@@ -246,7 +844,7 @@ public final class ActivityReadingCoordinator {
                 new ActivityMaterialProjector().materialize(view).modelInputJson()));
     Set<String> entryMethods = entryMethodRefs(full);
     LinkedHashMap<String, JsonNode> units = units(full, entryMethods);
-    List<List<JsonNode>> pages = pages(full, units, profile, canonicalJson);
+    List<List<JsonNode>> pages = pages(full, units, pageProfile, canonicalJson);
     LinkedHashSet<String> selected = new LinkedHashSet<>(entryMethods);
     ReadingScopeState scopeState = ReadingScopeState.empty();
     List<ObjectNode> decisions = new ArrayList<>();
@@ -289,7 +887,7 @@ public final class ActivityReadingCoordinator {
             scopeState,
             currentIssues,
             !currentIssues.isEmpty() || slices.isEmpty());
-    return reopen(view, profile, refreshed);
+    return profile.equals(pageProfile) ? reopen(view, profile, refreshed) : reopenSaved(view, refreshed);
   }
 
   private static ActivityReadingPlan reopenSaved(
@@ -802,11 +1400,18 @@ public final class ActivityReadingCoordinator {
         .equals(completeUnitKeys(full, required, definition.entryKeys()));
   }
 
-  /** Derives v1's final same-key scope declarations without applying a current reading profile. */
+  /** Distinguishes the actual final declarations from earlier executable same-key fallbacks. */
   static HistoricalSelectionObligations finalHistoricalSelectionObligations(ActivityReadingPlan plan) {
     ObjectNode saved = plan.toPrivateRecord();
-    if (!"activity-reading-plan-v1".equals(requiredText(saved, "schemaVersion"))) {
+    String schema = requiredText(saved, "schemaVersion");
+    if (!"activity-reading-plan-v1".equals(schema) && !"activity-reading-plan-v2".equals(schema)) {
       throw new ActivityExplanationException("ACTIVITY_READING_PLAN_REUSE_INVALID");
+    }
+    boolean explicitFinalScopes = "activity-reading-plan-v2".equals(schema);
+    if (explicitFinalScopes && "DIRECT".equals(saved.path("mode").asText())) {
+      ActivityReadingPlan.Slice slice = plan.slices().get(0);
+      return new HistoricalSelectionObligations(
+          List.of(slice.sliceKey()), Map.of(slice.sliceKey(), slice));
     }
     ActivityMaterialView view = plan.materialView();
     ActivityReadingPacket fullPacket = new ActivityMaterialProjector().materialize(view);
@@ -827,9 +1432,12 @@ public final class ActivityReadingCoordinator {
         finalDefinitions.put(definition.sliceKey(), definition);
       }
     }
-    if (finalDefinitions.isEmpty()) {
+    if (finalDefinitions.isEmpty() && !explicitFinalScopes) {
       throw new ActivityExplanationException("ACTIVITY_READING_PLAN_REUSE_INVALID");
     }
+    List<String> finalKeys = explicitFinalScopes
+        ? strings(saved.path("finalSliceKeys"), "final slice keys")
+        : List.copyOf(finalDefinitions.keySet());
     Map<String, ActivityReadingPlan.Slice> savedSlices = new LinkedHashMap<>();
     for (ActivityReadingPlan.Slice slice : plan.slices()) {
       if (savedSlices.put(slice.sliceKey(), slice) != null) {
@@ -837,15 +1445,15 @@ public final class ActivityReadingCoordinator {
       }
     }
     Map<String, ActivityReadingPlan.Slice> matchingSlices = new LinkedHashMap<>();
-    for (Map.Entry<String, RequestedSlice> definition : finalDefinitions.entrySet()) {
-      ActivityReadingPlan.Slice savedSlice = savedSlices.get(definition.getKey());
-      if (savedSlice != null
-          && matchesHistoricalSliceDefinition(full, savedSlice, definition.getValue())) {
-        matchingSlices.put(definition.getKey(), savedSlice);
+    for (String key : finalKeys) {
+      ActivityReadingPlan.Slice savedSlice = savedSlices.get(key);
+      RequestedSlice definition = finalDefinitions.get(key);
+      if (definition != null && savedSlice != null
+          && matchesHistoricalSliceDefinition(full, savedSlice, definition)) {
+        matchingSlices.put(key, savedSlice);
       }
     }
-    return new HistoricalSelectionObligations(
-        List.copyOf(finalDefinitions.keySet()), Map.copyOf(matchingSlices));
+    return new HistoricalSelectionObligations(finalKeys, Map.copyOf(matchingSlices));
   }
 
   private static boolean hasNavigationSummary(
@@ -1105,6 +1713,21 @@ public final class ActivityReadingCoordinator {
       ReadingScopeState scopeState,
       List<String> unknowns,
       ActivityReadingProfile profile) {
+    return readingPlanInput(
+        view, full, pages, pageIndex, selected, scopeState, unknowns, profile, true, true);
+  }
+
+  private ObjectNode readingPlanInput(
+      ActivityMaterialView view,
+      ObjectNode full,
+      List<List<JsonNode>> pages,
+      int pageIndex,
+      Set<String> selected,
+      ReadingScopeState scopeState,
+      List<String> unknowns,
+      ActivityReadingProfile profile,
+      boolean boundLegacyBodies,
+      boolean includesEntries) {
     ObjectNode input = JsonNodeFactory.instance.objectNode();
     input.put("schemaVersion", "activity-reading-plan-input-v2");
     input.put("packetId", view.packet().packetId());
@@ -1117,7 +1740,11 @@ public final class ActivityReadingCoordinator {
       pages.get(pageIndex).forEach(item -> currentItems.add(item.deepCopy()));
     }
     navigation.put("remainingPages", pageIndex < 0 ? 0 : Math.max(0, pages.size() - pageIndex - 1));
+    if (pageIndex < 0) {
+      navigation.put("catalogStatus", "CAPACITY_EXCEEDED");
+    }
     input.set("entryKeys", full.path("entryKeys").deepCopy());
+    if (includesEntries) input.set("entries", full.path("entries").deepCopy());
     ArrayNode selectedUnits = input.putArray("completeUnits");
     for (JsonNode method : full.path("methods")) {
       if (selected.contains(method.path("ref").asText())) {
@@ -1151,7 +1778,7 @@ public final class ActivityReadingCoordinator {
     priorScope.put("finishReading", scopeState.finishReading());
     input.set("limitations", full.path("limitations").deepCopy());
     input.putObject("sliceCapacity").put("maxPacketBytes", profile.maxDraftPacketBytes());
-    if (!fitsReadingRequest(input, profile)) {
+    if (boundLegacyBodies && !fitsReadingRequest(input, profile)) {
       // Selection is a navigation decision, not the Activity explanation. Keep the complete
       // selected bodies in the frozen source packet and in the eventual DRAFT, while bounding
       // this decision request with an explicit directory for bodies that cannot fit here.
@@ -1305,20 +1932,259 @@ public final class ActivityReadingCoordinator {
         unit.set("bodyBytes", item.path("bodyBytes").deepCopy());
       }
     }
+    navigation.put("catalogStatus", "COMPLETE");
     if (fitsReadingRequest(input, profile)) {
-      navigation.put("catalogStatus", "COMPLETE");
       return;
     }
     for (JsonNode unit : available) {
       ((ObjectNode) unit).remove("owner");
       ((ObjectNode) unit).remove("bodyBytes");
     }
+    navigation.put("catalogStatus", "KEY_NAME_ONLY");
     if (fitsReadingRequest(input, profile)) {
-      navigation.put("catalogStatus", "KEY_NAME_ONLY");
       return;
     }
     navigation.remove("availableUnits");
     navigation.put("catalogStatus", "CAPACITY_EXCEEDED");
+  }
+
+  private ObjectNode continuationSelectionInput(
+      ActivityMaterialView view,
+      ObjectNode full,
+      List<List<JsonNode>> pages,
+      Set<String> selected,
+      ReadingScopeState scopeState,
+      List<String> unknowns,
+      ActivityReadingProfile profile,
+      int menuPageIndex,
+      int requestBodyLimit) {
+    return continuationSelectionInput(view, full, pages, selected, scopeState, unknowns, profile,
+        menuPageIndex, 0, requestBodyLimit, List.of(), null);
+  }
+
+  private ObjectNode continuationSelectionInput(
+      ActivityMaterialView view,
+      ObjectNode full,
+      List<List<JsonNode>> pages,
+      Set<String> selected,
+      ReadingScopeState scopeState,
+      List<String> unknowns,
+      ActivityReadingProfile profile,
+      int menuPageIndex,
+      int firstMenuOrdinal,
+      int requestBodyLimit,
+      List<String> prioritizedUnits,
+      CapacityRepartition repartition) {
+    if (menuPageIndex < 0) {
+      throw new ActivityExplanationException("ACTIVITY_READING_CONTINUATION_PAGE_UNKNOWN");
+    }
+    ObjectNode input =
+        readingPlanInput(view, full, pages, -1, selected, scopeState, unknowns, profile, false, true);
+    if (repartition != null) {
+      input.putObject("capacityRepartition").put("sliceKey", repartition.sliceKey()).put("instruction",
+          "只替换这个超限最终切片。按同一入口范围提出能容纳完整证据的切片，在 supersededSlices 声明替代。其他切片原样保留；没有可支持的替代则保留原范围并报告缺项。");
+    }
+    input.put("completeUnitsStatus", "PARTIAL_FOR_CAPACITY");
+    ArrayNode bodies = (ArrayNode) input.path("completeUnits");
+    ArrayNode selectedDirectory = input.putArray("selectedUnitDirectory");
+    Set<String> entryRefs = entryMethodRefs(full);
+    if (!selected.containsAll(entryRefs)) {
+      throw new ActivityExplanationException("ACTIVITY_READING_CONTINUATION_ENTRY_MISSING");
+    }
+    record SizedUnit(JsonNode body, int bytes) {}
+    Map<String, SizedUnit> optionalBodies = new LinkedHashMap<>();
+    List<JsonNode> entryBodies = new ArrayList<>();
+    for (JsonNode unit : bodies) {
+      ObjectNode item = selectedDirectory.addObject();
+      String ref = requiredText(unit, "ref");
+      boolean statement = unit.has("statementId");
+      item.put("ref", ref);
+      item.put("kind", unit.path(statement ? "statementKind" : "kind").asText());
+      item.put("name", unit.path(statement ? "statementId" : "name").asText());
+      int size = canonicalJson.encodeCanonical(unit).size();
+      item.put("unitJsonBytes", size);
+      if (entryRefs.contains(ref)) {
+        entryBodies.add(unit);
+      } else {
+        optionalBodies.put(ref, new SizedUnit(unit, size));
+      }
+    }
+    bodies.removeAll().addAll(entryBodies);
+    addContinuationMenu(input, pages, menuPageIndex, firstMenuOrdinal, requestBodyLimit);
+
+    int bytes =
+        requireContinuationBodyFits(canonicalJson.encodeCanonical(input).size(), requestBodyLimit);
+    Set<String> packingOrder = new LinkedHashSet<>(prioritizedUnits);
+    packingOrder.addAll(optionalBodies.keySet());
+    Set<String> included = new HashSet<>();
+    for (String ref : packingOrder) {
+      SizedUnit unit = optionalBodies.get(ref);
+      if (unit == null) continue;
+      int extra = unit.bytes() + (bodies.isEmpty() && included.isEmpty() ? 0 : 1);
+      if (extra <= requestBodyLimit - bytes) {
+        included.add(ref);
+        bytes += extra;
+      }
+    }
+    if (!prioritizedUnits.isEmpty() && prioritizedUnits.stream().noneMatch(included::contains)) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_REQUESTED_BODIES_UNAVAILABLE");
+    }
+    optionalBodies.forEach((ref, unit) -> {
+      if (included.contains(ref)) bodies.add(unit.body());
+    });
+    if (bodies.size() == entryBodies.size() + optionalBodies.size()) {
+      input.put("completeUnitsStatus", "COMPLETE");
+    }
+    return input;
+  }
+
+  private void addContinuationMenu(
+      ObjectNode input, List<List<JsonNode>> pages, int menuPageIndex, int requestedOrdinal, int requestBodyLimit) {
+    ObjectNode navigation = (ObjectNode) input.path("navigation");
+    ArrayNode available = navigation.putArray("availableUnits");
+    List<JsonNode> fullMenu = new ArrayList<>();
+    List<JsonNode> leanMenu = new ArrayList<>();
+    for (List<JsonNode> page : pages) {
+      for (JsonNode item : page) {
+        ObjectNode lean = JsonNodeFactory.instance.objectNode();
+        lean.set("unitKey", item.path("unitKey"));
+        lean.set("name", item.path("name"));
+        ObjectNode expanded = lean.deepCopy();
+        expanded.set("owner", item.path("owner"));
+        expanded.set("bodyBytes", item.path("bodyBytes"));
+        fullMenu.add(expanded);
+        leanMenu.add(lean);
+      }
+    }
+    navigation.put("catalogStatus", "COMPLETE");
+    available.addAll(fullMenu);
+    if (canonicalJson.encodeCanonical(input).size() <= requestBodyLimit) {
+      return;
+    }
+    navigation.put("catalogStatus", "KEY_NAME_ONLY");
+    available.removeAll().addAll(leanMenu);
+    if (canonicalJson.encodeCanonical(input).size() <= requestBodyLimit) {
+      return;
+    }
+    if (leanMenu.isEmpty()) {
+      requireContinuationBodyFits(canonicalJson.encodeCanonical(input).size(), requestBodyLimit);
+    }
+
+    available.removeAll();
+    navigation.put("catalogStatus", "PAGED");
+    int unitCount = leanMenu.size();
+    // Reserve the maximum decimal width of all page and item ordinals before fitting rows.
+    setContinuationMenuPage(navigation, unitCount, unitCount, unitCount, unitCount);
+    navigation.put("catalogRemainingPages", unitCount);
+    int rowBudget = requestBodyLimit - canonicalJson.encodeCanonical(input).size();
+    List<List<JsonNode>> menuPages = new ArrayList<>();
+    List<JsonNode> current = new ArrayList<>();
+    int used = 0;
+    for (JsonNode item : leanMenu) {
+      int rowSize = canonicalJson.encodeCanonical(item).size();
+      int extra = rowSize + (current.isEmpty() ? 0 : 1);
+      if (rowSize > rowBudget) {
+        available.add(item);
+        requireContinuationBodyFits(canonicalJson.encodeCanonical(input).size(), requestBodyLimit);
+      }
+      if (extra > rowBudget - used) {
+        menuPages.add(List.copyOf(current));
+        current.clear();
+        used = 0;
+        extra = rowSize;
+      }
+      current.add(item);
+      used += extra;
+    }
+    menuPages.add(List.copyOf(current));
+    if (requestedOrdinal > 0) {
+      if (requestedOrdinal > unitCount) {
+        throw new ActivityExplanationException("ACTIVITY_READING_CONTINUATION_PAGE_UNKNOWN");
+      }
+      menuPageIndex = 0;
+      int lastOrdinal = menuPages.get(0).size();
+      while (requestedOrdinal > lastOrdinal) {
+        lastOrdinal += menuPages.get(++menuPageIndex).size();
+      }
+    }
+    if (menuPageIndex >= menuPages.size()) {
+      throw new ActivityExplanationException("ACTIVITY_READING_CONTINUATION_PAGE_UNKNOWN");
+    }
+    int firstOrdinal = 1;
+    for (int i = 0; i < menuPageIndex; i++) {
+      firstOrdinal += menuPages.get(i).size();
+    }
+    List<JsonNode> page = menuPages.get(menuPageIndex);
+    setContinuationMenuPage(
+        navigation, menuPageIndex + 1, menuPages.size(), firstOrdinal, firstOrdinal + page.size() - 1);
+    available.addAll(page);
+  }
+
+  private static void setContinuationMenuPage(
+      ObjectNode navigation, int page, int pages, int firstOrdinal, int lastOrdinal) {
+    navigation.put("catalogPage", page);
+    navigation.put("catalogPages", pages);
+    navigation.put("catalogRemainingPages", pages - page);
+    navigation.put("catalogStartOrdinal", firstOrdinal);
+    navigation.put("catalogEndOrdinal", lastOrdinal);
+  }
+
+  private static int requireContinuationBodyFits(int bodyBytes, int requestBodyLimit) {
+    if (bodyBytes > requestBodyLimit) {
+      throw new ActivityExplanationException(
+          "ACTIVITY_READING_CONTINUATION_INPUT_CAPACITY:" + bodyBytes + "/" + requestBodyLimit);
+    }
+    return bodyBytes;
+  }
+
+  private int continuationSelectionBodyLimit(
+      ActivityMaterialView view,
+      ActivityReadingProfile profile,
+      String stagePageId,
+      int ordinal,
+      int attempt) {
+    String instructions = ActivityPromptCatalog.continuationReadingInstructions();
+    int local =
+        profile.maxModelInputBytes()
+            - instructions.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+            - CONTINUATION_RESPONSE_SCHEMA.size();
+    if (capacity == null) {
+      return local;
+    }
+    return Math.min(
+        local,
+        capacity.availableInputBytes(
+            continuationSelectionTaskId(view, stagePageId, ordinal, attempt),
+            TASK_KIND,
+            instructions,
+            CONTINUATION_RESPONSE_SCHEMA,
+            profile.maxModelOutputBytes()));
+  }
+
+  private StructuredModelRequest continuationSelectionRequest(
+      ActivityMaterialView view,
+      ActivityReadingProfile profile,
+      String stagePageId,
+      int ordinal,
+      int attempt,
+      ObjectNode input) {
+    ImmutableBytes inputBytes = canonicalJson.encodeCanonical(input);
+    requireContinuationBodyFits(
+        inputBytes.size(),
+        continuationSelectionBodyLimit(view, profile, stagePageId, ordinal, attempt));
+    return new StructuredModelRequest(
+        continuationSelectionTaskId(view, stagePageId, ordinal, attempt),
+        TASK_KIND,
+        ActivityPromptCatalog.continuationReadingInstructions(),
+        inputBytes,
+        CONTINUATION_RESPONSE_SCHEMA,
+        profile.maxModelOutputBytes());
+  }
+
+  private static String continuationSelectionTaskId(
+      ActivityMaterialView view, String stagePageId, int ordinal, int attempt) {
+    return "activity-reading:" + view.packet().packetId()
+        + ":" + stagePageId + ":" + ordinal + ":attempt-" + attempt;
   }
 
   private boolean fitsReadingRequest(ObjectNode input, ActivityReadingProfile profile) {
@@ -1755,7 +2621,7 @@ public final class ActivityReadingCoordinator {
     return compactBoundaryCallRows(standard, canonicalJson);
   }
 
-  private static ActivityReadingPacket compactBoundaryCallRows(
+  static ActivityReadingPacket compactBoundaryCallRows(
       ActivityReadingPacket standard, CanonicalJsonCodec canonicalJson) {
     ObjectNode packet = (ObjectNode) canonicalJson.parseCanonical(standard.modelInputJson());
     Set<String> includedMethods = new LinkedHashSet<>();

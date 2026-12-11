@@ -16,6 +16,7 @@ import java.util.Set;
 import org.sourceanalysis.app.artifact.AnalysisStepKey;
 import org.sourceanalysis.app.artifact.ImmutableBytes;
 import org.sourceanalysis.app.capture.preparation.PreparedSourceArchive;
+import org.sourceanalysis.app.capture.preparation.SourcePreparationBlobReader;
 
 /** Projects only the verified-text partition of a fresh-reopened v3 prepared source. */
 public final class PreparedVerifiedSourceTextReader implements VerifiedSourceTextReader {
@@ -131,10 +132,11 @@ public final class PreparedVerifiedSourceTextReader implements VerifiedSourceTex
   private List<VerifiedSourceTextDocument> verifiedTextDocuments(
       SavedSourcePreparation saved, List<SourceEntry> verified) throws IOException {
     List<VerifiedSourceTextDocument> documents = new ArrayList<>();
+    SourcePreparationBlobReader blobs =
+        archive.openVerifiedBlobs(saved.sourceVersionReference().sourceVersionId());
     for (SourceEntry entry : verified) {
       ImmutableBytes bytes;
-      try (InputStream input =
-          archive.open(saved.sourceVersionReference().sourceVersionId(), entry)) {
+      try (InputStream input = blobs.open(entry)) {
         bytes = ImmutableBytes.copyOf(input.readAllBytes());
       }
       requireUtf8(bytes);

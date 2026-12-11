@@ -24,6 +24,24 @@ SLICED直接输出多个ReviewedActivity，不再添加“把所有局部稿塞�
 
 最终选材是新的独立模型请求，不能假设它记得前面各页。该请求在容量允许时附上所有已展示页的紧凑`availableUnits`目录（短键、名称、归属和大小），超限时先降到短键与名称，仍超限则明确标记`catalogStatus=CAPACITY_EXCEEDED`。目录只供选取完整单元，不能冒充已读源码；已保存的完整方法仍在`completeUnits`。仅有阅读计划、没有形成Activity的`NOT_ANALYZED`包不作为可复用的完整结果；保存计划的packet ID、导航、已选/未读单元及scope引用先与当前材料严格核对，合法空计划之后显式新批次才可以重新选材。
 
+### 独立选材请求的入口键对应表
+
+2026-11-22 从源码验收中，保存的 `READING_PLAN` 请求只有 `entryKeys=[E1,…]` 和独立的 `M…` 方法目录。多份原答明确标记无法对应入口和方法，提交的 slice 留下空 `entryKeys`，生产随后以 `ACTIVITY_READING_SLICE_INVALID` 拒绝。完整技术包已有 `entries`，每行持有 `key`、`methodRef`、`trigger`，从已验证的入口及方法索引生成。缺口位于 `ActivityReadingCoordinator.readingPlanInput` 投影。
+
+每份独立 `READING_PLAN` 现在交付同一份有序 `entries`，并保留已有 `entryKeys`、源码和导航。该表进入原有字节上限，完整正文继续留在冻结材料和后续 DRAFT。分页和最终筛选各自有入口对应。模型判断业务范围，程序只验证入口和方法引用。原输出格式、提示、技术采集和历史计划／原答字节继续使用原合同。正式恢复先重开旧回执，再由现有精确包入口运行；新固定构建与原始运行分别留据。
+
+定向验收使用多入口、按 ID 排序与方法排序不一致的夹具，要求模拟 Provider 在导航和受容量限制的最终选择中收到正确 `E → M → 触发` 对应。同时覆盖空入口与未知引用、已有容量保护及历史计划重开。本次两项新用例在原固定构建失败，修正后的三组直接相关检查共 38 项通过。真实故障和下游准入结果以完整覆盖回执认定。 [旧构建反例](../../../.workspace/java17-default-and-full-e2e.eRdtZW/activity-entry-red.log) · [修正后检查](../../../.workspace/java17-default-and-full-e2e.eRdtZW/activity-entry-green.log)
+
+同批实际有最终选材请求在派发前被拒为 `128030/128000`。原 `addAvailableUnitsToSelection` 先计量目录，再附加 `catalogStatus`。最终选材现在先计入最小目录状态，再计量填完状态的完整／精简表示，沿用原容量门和完整单元规则。边界用例确认目录状态计入最终实发预算，超过原门限时使用既有精简目录。
+
+### 多切片覆盖与正式续接
+
+同一入口可在多个切片中出现。单个切片内，已解释活动和未解释入口必须互斥。跨切片应同时保留已审活动和明确未解释记录。真实旧包 `42aaa7e0…` 的 S2、S3、S5、S6 各有一个活动引用同一入口，S4 只把该入口记为未解释。总目录保存了这五份证据，覆盖汇总却按“未解释”把该入口的四个活动 ID 清空。字节导出仍可打开原件，续接经 `ActivityExplanationCheckpointReader.verifyCoverage` 核对活动反向引用时被拒。所请求续接的是另一个已确认漏传入口表的包，账本没有新增启动。 [唯一不一致入口与完整活动引用](../../../.workspace/source-to-final-java17-terra-fast-20261122T173932Z/activity-typed-reopen-mismatch.json)
+
+覆盖聚合直接保留真实活动 ID，同时标出入口仍有未解释范围。已有活动和未解释声明共存时采用现有 `ANALYZED_WITH_GAPS / ACTIVITY_READING_INCOMPLETE`，原未解释记录独立保存。历史重开只在可验证的 Step05 多切片形状中恢复被旧聚合清空的 ID，来源为同包、同入口的已核正式活动。保留原发布字节及独立未解释记录。真实归属、活动 ID、重复声明和未知 ID 继续核验。Process 仍要求完整活动和覆盖，补回缺失索引不改变它的准入判断。
+
+同一入口跨切片同时已解释及未解释的正例以两种发布合同验证。旧代码在四个合法历史和正规行的用例失败、两个错误 ID 用例仍正确拒绝。修正后 44 个定向用例通过，涵盖正式保存、历史覆盖行为空、重复或虚假来源、完整选材及已有计划重开。用真实旧目录复验类型化重开后沿用原单包。旧拒绝发生在派发前，原答和材料无需重读、重采。 [正反例](../../../.workspace/java17-default-and-full-e2e.eRdtZW/activity-partial-checkpoint-red.log) · [定向回归](../../../.workspace/java17-default-and-full-e2e.eRdtZW/activity-partial-checkpoint-green.log) · [固定构建差异](../../../.workspace/java17-default-and-full-e2e.eRdtZW/activity-partial-checkpoint-installed-diff.json)
+
 候选slice在进入DRAFT之前按完整实际阅读包计量，而不是把方法正文长度之和当成最终请求大小。若模型选出的slice超限，程序记录实测字节数和本次上限；在尚有配置的阅读轮次时，将该反馈交给下一次阅读决策，允许模型缩小同一业务范围或拆成多个可独立解释的范围。程序不会自行删掉某个条件或调用来凑容量，也不会把超限slice当成已经审阅；读完仍超限则保留明确缺口。`sliceCapacity.maxPacketBytes`作为阅读请求的一部分说明单slice上限，实际完整包仍由程序验证。
 
 阅读计划不能把“有一处下游实现尚不可读”误判为“入口中没有任何可解释活动”：已读完整源码能独立说明的局部行为仍应作为slice进入DRAFT，缺失实现单独列为unknown；审阅结果不得把该局部范围扩大成完整入口。这个判断交给模型，程序仍只验证所选完整单元、来源及范围，不从同名方法猜测重载目标。

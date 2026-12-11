@@ -1454,7 +1454,7 @@ class SourceAnalysisModelJobsConfigurationTest {
             "writeCodeReadingModelJobExecutionConfiguration",
             RepositoryRunConfiguration.class,
             ModelJobsConfiguration.class,
-            SavedCodeReadingMaterialRunStateCodec.SavedState.class,
+            CodeReadingMaterialInput.class,
             AnalysisRunId.class,
             AnalysisRunId.class,
             AnalysisRunId.class,

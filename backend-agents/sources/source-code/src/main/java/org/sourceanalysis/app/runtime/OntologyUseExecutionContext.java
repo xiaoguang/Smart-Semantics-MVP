@@ -35,6 +35,7 @@ public final class OntologyUseExecutionContext {
   private final ScopedBinding scopedBinding;
   private final org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextSet verifiedSourceTexts;
   private final org.sourceanalysis.app.adapter.cli.VerifiedNativeRecordCorrectionTarget nativeCorrectionTarget;
+  private final org.sourceanalysis.app.adapter.cli.VerifiedSourceSelectionReading sourceSelectionReading;
 
   /** Private composition data; the persisted request remains authoritative. */
   public record ScopedBinding(
@@ -82,18 +83,52 @@ public final class OntologyUseExecutionContext {
       this(pageSelection, explicitLegacyTaskRefs, finalTaskRefs, readingKind, receiptSha256, null);
     }
 
+    /** Exact task wire selected by the frozen policy; historical callers retain old identities. */
+    public String modelProtocol(OntologyUseKind kind) {
+      if (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory
+          .isReadingDrivenValidationPolicy(firstLayerValidationPolicy))
+        return org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseWireContract.readingDrivenSchemaId(kind);
+      return switch (kind) {
+        case LOCAL -> "urn:sourceanalysis:ontology-local-response-v1";
+        case COMPUTATION -> "urn:sourceanalysis:ontology-computation-response-v1";
+        case BUSINESS_BINDING -> "urn:sourceanalysis:ontology-business-binding-response-v2";
+        case REFERENCE -> affectedTaskRefs.isEmpty()
+            ? org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability
+                .forOrdinaryReading(firstLayerValidationPolicy).referenceProtocol() : referenceProtocol;
+      };
+    }
+
     public ScopedBinding {
       Objects.requireNonNull(pageSelection, "page selection");
-      if (semanticPublication && (firstLayerValidationPolicy == null || !affectedTaskRefs.isEmpty()))
+      boolean readingDriven = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory
+          .isReadingDrivenValidationPolicy(firstLayerValidationPolicy);
+      boolean readingDrivenProtocol = org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability
+          .READING_DRIVEN_RECORDS.referenceProtocol().equals(referenceProtocol);
+      if (readingDriven != readingDrivenProtocol || (readingDriven && !affectedTaskRefs.isEmpty()))
+        throw new IllegalArgumentException("mixed ordinary reading contract");
+      boolean sourceSelectionMode = org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability
+          .SOURCE_SELECTION_READING.referenceProtocol().equals(referenceProtocol);
+      if (sourceSelectionMode && (!semanticPublication || affectedTaskRefs.isEmpty()
+          || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_READING_PROJECTION.equals(modelEvidenceProjection)
+          || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.DISTINCT_RECORD_ISSUES_VALIDATION.equals(firstLayerValidationPolicy)
+          || (readingKind != null && readingKind != OntologyUseKind.REFERENCE)))
+        throw new IllegalArgumentException("invalid source-selection scoped binding");
+      if (semanticPublication && (firstLayerValidationPolicy == null || (!sourceSelectionMode && !affectedTaskRefs.isEmpty())))
         throw new IllegalArgumentException("invalid semantic scoped publication binding");
       if (firstLayerValidationPolicy != null
-          && (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.FIRST_LAYER_VALIDATION_V2.equals(firstLayerValidationPolicy)
-              || modelEvidenceProjection == null || !affectedTaskRefs.isEmpty()))
+          && (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.supportsFirstLayerValidationPolicy(firstLayerValidationPolicy)
+              || modelEvidenceProjection == null || (!sourceSelectionMode && !affectedTaskRefs.isEmpty())))
         throw new IllegalArgumentException("invalid first-layer policy");
       if (modelEvidenceProjection != null
-          && (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_PROJECTION_V1.equals(modelEvidenceProjection)
-              || !affectedTaskRefs.isEmpty())) throw new IllegalArgumentException("invalid scoped model projection");
-      if (!Set.of("ontology-use-reference-v3-corroboration-v1", "ontology-use-reference-v3-corroboration-v2").contains(referenceProtocol)) throw new IllegalArgumentException("invalid reference protocol");
+          && (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.supportsScopedProjectionRule(modelEvidenceProjection)
+              || (!sourceSelectionMode && !affectedTaskRefs.isEmpty())
+              || (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isScopedReadingProjection(modelEvidenceProjection)
+                  && !semanticPublication && !sourceSelectionMode))) throw new IllegalArgumentException("invalid scoped model projection");
+      if (!Set.of("ontology-use-reference-v3-corroboration-v1", "ontology-use-reference-v3-corroboration-v2",
+          org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol(),
+          org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability.SOURCE_SELECTION_READING.referenceProtocol(),
+          org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability.READING_DRIVEN_RECORDS.referenceProtocol())
+          .contains(referenceProtocol)) throw new IllegalArgumentException("invalid reference protocol");
       explicitLegacyTaskRefs = sortedRefs(explicitLegacyTaskRefs);
       finalTaskRefs = sortedRefs(finalTaskRefs);
       affectedTaskRefs = sortedRefs(affectedTaskRefs);
@@ -131,7 +166,7 @@ public final class OntologyUseExecutionContext {
           || cohortId == null || !cohortId.matches("[0-9a-f]{64}")
           || sourceBasisSha256 == null || !sourceBasisSha256.matches("[0-9a-f]{64}")
           || maxStarts < 1 || maxConcurrency < 1 || cohortMaxConcurrency < maxConcurrency
-          || cohortMaxConcurrency != Math.min(8, maxStarts)
+          || cohortMaxConcurrency > Math.min(8, maxStarts)
           || quotaScope == null || quotaScope.isBlank()) {
         throw new IllegalArgumentException("invalid scoped reading budget proof");
       }
@@ -227,6 +262,19 @@ public final class OntologyUseExecutionContext {
       OntologyUseCheckpoint firstUseCheckpoint, ScopedBinding scopedBinding,
       org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextSet verifiedSourceTexts,
       org.sourceanalysis.app.adapter.cli.VerifiedNativeRecordCorrectionTarget nativeCorrectionTarget) {
+    this(corpus, materials, manifest, expandedSelection, frontendToolIdentity, providerExecutionIdentity,
+        firstRoundExecutionIdentity, firstUseCheckpoint, scopedBinding, verifiedSourceTexts,
+        nativeCorrectionTarget, null);
+  }
+
+  private OntologyUseExecutionContext(
+      OntologyEvidenceCorpus corpus, OntologyUseMaterials materials, UseTaskManifest manifest,
+      Collection<UseTaskManifest.Task> expandedSelection, ObjectNode frontendToolIdentity,
+      ObjectNode providerExecutionIdentity, ObjectNode firstRoundExecutionIdentity,
+      OntologyUseCheckpoint firstUseCheckpoint, ScopedBinding scopedBinding,
+      org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextSet verifiedSourceTexts,
+      org.sourceanalysis.app.adapter.cli.VerifiedNativeRecordCorrectionTarget nativeCorrectionTarget,
+      org.sourceanalysis.app.adapter.cli.VerifiedSourceSelectionReading sourceSelectionReading) {
     this.corpus = Objects.requireNonNull(corpus, "ontology evidence corpus");
     this.materials = Objects.requireNonNull(materials, "ontology use materials");
     this.manifest = Objects.requireNonNull(manifest, "ontology use manifest");
@@ -251,10 +299,19 @@ public final class OntologyUseExecutionContext {
     this.scopedBinding = scopedBinding;
     this.verifiedSourceTexts = verifiedSourceTexts;
     this.nativeCorrectionTarget = nativeCorrectionTarget;
+    this.sourceSelectionReading = sourceSelectionReading;
     if (nativeCorrectionTarget != null && (scopedBinding == null
         || scopedBinding.readingKind() != OntologyUseKind.REFERENCE
         || !scopedBinding.affectedTaskRefs().equals(List.of(nativeCorrectionTarget.taskRef()))))
       throw new IllegalArgumentException("native correction target does not match scoped execution");
+    if (sourceSelectionReading != null && (nativeCorrectionTarget != null || scopedBinding == null
+        || !org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability
+            .SOURCE_SELECTION_READING.referenceProtocol().equals(scopedBinding.referenceProtocol())
+        || !scopedBinding.affectedTaskRefs().contains(sourceSelectionReading.taskRef())
+        || manifest.task(sourceSelectionReading.taskRef()).kind() != OntologyUseKind.REFERENCE
+        || (scopedBinding.readingBudgetProof() != null && !scopedBinding.readingBudgetProof()
+            .sourceBasisSha256().equals(sourceSelectionReading.sourceBasisSha256()))))
+      throw new IllegalArgumentException("source-selection reading does not match scoped execution");
   }
 
   /** Carries only a capability produced by the configured source authenticator. */
@@ -263,11 +320,24 @@ public final class OntologyUseExecutionContext {
     Objects.requireNonNull(target, "native correction target");
     return new OntologyUseExecutionContext(corpus, materials, manifest, expandedSelection, frontendToolIdentity,
         providerExecutionIdentity, firstRoundExecutionIdentity, firstUseCheckpoint, scopedBinding,
-        verifiedSourceTexts, target);
+        verifiedSourceTexts, target, sourceSelectionReading);
   }
 
   org.sourceanalysis.app.adapter.cli.VerifiedNativeRecordCorrectionTarget nativeCorrectionTarget() {
     return nativeCorrectionTarget;
+  }
+
+  /** Carries the independently authenticated source-selection candidate feedback. */
+  public OntologyUseExecutionContext withSourceSelectionReading(
+      org.sourceanalysis.app.adapter.cli.VerifiedSourceSelectionReading reading) {
+    Objects.requireNonNull(reading, "source-selection reading");
+    return new OntologyUseExecutionContext(corpus, materials, manifest, expandedSelection, frontendToolIdentity,
+        providerExecutionIdentity, firstRoundExecutionIdentity, firstUseCheckpoint, scopedBinding,
+        verifiedSourceTexts, nativeCorrectionTarget, reading);
+  }
+
+  org.sourceanalysis.app.adapter.cli.VerifiedSourceSelectionReading sourceSelectionReading() {
+    return sourceSelectionReading;
   }
 
   org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextSet verifiedSourceTexts() {
@@ -282,7 +352,8 @@ public final class OntologyUseExecutionContext {
     return materials;
   }
 
-  UseTaskManifest manifest() {
+  /** Immutable graph retained by the configured runtime for metadata-only summaries. */
+  public UseTaskManifest manifest() {
     return manifest;
   }
 
@@ -320,6 +391,8 @@ public final class OntologyUseExecutionContext {
         throw new IllegalArgumentException("expanded use-task selection must be unique");
       }
       UseTaskManifest.Task actual = manifest.task(task.taskRef());
+      // Manifest tasks are immutable. Its exact instance already owns every checked value.
+      if (actual == task) continue;
       if (actual.kind() != task.kind()
           || !actual.entryIds().equals(task.entryIds())
           || !actual.useRefs().equals(task.useRefs())

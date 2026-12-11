@@ -6,16 +6,257 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.sourceanalysis.app.adapter.provider.StructuredModelRequest;
 import org.sourceanalysis.app.analysis.interpretation.activity.ActivityEntryCoverage;
 import org.sourceanalysis.app.analysis.interpretation.activity.ActivityExplanationResult;
 import org.sourceanalysis.app.analysis.interpretation.activity.ActivityPacketCompletion;
 import org.sourceanalysis.app.analysis.interpretation.activity.ReviewedActivity;
 import org.sourceanalysis.app.analysis.material.CodeReadingMaterialSet;
+import org.sourceanalysis.app.artifact.AnalysisRunId;
+import org.sourceanalysis.app.artifact.CanonicalJsonCodec;
+import org.sourceanalysis.app.artifact.ImmutableBytes;
+import org.sourceanalysis.app.runtime.modeljob.PrivateModelJobResultStore;
 
 class ActivityRetryPacketScopeTest {
+
+  @Test
+  void bindsTheContinuedSliceToItsActualPlanAndRun() {
+    var codec = new CanonicalJsonCodec();
+    String owner = "analysis-run:" + "a".repeat(64);
+    var current = JsonNodeFactory.instance.objectNode().put("packetId", "packet");
+    current.putArray("finalSliceKeys").add("current-slice");
+    var prepared = JsonNodeFactory.instance.objectNode().put("target", "SLICE")
+        .put("sliceKey", "current-slice").put("sliceJobKey", "b".repeat(64))
+        .put("continuationPlanSha256", SourceAnalysisExecution.sha256(codec.encodeCanonical(current).copyToByteArray()));
+    prepared.putObject("intent").put("packetId", "packet");
+    String preparedSha = SourceAnalysisExecution.sha256(codec.encodeCanonical(prepared).copyToByteArray());
+    var proof = JsonNodeFactory.instance.objectNode().put("destinationRun", owner);
+    proof.set("preparation", prepared);
+    proof.set("plan", current);
+    assertThat(SourceAnalysisExecution.verifyContinuedSlicePlan(codec, proof, owner, preparedSha, "packet", "current-slice"))
+        .isEqualTo(current);
+    assertThatThrownBy(() -> SourceAnalysisExecution.verifyContinuedSlicePlan(
+        codec, proof, owner, preparedSha, "packet", "old-slice"))
+        .hasMessage("ACTIVITY_CONTINUATION_SLICE_PROOF_MISMATCH");
+    ((ObjectNode) proof.path("plan")).put("packetId", "other-packet");
+    assertThatThrownBy(() -> SourceAnalysisExecution.verifyContinuedSlicePlan(
+        codec, proof, owner, preparedSha, "packet", "current-slice"))
+        .hasMessage("ACTIVITY_CONTINUATION_SLICE_PROOF_MISMATCH");
+  }
+
+  @Test
+  void continuationBindsOneDispatchPerOriginalRoleDespiteConfigurationAliases() {
+    var codec = new CanonicalJsonCodec();
+    var receipt = JsonNodeFactory.instance.objectNode().put("target", "NEXT_SELECTION")
+        .put("cohortId", "cohort").put("materialBasisSha256", "basis").put("providerTier", "fast");
+    receipt.putObject("intent").put("target", "NEXT_SELECTION").put("originalRun", "original")
+        .put("packetId", "packet").put("planJobKey", "first-plan").put("originalConfiguration", "/old/one.json");
+    String key = SourceAnalysisExecution.activityContinuationBindingKey(codec, receipt, "first");
+    var alternate = receipt.deepCopy().put("providerTier", "default");
+    ((ObjectNode) alternate.path("intent")).put("originalConfiguration", "/old/./one.json");
+    assertThat(SourceAnalysisExecution.activityContinuationBindingKey(codec, alternate, "second")).isEqualTo(key);
+    ((ObjectNode) alternate.path("intent")).put("planJobKey", "other-plan");
+    assertThat(SourceAnalysisExecution.activityContinuationBindingKey(codec, alternate, "second")).isNotEqualTo(key);
+  }
+
+  @Test
+  void packingPolicyCannotCreateASecondDispatchForTheSameSelectionPosition() {
+    var codec = new CanonicalJsonCodec();
+    var receipt = JsonNodeFactory.instance.objectNode().put("target", "NEXT_SELECTION")
+        .put("materialBasisSha256", "basis");
+    var intent = receipt.putObject("intent").put("target", "NEXT_SELECTION");
+    intent.putObject("priorSelection").put("run", "prior").put("preparedSha256", "prior-digest");
+    String sourceOrder = SourceAnalysisExecution.activityContinuationBindingKey(codec, receipt, "first");
+    intent.put("bodyOrder", "REQUESTED_MISSING_FIRST");
+    assertThat(SourceAnalysisExecution.activityContinuationBindingKey(codec, receipt, "second")).isEqualTo(sourceOrder);
+  }
+
+  @Test
+  void oversizedScopeIntentUsesOneBindingForTheExactGenesisOnly() {
+    var codec = new CanonicalJsonCodec();
+    var receipt = JsonNodeFactory.instance.objectNode().put("target", "NEXT_SELECTION")
+        .put("materialBasisSha256", "basis");
+    var intent = receipt.putObject("intent").put("target", "NEXT_SELECTION")
+        .put("originalConfiguration", "/frozen/config.json");
+    assertThat(SourceAnalysisExecution.activityCapacityRepartitionSlice(intent)).isNull();
+    String regular = SourceAnalysisExecution.activityContinuationBindingKey(codec, receipt, "ordinary");
+    intent.put("repartitionSliceKey", "oversized-scope");
+    assertThat(SourceAnalysisExecution.activityCapacityRepartitionSlice(intent)).isEqualTo("oversized-scope");
+    String scoped = SourceAnalysisExecution.activityContinuationBindingKey(codec, receipt, "scoped");
+    assertThat(scoped).isNotEqualTo(regular);
+    intent.put("originalConfiguration", "/frozen/./config.json");
+    assertThat(SourceAnalysisExecution.activityContinuationBindingKey(codec, receipt, "alternate")).isEqualTo(scoped);
+    for (String incompatible : List.of("priorSelection", "failedSelectionReservationId", "bodyOrder")) {
+      intent.put(incompatible, "another purpose");
+      assertThatThrownBy(() -> SourceAnalysisExecution.activityCapacityRepartitionSlice(intent))
+          .hasMessage("ACTIVITY_CONTINUATION_CAPACITY_REPARTITION_INTENT_INVALID");
+      intent.remove(incompatible);
+    }
+  }
+
+  @Test
+  void exactFailedSelectionProofRequiresInvalidTerminalRawAndRepairedEntryMap(@TempDir Path journal) {
+    var codec = new CanonicalJsonCodec();
+    var store = new PrivateModelJobResultStore(journal, AnalysisRunId.parse("analysis-run:" + "a".repeat(64)),
+        "activity");
+    String packet = "packet:entry-map-fixture";
+    String oldJob = "b".repeat(64);
+    String unsettledJob = "c".repeat(64);
+    String stage = "READING_selection_1";
+    var previous = selectionRequest(codec, "activity-reading:" + packet + ":selection:1:attempt-1",
+        "{\"entryKeys\":[\"E1\"]}");
+    String nextTask = "activity-reading:" + packet + ":continuation-selection:1:attempt-1";
+    var next = selectionRequest(codec, nextTask, """
+        {"entryKeys":["E1"],"entries":[{"key":"E1","methodRef":"M1"}],"completeUnits":[{"ref":"M1"}]}
+        """);
+    var bad = selectionRequest(codec, nextTask, """
+        {"entryKeys":["E1"],"entries":[{"key":"E1","methodRef":"M2"}],"completeUnits":[{"ref":"M1"}]}
+        """);
+    var raw = codec.canonicalizeStrictJson(selectionBytes("{\"slices\":[{\"entryKeys\":[]}]}"));
+    var requestRecord = selectionAttempt("REQUEST", null).put("packetId", packet)
+        .put("taskId", previous.taskId()).put("taskKind", previous.taskKind())
+        .put("inputBase64", Base64.getEncoder().encodeToString(previous.untrustedInputJson().copyToByteArray()));
+    for (String job : List.of(oldJob, unsettledJob)) {
+      store.writeStageAttemptRecord(job, stage, 1, "request", requestRecord);
+      store.writeStageAttemptRecord(job, stage, 1, "started", selectionAttempt("STARTED", null));
+      store.writeStageAttemptRecord(job, stage, 1, "validation", selectionAttempt("INVALID", "RESPONSE_SCHEMA_INVALID"));
+      store.writeStageAttemptRecord(job, stage, 1, "response", selectionAttempt("RESPONSE", null)
+          .put("responseBase64", Base64.getEncoder().encodeToString(raw.copyToByteArray())));
+    }
+    store.writeStageAttemptRecord(oldJob, stage, 1, "outcome", selectionAttempt("FAILED", "RESPONSE_SCHEMA_INVALID"));
+    var proof = SourceAnalysisExecution.verifyFailedActivitySelectionNative(codec, store, oldJob, packet, previous, next, raw);
+    assertThat(proof.path("stage").asText()).isEqualTo(stage);
+    assertThat(proof.path("reason").asText()).isEqualTo("RESPONSE_SCHEMA_INVALID");
+    assertThat(SourceAnalysisExecution.verifyFailedActivitySelectionNative(codec, store, oldJob, packet, previous, next, raw))
+        .isEqualTo(proof);
+    assertThatThrownBy(() -> SourceAnalysisExecution.verifyFailedActivitySelectionNative(
+        codec, store, unsettledJob, packet, previous, next, raw))
+        .hasMessage("ACTIVITY_CONTINUATION_FAILED_SELECTION_NATIVE_MISMATCH");
+    assertThatThrownBy(() -> SourceAnalysisExecution.verifyFailedActivitySelectionNative(
+        codec, store, oldJob, packet, previous, bad, raw))
+        .hasMessage("ACTIVITY_CONTINUATION_FAILED_SELECTION_MAPPING_NOT_REPAIRED");
+    assertThatThrownBy(() -> SourceAnalysisExecution.verifyFailedActivitySelectionNative(
+        codec, store, oldJob, "packet:other", previous, next, raw))
+        .hasMessage("ACTIVITY_CONTINUATION_FAILED_SELECTION_NATIVE_MISMATCH");
+    assertThatThrownBy(() -> SourceAnalysisExecution.verifyFailedActivitySelectionNative(
+        codec, store, oldJob, packet, previous, next, selectionBytes("{\"slices\":[]}")))
+        .hasMessage("ACTIVITY_CONTINUATION_FAILED_SELECTION_RAW_MISMATCH");
+  }
+
+  @Test
+  void failedSelectionProofMayOnlyBindTheInitialContinuationAndDoesNotCreateAnotherDispatchKey() {
+    var codec = new CanonicalJsonCodec();
+    var receipt = JsonNodeFactory.instance.objectNode().put("target", "NEXT_SELECTION")
+        .put("materialBasisSha256", "basis");
+    var intent = receipt.putObject("intent").put("target", "NEXT_SELECTION");
+    String key = SourceAnalysisExecution.activityContinuationBindingKey(codec, receipt, "old");
+    assertThat(SourceAnalysisExecution.activityFailedSelectionReservation(intent)).isNull();
+    intent.put("failedSelectionReservationId", "d".repeat(64));
+    assertThat(SourceAnalysisExecution.activityFailedSelectionReservation(intent)).isEqualTo("d".repeat(64));
+    assertThat(SourceAnalysisExecution.activityContinuationBindingKey(codec, receipt, "new")).isEqualTo(key);
+    intent.putObject("priorSelection");
+    assertThatThrownBy(() -> SourceAnalysisExecution.activityFailedSelectionReservation(intent))
+        .hasMessage("ACTIVITY_CONTINUATION_FAILED_SELECTION_INTENT_INVALID");
+    intent.remove("priorSelection");
+    intent.put("target", "SLICE");
+    assertThatThrownBy(() -> SourceAnalysisExecution.activityFailedSelectionReservation(intent))
+        .hasMessage("ACTIVITY_CONTINUATION_FAILED_SELECTION_INTENT_INVALID");
+  }
+
+  private static StructuredModelRequest selectionRequest(CanonicalJsonCodec codec, String task, String input) {
+    return new StructuredModelRequest(task, "ACTIVITY_READING_PLAN", "read the exact scope",
+        codec.canonicalizeStrictJson(selectionBytes(input)), selectionBytes("{}"), 3_000);
+  }
+
+  private static ImmutableBytes selectionBytes(String json) {
+    return ImmutableBytes.copyOf(json.getBytes(StandardCharsets.UTF_8));
+  }
+
+  private static ObjectNode selectionAttempt(String status, String reason) {
+    var event = JsonNodeFactory.instance.objectNode().put("schemaVersion", "activity-reading-attempt-v1")
+        .put("status", status).put("attemptOrdinal", 1);
+    return reason == null ? event.putNull("reasonCode") : event.put("reasonCode", reason);
+  }
+
+  @Test
+  void historicalSliceGuardRecognizesAnAttemptAtItsOriginalKey(@TempDir Path journal) {
+    var store = new PrivateModelJobResultStore(journal, AnalysisRunId.parse("analysis-run:" + "a".repeat(64)),
+        "activity");
+    String oldKey = "b".repeat(64);
+    var event = JsonNodeFactory.instance.objectNode().put("status", "STARTED");
+    store.writeStageAttemptRecord(oldKey, "DRAFT", 1, "started", event);
+    assertThat(SourceAnalysisExecution.hasHistoricalActivityStage(store, oldKey, "DRAFT", 2)).isFalse();
+    store.writeStageAttemptRecord(oldKey, "DRAFT", 2, "outcome", event.put("status", "FAILED"));
+    assertThat(SourceAnalysisExecution.hasHistoricalActivityStage(store, oldKey, "DRAFT", 2)).isTrue();
+    assertThat(SourceAnalysisExecution.hasHistoricalActivityStage(store, "c".repeat(64), "DRAFT", 2)).isFalse();
+  }
+
+  @Test
+  void routesExactActivityReviewRecoveryToTheConfiguredRuntime() {
+    StringWriter errors = new StringWriter();
+    int exit = SourceAnalysisCli.executeConfigured(new String[] {
+        "--config", "/missing-activity-config.json", "execute-step", "--target",
+        "flow-interpretation", "--material-run", "analysis-run:" + "a".repeat(64),
+        "--technical-config", "/missing-technical-config.json", "--activity-review-resume",
+        "/missing-activity-recovery.json"
+    }, new PrintWriter(new StringWriter()), new PrintWriter(errors));
+
+    assertThat(exit).isNotZero();
+    assertThat(errors.toString()).contains("CONFIGURATION").doesNotContain("ARGUMENTS_INVALID");
+  }
+
+  @Test
+  void routesExactContinuationOnlyForItsOwnStep05Binding() {
+    String[] command = {
+        "--config", "/missing-activity-continuation-config.json", "execute-step", "--target",
+        "flow-interpretation", "--material-run", "analysis-run:" + "a".repeat(64),
+        "--technical-config", "/missing-technical-config.json", "--activity-continuation",
+        "/missing-continuation.json"
+    };
+    StringWriter errors = new StringWriter();
+    assertThat(SourceAnalysisCli.executeConfigured(command, new PrintWriter(new StringWriter()),
+        new PrintWriter(errors))).isNotZero();
+    assertThat(errors.toString()).contains("CONFIGURATION").doesNotContain("ARGUMENTS_INVALID");
+
+    String[] ambiguous = java.util.Arrays.copyOf(command, command.length + 2);
+    ambiguous[command.length] = "--activity-review-resume";
+    ambiguous[command.length + 1] = "/missing-review-resume.json";
+    errors.getBuffer().setLength(0);
+    assertThat(SourceAnalysisCli.executeConfigured(ambiguous, new PrintWriter(new StringWriter()),
+        new PrintWriter(errors))).isNotZero();
+    assertThat(errors.toString()).contains("ARGUMENTS_INVALID");
+  }
+
+  @Test
+  void reopensPublicationOrderWithoutIgnoringAnyPacketDisposition() {
+    var first = activity("activity:a", "packet:a", "entry:a", "First");
+    var second = activity("activity:b", "packet:b", "entry:b", "Second");
+    var alpha = new ActivityPacketCompletion("packet:a", List.of("entry:a"),
+        ActivityPacketCompletion.Completion.COMPLETE, List.of("whole-packet"), List.of("whole-packet"), List.of());
+    var beta = new ActivityPacketCompletion("packet:b", List.of("entry:b"),
+        ActivityPacketCompletion.Completion.COMPLETE, List.of("whole-packet"), List.of("whole-packet"), List.of());
+    var expected = new ActivityExplanationResult(List.of(second, first), List.of(), List.of(), List.of(beta, alpha), null);
+    var published = new ActivityExplanationResult(List.of(first, second), List.of(), List.of(), List.of(alpha, beta), null);
+    var drift = new ActivityPacketCompletion("packet:b", List.of("entry:b"),
+        ActivityPacketCompletion.Completion.INCOMPLETE, List.of("whole-packet"), List.of(),
+        List.of(new ActivityPacketCompletion.IncompleteScope("whole-packet", List.of("entry:b"), "FIXTURE_GAP")));
+
+    assertThat(SourceAnalysisExecution.samePublishedActivities(expected, published)).isTrue();
+    assertThat(SourceAnalysisExecution.samePublishedActivities(expected,
+        new ActivityExplanationResult(List.of(first, second), List.of(), List.of(), List.of(alpha, drift), null))).isFalse();
+    var changed = activity("activity:b", "packet:b", "entry:b", "Changed");
+    assertThat(SourceAnalysisExecution.samePublishedActivities(expected,
+        new ActivityExplanationResult(List.of(first, changed), List.of(), List.of(), List.of(alpha, beta), null))).isFalse();
+  }
 
   @Test
   void selectsFailedPacketsWithoutTreatingSampleOmissionsAsFailures() {

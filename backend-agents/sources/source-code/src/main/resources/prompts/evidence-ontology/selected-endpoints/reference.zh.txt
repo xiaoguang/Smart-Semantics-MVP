@@ -1,0 +1,1 @@
+关系两端只选择一次：使用本绑定的实体目录键，并在 relation.direction 填 FIRST_TO_SECOND 或 SECOND_TO_FIRST。程序据此生成准确引用；不得另填 fromEntityRef 或 toEntityRef。方向表示这条关系本身，不由菜单顺序推断业务。原文、条件、未决边界和引文要求保持。

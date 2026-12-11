@@ -419,5 +419,5 @@ final class SavedCodeReadingMaterialRunStateCodec {
       String materialProducerVersion,
       String materialSchemaVersion,
       CodeReadingMaterialProfile materialProfile,
-      String materialBasisSha256) {}
+      String materialBasisSha256) implements CodeReadingMaterialInput {}
 }

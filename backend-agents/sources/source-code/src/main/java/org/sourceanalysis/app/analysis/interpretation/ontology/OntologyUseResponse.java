@@ -79,13 +79,28 @@ public final class OntologyUseResponse {
   /** Program-only resolution; the original schema-validated response is never rewritten. */
   public static ReferenceResolution resolveReferenceV3(
       OntologyUseResponse raw, ObjectNode verifiedSourceMap) {
+    if (raw == null || !"urn:sourceanalysis:ontology-reference-response-v3".equals(raw.schemaVersion()))
+      throw new IllegalArgumentException("REFERENCE_V3_RESOLUTION_INVALID");
+    return resolveReferenceEndpoints(raw, verifiedSourceMap);
+  }
+
+  public static boolean hasProgramResolvedEndpoints(String schemaVersion) {
+    return "urn:sourceanalysis:ontology-reference-response-v3".equals(schemaVersion)
+        || ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol().equals(schemaVersion);
+  }
+
+  /** Resolves the selected pair without changing the model's raw answer or its quote protocol. */
+  public static ReferenceResolution resolveReferenceEndpoints(
+      OntologyUseResponse raw, ObjectNode verifiedSourceMap) {
     Objects.requireNonNull(raw, "raw reference response");
     Objects.requireNonNull(verifiedSourceMap, "verified source map");
-    if (!"urn:sourceanalysis:ontology-reference-response-v3".equals(raw.schemaVersion()))
+    if (!hasProgramResolvedEndpoints(raw.schemaVersion()))
       throw new IllegalArgumentException("REFERENCE_V3_RESOLUTION_INVALID");
+    boolean sourceUnitEvidence = "urn:sourceanalysis:ontology-reference-response-v3".equals(raw.schemaVersion());
     JsonNode entities = verifiedSourceMap.path("useFirstEntityCatalog");
     JsonNode scenes = verifiedSourceMap.path("useFirstEndpointCatalog");
-    JsonNode units = verifiedSourceMap.path("issuedEvidenceUnits");
+    JsonNode units = sourceUnitEvidence ? verifiedSourceMap.path("issuedEvidenceUnits")
+        : com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
     if (!entities.isObject() || !scenes.isObject() || !units.isObject())
       throw new IllegalArgumentException("REFERENCE_V3_RESOLUTION_INVALID");
     boolean source = "SOURCE_SELECTION".equals(raw.value.path("kindVariant").asText());
@@ -122,7 +137,7 @@ public final class OntologyUseResponse {
     }
     ObjectNode evidence = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
     ObjectNode usedUnits = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
-    collectV3Evidence(raw.value, "", units, verifiedSourceMap, raw.taskRef(), evidence, usedUnits);
+    if (sourceUnitEvidence) collectV3Evidence(raw.value, "", units, verifiedSourceMap, raw.taskRef(), evidence, usedUnits);
     ObjectNode result = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
     result.put("schemaVersion", "ontology-reference-resolution-v1");
     result.put("taskRef", raw.taskRef());
@@ -132,7 +147,7 @@ public final class OntologyUseResponse {
     result.set("relations", endpoints);
     result.set("evidence", evidence);
     result.set("units", usedUnits);
-    if (referenceV3CorroborationPolicy(verifiedSourceMap, raw.taskRef())) {
+    if (sourceUnitEvidence && referenceV3CorroborationPolicy(verifiedSourceMap, raw.taskRef())) {
       ObjectNode proof = result.putObject("priorCorroboration");
       proof.put("schemaVersion", verifiedSourceMap.path("referencePriorCorroboration").path("schemaVersion").asText());
       ObjectNode bindings = proof.putObject("bindings");
@@ -384,6 +399,16 @@ public final class OntologyUseResponse {
         && (!properties.path("bindingResults").isObject() || properties.has("quantityFamilies"))) {
       throw new IllegalArgumentException("ontology business binding v2 schema has invalid root shape");
     }
+    if (OntologyUseWireContract.isReadingDrivenSchema(schemaId)) {
+      Set<String> expected = new HashSet<>(Set.of("taskRef", "kind", "unknowns", "scopeAssessment"));
+      expected.add(kind == OntologyUseKind.BUSINESS_BINDING ? "bindingResults" : "ontology");
+      if (kind == OntologyUseKind.REFERENCE || kind == OntologyUseKind.BUSINESS_BINDING)
+        expected.add("kindVariant");
+      Set<String> actual = new HashSet<>();
+      properties.fieldNames().forEachRemaining(actual::add);
+      if (!actual.equals(expected))
+        throw new IllegalArgumentException("ordinary reading schema has invalid root shape");
+    }
     return new SchemaIdentity(schemaId, kind, taskRef);
   }
 
@@ -393,11 +418,14 @@ public final class OntologyUseResponse {
     result.put("urn:sourceanalysis:ontology-reference-response-v1", OntologyUseKind.REFERENCE);
     result.put("urn:sourceanalysis:ontology-reference-response-v2", OntologyUseKind.REFERENCE);
     result.put("urn:sourceanalysis:ontology-reference-response-v3", OntologyUseKind.REFERENCE);
+    result.put(ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol(), OntologyUseKind.REFERENCE);
     result.put("urn:sourceanalysis:ontology-computation-response-v1", OntologyUseKind.COMPUTATION);
     result.put(
         "urn:sourceanalysis:ontology-business-binding-response-v1",
         OntologyUseKind.BUSINESS_BINDING);
     result.put("urn:sourceanalysis:ontology-business-binding-response-v2", OntologyUseKind.BUSINESS_BINDING);
+    for (OntologyUseKind kind : OntologyUseKind.values())
+      result.put(OntologyUseWireContract.readingDrivenSchemaId(kind), kind);
     return Map.copyOf(result);
   }
 

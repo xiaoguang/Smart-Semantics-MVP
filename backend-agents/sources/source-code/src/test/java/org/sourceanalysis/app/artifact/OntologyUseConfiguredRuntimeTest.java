@@ -3335,6 +3335,185 @@ class OntologyUseConfiguredRuntimeTest {
       int providerCallsBeforePlan,
       int providerCallsAfterPlan) {}
 
+  @Test
+  void programLocatedExistingClaimPublishesAndReopensWithoutAdoptingBusinessValues() throws Exception {
+    runExistingClaimPublication(false);
+  }
+
+  @Test
+  void programMaterialMenuPublishesAndReopensWithoutAdoptingBusinessValues() throws Exception {
+    runExistingClaimPublication(true);
+  }
+
+  private void runExistingClaimPublication(boolean programMaterialMenu) throws Exception {
+    temporaryDirectory = Files.createDirectories(Path.of("target", "program-located-existing-claim-acceptance", java.util.UUID.randomUUID().toString()).toAbsolutePath());
+    V16ReferenceChain chain = executePartialV16ReferenceChain("formal", true, null, true);
+    Path configFile = chain.fixture().configFile();
+    ObjectNode config = (ObjectNode) JSON.readTree(Files.readAllBytes(configFile));
+    ObjectNode originalOntology = ((ObjectNode) config.path("ontology")).deepCopy();
+    config.put("schemaVersion", "ontology-reading-from-technical-materials");
+    ObjectNode nativeOntology = config.putObject("ontology");
+    nativeOntology.put("materialRunId", reopenRequest(configFile, chain.localRun()).request().ontologyInputs().evidenceInput().step05Reference().address().runId().value());
+    nativeOntology.set("profile", originalOntology.path("profile"));
+    ((ObjectNode) config.at("/modelJobs/provider")).put("model", "gpt-5.6-luna").put("reasoningEffort", "low");
+    ((ObjectNode) config.path("policies")).put("output", Path.of("src/main/resources/org/sourceanalysis/app/artifact/policies/ontology-issue-guided-native-review.json").toAbsolutePath().toString());
+    Files.write(configFile, CODEC.encodeCanonical(config).copyToByteArray());
+    var environment = new java.util.HashMap<>(chain.environment()); environment.put("JAVA_TOOL_OPTIONS", "-Xmx768m");
+    String localTask = chain.plan().localTaskRefs().get(0);
+    var localJournal = new org.sourceanalysis.app.runtime.modeljob.PrivateModelJobResultStore(chain.root().resolve("journal"), AnalysisRunId.parse(chain.localRun()), "ontology-single-entry");
+    var local = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome.fromJson(localJournal.readOntologyOutcome(sha256(localTask.getBytes(java.nio.charset.StandardCharsets.UTF_8))).orElseThrow());
+    var definitions = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.completeRecordDirectory(localTask, local.kind(), local.response().orElseThrow().toJson())
+        .stream().filter(ref -> "entities".equals(ref.category())).limit(2).toList();
+    assertThat(definitions).hasSize(2);
+    java.util.List<String> targets = new java.util.ArrayList<>();
+    for (var definition : definitions) {
+      ObjectNode identity = JSON.createObjectNode(); identity.set("checkpoint", OntologyPublicationSupport.metadataNode(chain.localCheckpoint()));
+      identity.set("nativeRef", definition.toJson()); identity.put("responseFingerprint", local.responseFingerprint());
+      targets.add("native-record:" + sha256(CODEC.encodeCanonical(identity).copyToByteArray()));
+    }
+    ObjectNode plan = JSON.createObjectNode().put("schemaVersion", "ontology-plan-issue-guided-native-review")
+        .put("profile", "DERIVE_REVIEWED_BUSINESS_VIEW").put("serviceTier", "fast").put("nativeReadingRepresentation", "use-and-source-context");
+    plan.set("firstReadingCheckpoint", OntologyPublicationSupport.metadataNode(chain.localCheckpoint()));
+    plan.set("jointReadingCheckpoint", OntologyPublicationSupport.metadataNode(chain.referenceCheckpoint()));
+    plan.putArray("tasks"); plan.putArray("selectedRecordRefs").add(targets.get(0));
+    plan.putObject("readingBudget").put("maxNewStarts", 2).put("maxConcurrency", 1);
+    Path budgetRoot = chain.root().resolve("journal/ontology-reading-budgets-v2");
+    java.util.List<Path> oldLimits;
+    try (var files = Files.list(budgetRoot)) { oldLimits = files.map(p -> p.resolve("limits.json")).filter(Files::isRegularFile).toList(); }
+    assertThat(oldLimits).hasSize(1);
+    ObjectNode limits = (ObjectNode) JSON.readTree(Files.readAllBytes(oldLimits.get(0)));
+    var prior = localJournal.reopenOntologyReadingBudget(limits.path("cohortId").asText(), limits.path("sourceBasisSha256").asText(),
+        textValues(limits.path("entryIds")), limits.path("maxStarts").asInt(), limits.path("maxConcurrency").asInt());
+    ObjectNode campaign = plan.putObject("readingCampaign"), descriptor = campaign.putObject("priorBudget");
+    for (String key : List.of("cohortId", "sourceBasisSha256", "entryIds", "maxStarts", "maxConcurrency")) descriptor.set(key, limits.path(key).deepCopy());
+    ObjectNode grant = campaign.putObject("authorization").put("schemaVersion", "ontology-authorized-reading-campaign")
+        .put("authorizationId", sha256("scripted-existing-claim-test".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+        .put("journalRootSha256", sha256(chain.root().resolve("journal").toRealPath().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+        .put("sourceBasisSha256", prior.sourceBasisSha256()).put("priorCohortId", prior.cohortId())
+        .put("priorSnapshotSha256", sha256(CODEC.encodeCanonical(localJournal.ontologyReadingBudget(prior)).copyToByteArray()))
+        .put("maxNewStarts", 32).put("maxConcurrency", 1);
+    grant.set("entryIds", limits.path("entryIds").deepCopy());
+    // Produce the normal authorized first-layer parents rather than weakening the native budget gate.
+    config.put("schemaVersion", "ontology-use-reading-from-saved-materials");
+    config.set("ontology", originalOntology.deepCopy());
+    ((ObjectNode) config.path("ontology")).set("readingCampaign", campaign.deepCopy());
+    ((ObjectNode) config.path("modelJobs")).put("maxConcurrentJobs", 1);
+    ((ObjectNode) config.at("/modelJobs/provider")).put("maxConcurrentJobs", 1);
+    ((ObjectNode) config.path("policies")).put("output", Path.of("src/main/resources/org/sourceanalysis/app/artifact/policies/ontology-use-shared-body-materials.json").toAbsolutePath().toString());
+    Files.write(configFile, CODEC.encodeCanonical(config).copyToByteArray());
+    List<String> localOptions = new ArrayList<>(scopedLocalStartOptions(chain.includedEntries(), List.of()));
+    localOptions.set(localOptions.indexOf("--max-starts") + 1, "32"); localOptions.addAll(List.of("--service-tier", "fast", "--format", "json"));
+    Invocation newLocalStart = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "start", localOptions.toArray(String[]::new));
+    assertThat(newLocalStart.exitCode()).as(newLocalStart.errors()).isZero(); String newLocalRun = JSON.readTree(newLocalStart.output()).path("runId").asText();
+    localTask = reopenRequest(configFile, newLocalRun).request().ontologyInputs().selectedTaskRefs().stream().sorted().findFirst().orElseThrow();
+    Invocation newLocalDone = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "execute-step", "--target", "ontology-single", "--run", newLocalRun, "--format", "json");
+    assertThat(newLocalDone.exitCode()).as(newLocalDone.errors()).isZero();
+    List<String> jointOptions = new ArrayList<>(scopedCatalogStartOptions(chain.includedEntries(), "reference", List.of(newLocalRun), List.of()));
+    jointOptions.set(jointOptions.indexOf("--max-starts") + 1, "32"); jointOptions.addAll(List.of("--service-tier", "fast", "--format", "json"));
+    Invocation newJointStart = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "start", jointOptions.toArray(String[]::new));
+    assertThat(newJointStart.exitCode()).as(newJointStart.errors()).isZero(); String newJointRun = JSON.readTree(newJointStart.output()).path("runId").asText();
+    Invocation newJointDone = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "execute-step", "--target", "ontology-catalog", "--run", newJointRun, "--format", "json");
+    assertThat(newJointDone.exitCode()).as(newJointDone.errors()).isZero();
+    ModulePublicationReference sourceFirst, sourceJoint;
+    try (var sourceStore = RunStoreBootstrap.open(Path.of(config.at("/paths/runStore").asText()))) {
+      sourceFirst = RunStoreBootstrap.reopenAnalysisRunOutput(sourceStore, AnalysisRunId.parse(newLocalRun)).orElseThrow().ontologyOutput().singleCheckpoint();
+      sourceJoint = RunStoreBootstrap.reopenAnalysisRunOutput(sourceStore, AnalysisRunId.parse(newJointRun)).orElseThrow().ontologyOutput().catalogCheckpoint();
+    }
+    var freshLocalJournal = new org.sourceanalysis.app.runtime.modeljob.PrivateModelJobResultStore(chain.root().resolve("journal"), AnalysisRunId.parse(newLocalRun), "ontology-single-entry");
+    local = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome.fromJson(freshLocalJournal.readOntologyOutcome(sha256(localTask.getBytes(java.nio.charset.StandardCharsets.UTF_8))).orElseThrow());
+    definitions = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.completeRecordDirectory(localTask, local.kind(), local.response().orElseThrow().toJson())
+        .stream().filter(ref -> "entities".equals(ref.category())).limit(2).toList();
+    assertThat(definitions).hasSize(2);
+    targets.clear();
+    for (var definition : definitions) {
+      ObjectNode identity = JSON.createObjectNode(); identity.set("checkpoint", OntologyPublicationSupport.metadataNode(sourceFirst));
+      identity.set("nativeRef", definition.toJson()); identity.put("responseFingerprint", local.responseFingerprint());
+      targets.add("native-record:" + sha256(CODEC.encodeCanonical(identity).copyToByteArray()));
+    }
+    plan.remove("readingCampaign"); plan.set("firstReadingCheckpoint", OntologyPublicationSupport.metadataNode(sourceFirst));
+    plan.set("jointReadingCheckpoint", OntologyPublicationSupport.metadataNode(sourceJoint));
+    plan.putArray("selectedRecordRefs").add(targets.get(0));
+    config.put("schemaVersion", "ontology-reading-from-technical-materials");
+    config.set("ontology", nativeOntology);
+    ((ObjectNode) config.path("policies")).put("output", Path.of("src/main/resources/org/sourceanalysis/app/artifact/policies/ontology-issue-guided-native-review.json").toAbsolutePath().toString());
+    Files.write(configFile, CODEC.encodeCanonical(config).copyToByteArray());
+    Path initialPlan = chain.root().resolve("native-parent-plan.json"); Files.write(initialPlan, CODEC.encodeCanonical(plan).copyToByteArray());
+    Invocation start = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "start", "--target", "ontology-refinement", "--refinement-plan", initialPlan.toString(), "--format", "json");
+    assertThat(start.exitCode()).as(start.errors()).isZero(); String parent = JSON.readTree(start.output()).path("runId").asText();
+    Invocation execute = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "execute-step", "--target", "ontology-refinement", "--refinement-plan", initialPlan.toString(), "--run", parent, "--format", "json");
+    assertThat(execute.exitCode()).as(execute.errors()+execute.output()).isZero();
+    Invocation before = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "artifact", "--run", parent, "--key", "ONTOLOGY_CATALOG", "--max-bytes", "8000000");
+    assertThat(before.exitCode()).as(before.errors()).isZero();
+    ObjectNode menu = JSON.createObjectNode().put("schemaVersion", "ontology-existing-claim-questions").put("materialTaskRef", localTask).put("scopeRef", "scope:engineering-existing-definitions");
+    ObjectNode question = menu.putArray("questions").addObject().put("questionKind", "SCOPED_DEFINITION_CORRESPONDENCE");
+    var selected = question.putArray("targetRefs"); targets.forEach(selected::add); question.putArray("reviewedFields").add("businessName");
+    question.putArray("operationRefs"); question.putArray("sourceObservationRefs");
+    Path menuFile = chain.root().resolve("questions.json"); Files.write(menuFile, CODEC.encodeCanonical(menu).copyToByteArray());
+    plan.remove("readingCampaign"); plan.put("currentNativeReviewRun", parent).put("nativeRepairRepresentation", "referenced-source-context")
+        .put("nativeMemberReviewContract", programMaterialMenu
+            ? "existing-claims-with-program-material-menu" : "existing-claims-with-program-located-evidence")
+        .put("reviewPhase", "READ_CHECK_ONLY");
+    var allTargets = plan.putArray("selectedRecordRefs"); targets.stream().sorted().forEach(allTargets::add);
+    plan.putObject("existingClaimQuestions").put("file", menuFile.toString()).put("sha256", sha256(Files.readAllBytes(menuFile)));
+    Path reviewPlan = chain.root().resolve("existing-claim-plan.json"); Files.write(reviewPlan, CODEC.encodeCanonical(plan).copyToByteArray());
+    Invocation queued = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "start", "--target", "ontology-refinement", "--refinement-plan", reviewPlan.toString(), "--format", "json");
+    assertThat(queued.exitCode()).as(queued.errors()).isZero(); String run = JSON.readTree(queued.output()).path("runId").asText();
+    Invocation done = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "execute-step", "--target", "ontology-refinement", "--refinement-plan", reviewPlan.toString(), "--run", run, "--format", "json");
+    assertThat(done.exitCode()).as(done.errors()+done.output()).isZero(); int calls = requestCount(chain.capture());
+    Invocation reopened = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "artifact", "--run", run, "--key", "ONTOLOGY_CATALOG", "--max-bytes", "8000000");
+    assertThat(reopened.exitCode()).as(reopened.errors()).isZero(); JsonNode catalog = JSON.readTree(reopened.output());
+    assertThat(catalog.path("derivedView")).isEqualTo(JSON.readTree(before.output()).path("derivedView"));
+    if (!programMaterialMenu) {
+      assertThat(catalog.at("/nativeReviewBinding/existingClaimReviews/0/pairState").asText()).isEqualTo("AGREED");
+      assertThat(catalog.at("/nativeReviewBinding/existingClaimReviews/0/adoption").asText()).isEqualTo("NOT_APPLIED");
+      assertThat(catalog.at("/nativeReviewBinding/observations/0/questions/0/questionRef"))
+          .isEqualTo(catalog.at("/nativeReviewBinding/existingClaimReviews/0/questionRef"));
+    }
+    assertThat(catalog.at("/nativeReviewBinding/observations/0/taskWitnesses")).hasSize(2);
+    if (programMaterialMenu) {
+      JsonNode receipt = catalog.at("/nativeReviewBinding/existingClaimReviews/0");
+      assertThat(receipt.path("adoption").asText()).isEqualTo("NOT_APPLIED");
+      assertThat(receipt.path("pairState").asText()).isEqualTo("AGREED");
+      assertThat(receipt.path("readConclusion").asText()).isEqualTo("UNRESOLVED");
+      assertThat(receipt.path("checkConclusion").asText()).isEqualTo("UNRESOLVED");
+      assertThat(receipt.at("/reading/responseSha256").asText()).isNotBlank();
+      assertThat(receipt.at("/reading/answerSha256").asText()).isNotBlank();
+      assertThat(receipt.at("/reading/businessUnknowns/0/statementSha256").asText()).isNotBlank();
+      assertThat(receipt.at("/reading/businessUnknowns/0/relevantFields")).isEmpty();
+      assertThat(receipt.at("/reading/materialRequests")).isEmpty();
+      assertThat(receipt.at("/independentCheck/responseSha256").asText()).isNotBlank();
+      assertThat(receipt.at("/independentCheck/answerSha256").asText()).isNotBlank();
+      assertThat(receipt.at("/independentCheck/businessUnknowns/0/statementSha256").asText()).isNotBlank();
+      assertThat(receipt.at("/independentCheck/businessUnknowns/0/relevantFields")).isEmpty();
+      assertThat(receipt.at("/independentCheck/materialRequests")).isEmpty();
+      assertThat(receipt.path("programMaterialPreparation").isObject()).isTrue();
+      assertThat(catalog.toString()).doesNotContain(
+          "SCRIPTED engineering uncertainty; not a customer answer",
+          "SCRIPTED engineering response; no customer business judgment");
+
+      var refinementJournal = new PrivateModelJobResultStore(
+          chain.root().resolve("journal"), AnalysisRunId.parse(run), "ontology-refinement");
+      ObjectNode report = refinementJournal.readActivityReadingPlan("native-review-execution").orElseThrow();
+      boolean retainedInPrivateResponse = false;
+      for (JsonNode task : report.path("tasks")) {
+        ObjectNode outcome = refinementJournal.readOntologyOutcome(task.asText()).orElseThrow();
+        if (outcome.at("/response/questionAnswers").toString()
+            .contains("SCRIPTED engineering uncertainty; not a customer answer")) retainedInPrivateResponse = true;
+      }
+      assertThat(retainedInPrivateResponse).as("the authenticated private response retains the raw unknown").isTrue();
+    }
+    assertThat(requestCount(chain.capture())).isEqualTo(calls);
+    Files.writeString(chain.root().resolve("current-catalog.json"), reopened.output());
+    Files.writeString(chain.root().resolve("acceptance.json"), "{\"formalPublishAndFreshJvm\":true,\"businessAdoptions\":0,\"realModelStarts\":0}");
+    byte[] originalMenu = Files.readAllBytes(menuFile);
+    try {
+      Files.writeString(menuFile, "{}");
+      Invocation drifted = invokeScopedCatalogFreshJvm(configFile, environment, chain.frontendFrameworkHome(), "artifact", "--run", run, "--key", "ONTOLOGY_CATALOG", "--max-bytes", "8000000");
+      assertThat(drifted.exitCode()).isNotZero();
+      assertThat(requestCount(chain.capture())).isEqualTo(calls);
+    } finally { Files.write(menuFile, originalMenu); }
+  }
+
   private V16ReferenceChain executePartialV16ReferenceChain(String directoryName)
       throws Exception {
     return executePartialV16ReferenceChain(directoryName, false);
@@ -5107,7 +5286,7 @@ class OntologyUseConfiguredRuntimeTest {
       assertThat(CODEC.encodeCanonical(referenceOrchestration.path("prerequisiteRuns")))
           .isEqualTo(CODEC.encodeCanonical(referenceRequestScope.path("prerequisiteRuns")));
       assertThat(referenceOrchestration.path("modelProtocol").asText())
-          .isEqualTo("urn:sourceanalysis:ontology-reference-response-v2");
+          .isEqualTo("urn:sourceanalysis:ontology-reference-selected-endpoints-with-quotes");
       assertThat(
               referenceFrozen
                   .path("useExecution")
@@ -5117,7 +5296,7 @@ class OntologyUseConfiguredRuntimeTest {
           .isEqualTo("default");
       JsonNode referenceResources = referenceFrozen.path("useExecution").path("resourceDigests");
       for (String resource :
-          List.of("use-first-v2/reference.zh.txt", "use-first-v2/output-contract.zh.txt")) {
+          List.of("use-first-v2/reference.zh.txt", "use-first-v2/output-contract.zh.txt", "selected-endpoints/reference.zh.txt")) {
         assertThat(referenceResources.path(resource).asText())
             .as(resource)
             .isEqualTo(sha256(classpathResourceBytes(resource)));
@@ -5235,7 +5414,7 @@ class OntologyUseConfiguredRuntimeTest {
                 Files.readString(
                     capture.resolve("exec-" + index + ".schema"), StandardCharsets.UTF_8));
         assertThat(schema.path("$id").asText())
-            .isEqualTo("urn:sourceanalysis:ontology-reference-response-v2");
+            .isEqualTo("urn:sourceanalysis:ontology-reference-selected-endpoints-with-quotes");
         assertThat(schema.path("properties").path("taskRef").path("const").asText())
             .isEqualTo(taskRef);
         assertThat(schema.path("properties").path("kind").path("const").asText())
@@ -5356,9 +5535,9 @@ class OntologyUseConfiguredRuntimeTest {
                         referenceFakeStderrDiagnostic)
                     .isPresent();
                 assertThat(outcome.response().orElseThrow().schemaVersion())
-                    .isEqualTo("urn:sourceanalysis:ontology-reference-response-v2");
+                    .isEqualTo("urn:sourceanalysis:ontology-reference-selected-endpoints-with-quotes");
                 assertThat(outcome.outputSchema().path("$id").asText())
-                    .isEqualTo("urn:sourceanalysis:ontology-reference-response-v2");
+                    .isEqualTo("urn:sourceanalysis:ontology-reference-selected-endpoints-with-quotes");
               });
       assertThat(typedReference.verifiedScopedSelection()).isNotNull();
       assertThat(typedReference.verifiedScopedSelection().scopeReceiptSha256())
@@ -5885,6 +6064,12 @@ class OntologyUseConfiguredRuntimeTest {
     assertThat(selectedBusinessTaskRefs)
         .as("the same saved native manifest must contain a selected BUSINESS_BINDING stage")
         .isNotEmpty();
+    Set<String> emptyBusinessTaskRefs = selectedBusinessTaskRefs.stream()
+        .filter(ref -> "GENERAL_LINK".equals(nativeManifest.task(ref).recipeMetadata().path("kindVariant").asText()))
+        .collect(java.util.stream.Collectors.toCollection(TreeSet::new));
+    assertThat(emptyBusinessTaskRefs).as("fixture has explicit R NO_LINK scenes").isNotEmpty();
+    Set<String> expectedSentBusinessTaskRefs = new TreeSet<>(selectedBusinessTaskRefs);
+    expectedSentBusinessTaskRefs.removeAll(emptyBusinessTaskRefs);
 
     List<String> expectedBusinessPrerequisiteRuns = new ArrayList<>();
     if (requiredPriorKinds.contains(OntologyUseKind.LOCAL))
@@ -6039,6 +6224,10 @@ class OntologyUseConfiguredRuntimeTest {
           .isEqualTo(priorOutcomeDigests.get(priorRun));
     }
 
+    Path reservationFiles = root.resolve("journal/ontology-reading-budgets-v2")
+        .resolve(businessBudget.path("cohortId").asText()).resolve("starts");
+    long reservationsBeforeBusiness;
+    try (var entries = Files.list(reservationFiles)) { reservationsBeforeBusiness = entries.count(); }
     Invocation businessExecution =
         invokeFreshJvmWithTimeout(
             fixture.configFile(),
@@ -6048,12 +6237,30 @@ class OntologyUseConfiguredRuntimeTest {
             "ontology-catalog",
             "--run",
             businessRun);
-    assertThat(businessExecution.exitCode()).as(businessExecution.errors()).isZero();
+    String preparationError = "";
+    Path failureDirectory = root.resolve("journal/model-jobs")
+        .resolve(businessRun.substring("analysis-run:".length())).resolve("ontology-input-preparation");
+    if (businessExecution.exitCode() != 0 && Files.isDirectory(failureDirectory)) {
+      try (var entries = Files.walk(failureDirectory)) {
+        var first = entries.filter(path -> path.getFileName().toString().equals("failed-result.json")).findFirst();
+        if (first.isPresent()) preparationError = JSON.readTree(Files.readString(first.get()))
+            .path("privateStacktrace").asText().split("\n", 2)[0];
+      }
+    }
+    assertThat(businessExecution.exitCode()).as(businessExecution.errors() + preparationError).isZero();
     assertThat(businessExecution.output()).contains("lifecycleState=FINISHED");
     int businessProviderCalls = requestCount(capture);
+    try (var entries = Files.list(reservationFiles)) {
+      assertThat(entries.count() - reservationsBeforeBusiness).isEqualTo(expectedSentBusinessTaskRefs.size());
+    }
     assertThat(businessProviderCalls - providerCallsBeforeBusiness)
-        .as("one real B Provider request per selected B task")
-        .isEqualTo(selectedBusinessTaskRefs.size());
+        .as("only B tasks with actual validated bindings may dispatch")
+        .isEqualTo(expectedSentBusinessTaskRefs.size());
+    for (String emptyRef : emptyBusinessTaskRefs) {
+      Path privateJob = root.resolve("journal/model-jobs").resolve(businessRun.substring("analysis-run:".length()))
+          .resolve("ontology-entry-pair").resolve(sha256(emptyRef.getBytes(StandardCharsets.UTF_8)));
+      assertThat(privateJob).as("empty B must not reserve/start/create a model job").doesNotExist();
+    }
 
     Set<String> sentBusinessTaskRefs = new TreeSet<>();
     for (int index = providerCallsBeforeBusiness + 1; index <= businessProviderCalls; index++) {
@@ -6160,7 +6367,7 @@ class OntologyUseConfiguredRuntimeTest {
           .isEqualTo("BUSINESS_BINDING");
       sentBusinessTaskRefs.add(taskRef);
     }
-    assertThat(sentBusinessTaskRefs).containsExactlyInAnyOrderElementsOf(selectedBusinessTaskRefs);
+    assertThat(sentBusinessTaskRefs).containsExactlyInAnyOrderElementsOf(expectedSentBusinessTaskRefs);
 
     PersistedAnalysisRunRequest finishedBusiness = reopenRequest(fixture.configFile(), businessRun);
     Object configurationAfterBusiness = configuredConfiguration(fixture.configFile());
@@ -6207,6 +6414,10 @@ class OntologyUseConfiguredRuntimeTest {
           .allSatisfy(
               outcome -> {
                 assertThat(outcome.kind()).isEqualTo(OntologyUseKind.BUSINESS_BINDING);
+                if (emptyBusinessTaskRefs.contains(outcome.taskRef())) {
+                  assertEmptyValidatedBindingsOutcome(outcome, outcome.taskRef());
+                  return;
+                }
                 assertThat(outcome.status()).isEqualTo(OntologyUseJobOutcome.Status.SUCCEEDED);
                 assertThat(outcome.response()).isPresent();
                 assertThat(outcome.response().orElseThrow().schemaVersion())
@@ -6268,6 +6479,11 @@ class OntologyUseConfiguredRuntimeTest {
           .containsExactlyInAnyOrderElementsOf(selectedBusinessTaskRefs);
       for (JsonNode row : resultRecords.subList(1, resultRecords.size())) {
         assertThat(row.path("outcome").path("kind").asText()).isEqualTo("BUSINESS_BINDING");
+        if (emptyBusinessTaskRefs.contains(row.path("outcome").path("taskRef").asText())) {
+          assertThat(row.path("outcome").path("response").isNull()).isTrue();
+          assertThat(row.path("outcome").path("outputSchema").isNull()).isTrue();
+          continue;
+        }
         assertThat(row.path("outcome").path("outputSchema").path("$id").asText())
             .isEqualTo("urn:sourceanalysis:ontology-business-binding-response-v2");
         assertThat(row.path("outcome").path("response").path("kind").asText())
@@ -6364,6 +6580,19 @@ class OntologyUseConfiguredRuntimeTest {
           new Object[] {referenceRun, referenceOutcomeForQuery, referenceCheckpoint});
       savedTaskResult.apply(
           new Object[] {businessRun, businessOutcomeForQuery, businessCheckpoint});
+      OntologyUsePublishedOutcome emptyForQuery = verifiedBusiness.publishedOutcomes().stream()
+          .filter(value -> emptyBusinessTaskRefs.contains(value.taskRef())).findFirst().orElseThrow();
+      savedTaskResult.apply(new Object[] {businessRun, emptyForQuery, businessCheckpoint});
+      String sourceMapSha = reopened.payloads().stream()
+          .filter(value -> "ontology-source-map.jsonl".equals(value.descriptor().fileName()))
+          .findFirst().orElseThrow().descriptor().sha256().value();
+      String emptyReceiptSha = sha256(CODEC.encodeCanonical(
+          emptyForQuery.validation().path("diagnostics").path(0).path("preparation")).copyToByteArray());
+      Invocation freshEmpty = invokeFreshCatalogReaderProbe(fixture.configFile(), businessRun,
+          emptyForQuery.taskRef(), sourceMapSha, emptyReceiptSha, selectedBusinessTaskRefs.size());
+      assertThat(freshEmpty.exitCode()).as(freshEmpty.errors()).isZero();
+      assertThat(freshEmpty.output()).isEqualTo("fresh-catalog-reader=OK\n");
+      assertFreshReaderStderrAllowed(freshEmpty.errors());
       rejected.accept(
           artifactQuery.apply(
               new String[] {
@@ -6385,16 +6614,18 @@ class OntologyUseConfiguredRuntimeTest {
               new String[] {businessRun, "ONTOLOGY_CATALOG", "16000000", businessTaskRefForQuery}));
       assertThat(requestCount(capture)).isEqualTo(providerCallsBeforeQueries);
 
-      assertSavedUseReadingsFeedNonemptyRefinement(
-          "business-binding",
-          fixture,
-          root,
-          capture,
-          environment,
-          businessRun,
-          businessCheckpoint,
-          localPersisted.request().selectedSourceBasis(),
-          OntologyUseKind.BUSINESS_BINDING);
+      if (!expectedSentBusinessTaskRefs.isEmpty()) {
+        assertSavedUseReadingsFeedNonemptyRefinement(
+            "business-binding",
+            fixture,
+            root,
+            capture,
+            environment,
+            businessRun,
+            businessCheckpoint,
+            localPersisted.request().selectedSourceBasis(),
+            OntologyUseKind.BUSINESS_BINDING);
+      }
       int providerCallsBeforeTamper = requestCount(capture);
 
       ObjectNode referenceFrozen = frozenFor(root.resolve("journal"), referencePersisted.request());
@@ -6494,7 +6725,8 @@ class OntologyUseConfiguredRuntimeTest {
               SelectedSourceBasis.class,
               UseTaskManifest.class,
               JsonNode.class,
-              Path.class);
+              Path.class,
+              OntologyUseExecutionContext.class);
       assertThatThrownBy(
               () ->
                   invokeReflective(
@@ -6504,7 +6736,8 @@ class OntologyUseConfiguredRuntimeTest {
                       finishedBusiness.request().selectedSourceBasis(),
                       nativeManifest,
                       JSON.readTree(alteredReferencePersisted.canonicalJson().copyToByteArray()),
-                      root.resolve("journal")))
+                      root.resolve("journal"),
+                      null))
           .isInstanceOf(IllegalArgumentException.class)
           .hasMessage("ONTOLOGY_SCOPED_CONTEXT_INVALID");
       assertThat(requestCount(capture))
@@ -6619,7 +6852,9 @@ class OntologyUseConfiguredRuntimeTest {
       OntologyScopedCatalogCheckpoint typed =
           new OntologyCheckpointReader(
                   component(openedStores, "outputModules", CanonicalModuleArtifactStore.class),
-                  component(openedStores, "evidenceSteps", CanonicalAnalysisStepArtifactStore.class))
+                  component(openedStores, "evidenceSteps", CanonicalAnalysisStepArtifactStore.class),
+                  null, org.sourceanalysis.app.adapter.cli.OntologyConfiguredRuntime
+                      .scopedProjectionVerifier(store, root.resolve("journal")))
               .reopenScopedCatalog(checkpoint, selectedSourceBasis);
       assertThat(typed.verifiedCheckpointReceipt().moduleVersion()).isEqualTo("v9");
       assertThat(typed.manifest().sourceKey()).isEqualTo(sourceKey);
@@ -7961,6 +8196,133 @@ class OntologyUseConfiguredRuntimeTest {
     assertThat(requestCount(capture)).isEqualTo(localTransportRequestCount + 1);
   }
 
+  private static ObjectNode historicalClosureDeclaration(Path root, ObjectNode legacy,
+      ObjectNode observed, Path configuration, Path store) throws Exception {
+    ObjectNode declaration = legacy.deepCopy();
+    declaration.remove(List.of("launch", "exit"));
+    declaration.put("schemaVersion", "ontology-historical-command-close-evidence")
+        .put("storeIdentitySha256", sha256(store.toRealPath().toString().getBytes(StandardCharsets.UTF_8)));
+    ObjectNode raw = observed.deepCopy().put("sessionId", "isolated-child-completion")
+        .put("status", "failed")
+        .put("startedAtMillis", java.time.Instant.parse(observed.path("processStartInstant").asText()).toEpochMilli())
+        .put("completedAtMillis", java.time.Instant.parse(observed.path("observedAt").asText()).toEpochMilli());
+    Path completed = root.resolve("historical-completion.json"); Files.write(completed, CODEC.encodeCanonical(raw).copyToByteArray());
+    ObjectNode completion = declaration.putObject("completion");
+    completion.putObject("record").put("path", completed.toRealPath().toString()).put("sha256", sha256(Files.readAllBytes(completed)));
+    completion.put("commandPointer", "/arguments").put("sessionPointer", "/sessionId")
+        .put("statusPointer", "/status").put("exitCodePointer", "/exitCode")
+        .put("startedAtPointer", "/startedAtMillis").put("completedAtPointer", "/completedAtMillis");
+    var supporting = declaration.putArray("supportingRecords");
+    for (String field : List.of("launch", "exit")) supporting.add(legacy.get(field).deepCopy());
+    ObjectNode accepted = declaration.putObject("acceptance");
+    for (String field : List.of("runId", "requestSha256", "frozenSha256", "configurationSha256", "stateSha256", "storeIdentitySha256"))
+      accepted.set(field, declaration.get(field));
+    accepted.put("acceptedBy", "isolated-fixture-operator").put("acceptedAt", java.time.Instant.now().toString())
+        .put("approvalReference", "isolated-formal-close-fixture").put("operation", "CLOSE_INTERRUPTED_ONLY")
+        .put("commandReview", "ONE_FOREGROUND_EXECUTION").put("singleHostLocalStore", true)
+        .put("commandSha256", sha256(CODEC.encodeCanonical(raw.get("arguments")).copyToByteArray()))
+        .put("toolSessionId", raw.path("sessionId").asText()).put("exitCode", raw.path("exitCode").asInt())
+        .put("status", "failed").put("historicalPid", raw.path("pid").asLong());
+    accepted.set("startedAtMillis", raw.get("startedAtMillis")); accepted.set("completedAtMillis", raw.get("completedAtMillis"));
+    accepted.set("cliArguments", raw.get("arguments").deepCopy());
+    return declaration;
+  }
+
+  private enum MixedContinuationCheck {
+    NONE,
+    READ_ONLY_DISPOSITIONS,
+    SAVED_RECOVERY,
+    PROTECTED_CLOSE,
+    MIXED_BINDINGS,
+    MIXED_REFERENCE_BUSINESS_SUPERSESSION,
+    SEMANTIC_SAVED_RECOVERY,
+    NORMAL_OBSERVATION,
+    HISTORICAL_CLOSE,
+    OBSERVATION_FAILURE,
+    ABRUPT_CLI
+  }
+
+  @Test void observationPersistenceFailureStopsBeforeProviderAndStateTransition() throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "observation-write-failure", true, false, false, false, false, true, MixedContinuationCheck.OBSERVATION_FAILURE);
+  }
+
+  @Test void abruptChildExitDoesNotInventCommandReturn() throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "abrupt-observed-child", true, false, false, false, false, true, MixedContinuationCheck.ABRUPT_CLI);
+  }
+
+  @Test
+  void normalCliCreatesItsOwnExecutionObservations() throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "normal-runtime-observation", true, false, false, false, false, true,
+        MixedContinuationCheck.NORMAL_OBSERVATION);
+  }
+
+  @Test
+  void mixedSavedDispositionAuditAuthenticatesComputationAndEmptyBindingWithoutDispatch() throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "mixed-saved-disposition-audit", true, false, false, false, false, false,
+        MixedContinuationCheck.READ_ONLY_DISPOSITIONS);
+  }
+
+  @Test
+  void mixedSavedOnlyRecoveryReusesBoundedAuthenticationAndNeverRestartsProvider() throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "mixed-bounded-saved-recovery", true, false, false, false, false, false,
+        MixedContinuationCheck.SAVED_RECOVERY);
+  }
+
+  @Test
+  void protectedCloseAuthenticatesActualExitedOwnerAndIsIdempotentBeforeSavedRecovery() throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "mixed-protected-close", true, false, false, false, false, false,
+        MixedContinuationCheck.PROTECTED_CLOSE);
+  }
+
+  @Test
+  void historicalCompletedCommandClosesAndReopensWithoutDispatch() throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "historical-protected-close", true, false, false, false, false, false,
+        MixedContinuationCheck.HISTORICAL_CLOSE);
+  }
+
+  @Test
+  void mixedEmptyAndNonemptyBindingSiblingsPublishAndReopenTogether() throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "mixed-empty-nonempty-siblings", true, false, false, false, false, false,
+        MixedContinuationCheck.MIXED_BINDINGS);
+  }
+
+  @Test
+  void finishedMixedCatalogCanServeAsBusinessBindingPriorThroughRuntimeAndExecutor()
+      throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "mixed-catalog-business-binding-prior", true, false, false, false, false, false,
+        MixedContinuationCheck.MIXED_BINDINGS, true);
+  }
+
+  @Test
+  void affectedMixedReferenceAndBusinessBindingSupersedeOnlyTheirExactPriorTasks()
+      throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "mixed-reference-business-supersession",
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+        MixedContinuationCheck.MIXED_REFERENCE_BUSINESS_SUPERSESSION);
+  }
+
+  @Test
+  void semanticSavedRecoveryKeepsItsExistingReaderAndDoesNotEnterLegacyOnlyBranch() throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        "semantic-saved-recovery-compatibility", true, false, false, false, false, true,
+        MixedContinuationCheck.SEMANTIC_SAVED_RECOVERY);
+  }
+
   @Test
   void scopedDefaultCatalogExecutesActualMixedDependencyStage() throws Exception {
     runScopedDefaultCatalogExecutesActualMixedDependencyStage(
@@ -8073,6 +8435,40 @@ class OntologyUseConfiguredRuntimeTest {
       boolean executeAffectedEmptyGeneralLink,
       boolean semantic)
       throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(temporaryDirectoryName,
+        emptyRootControl, protectedCorrection, executeProtectedCorrection,
+        executeAffectedComputationOnly, executeAffectedEmptyGeneralLink, semantic,
+        MixedContinuationCheck.NONE);
+  }
+
+  private void runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+      String temporaryDirectoryName, boolean emptyRootControl, boolean protectedCorrection,
+      boolean executeProtectedCorrection, boolean executeAffectedComputationOnly,
+      boolean executeAffectedEmptyGeneralLink, boolean semantic, MixedContinuationCheck continuation)
+      throws Exception {
+    runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+        temporaryDirectoryName,
+        emptyRootControl,
+        protectedCorrection,
+        executeProtectedCorrection,
+        executeAffectedComputationOnly,
+        executeAffectedEmptyGeneralLink,
+        semantic,
+        continuation,
+        false);
+  }
+
+  private void runScopedDefaultCatalogExecutesActualMixedDependencyStage(
+      String temporaryDirectoryName,
+      boolean emptyRootControl,
+      boolean protectedCorrection,
+      boolean executeProtectedCorrection,
+      boolean executeAffectedComputationOnly,
+      boolean executeAffectedEmptyGeneralLink,
+      boolean semantic,
+      MixedContinuationCheck continuation,
+      boolean exerciseMixedPriorBusinessBinding)
+      throws Exception {
     StringWriter discoveryOutput = new StringWriter();
     StringWriter discoveryErrors = new StringWriter();
     int discoveryExit =
@@ -8090,11 +8486,17 @@ class OntologyUseConfiguredRuntimeTest {
 
     Path root = temporaryDirectory.resolve(temporaryDirectoryName);
     OntologyConfiguredEntryTest.ConfigFixture fixture =
-        emptyRootControl
+        (continuation == MixedContinuationCheck.MIXED_BINDINGS
+                || continuation == MixedContinuationCheck.MIXED_REFERENCE_BUSINESS_SUPERSESSION)
+            ? OntologyConfiguredEntryTest.ConfigFixture.createCompleteWithThreeSharedBackendEntries(root)
+            : emptyRootControl
             ? OntologyConfiguredEntryTest.ConfigFixture.createComplete(root)
             : OntologyConfiguredEntryTest.ConfigFixture.createCompleteWithDistinctBackendEntry(
                 root);
-    if (executeAffectedComputationOnly || executeAffectedEmptyGeneralLink) {
+    if (executeAffectedComputationOnly
+        || executeAffectedEmptyGeneralLink
+        || exerciseMixedPriorBusinessBinding
+        || continuation == MixedContinuationCheck.MIXED_REFERENCE_BUSINESS_SUPERSESSION) {
       ObjectNode config = (ObjectNode) JSON.readTree(Files.readString(fixture.configFile()));
       Path outputPolicy = Path.of(config.path("policies").path("output").asText());
       Files.write(
@@ -8148,8 +8550,12 @@ class OntologyUseConfiguredRuntimeTest {
       environment.put(
           "P11_CONFIGURED_FAKE_SOURCE_CONSTRAINED_BUILD_TASK_KEY", "scoped-mixed-entry-build");
     }
-    List<String> includedEntries =
-        EntryEvidenceCanonicalStoreContractTest.entryIds(emptyRootControl ? 2 : 3);
+    List<String> includedEntries = EntryEvidenceCanonicalStoreContractTest.entryIds(
+        emptyRootControl
+                && continuation != MixedContinuationCheck.MIXED_BINDINGS
+                && continuation != MixedContinuationCheck.MIXED_REFERENCE_BUSINESS_SUPERSESSION
+            ? 2
+            : 3);
     List<String> scopedEntryArguments =
         new ArrayList<>(
             List.of(
@@ -8159,7 +8565,9 @@ class OntologyUseConfiguredRuntimeTest {
                 includedEntries.get(0),
                 "--include-entry",
                 includedEntries.get(1)));
-    if (!emptyRootControl) {
+    if (!emptyRootControl
+        || continuation == MixedContinuationCheck.MIXED_BINDINGS
+        || continuation == MixedContinuationCheck.MIXED_REFERENCE_BUSINESS_SUPERSESSION) {
       scopedEntryArguments.add("--include-entry");
       scopedEntryArguments.add(includedEntries.get(2));
     }
@@ -8286,7 +8694,12 @@ class OntologyUseConfiguredRuntimeTest {
     JsonNode orchestration = catalogFrozen.path("orchestration");
     assertThat(orchestration.path("readingKind").isNull()).isTrue();
     assertThat(orchestration.path("modelProtocol").asText())
-        .isEqualTo("urn:sourceanalysis:ontology-scoped-catalog-v2");
+        .isEqualTo(
+            org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability
+                .forOrdinaryReading(
+                    org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory
+                        .DISTINCT_RECORD_ISSUES_VALIDATION)
+                .catalogProtocol());
     assertThat(CODEC.encodeCanonical(orchestration.path("prerequisiteRuns")))
         .isEqualTo(CODEC.encodeCanonical(requestScope.path("prerequisiteRuns")));
     assertThat(catalogFrozen.path("upstreamRefs").path("firstRoundCheckpoint").isNull()).isTrue();
@@ -8371,6 +8784,27 @@ class OntologyUseConfiguredRuntimeTest {
     assertThat(expectedComputationRefs).as("selected independent C tasks").isNotEmpty();
     assertThat(expectedReferenceRefs).as("selected R tasks").isNotEmpty();
     assertThat(expectedBusinessRefs).as("selected B tasks").isNotEmpty();
+    String mixedNonemptyReference =
+        (continuation == MixedContinuationCheck.MIXED_BINDINGS
+                || continuation == MixedContinuationCheck.MIXED_REFERENCE_BUSINESS_SUPERSESSION)
+        ? expectedReferenceRefs.stream().filter(ref -> "GENERAL_LINK".equals(
+            nativeManifest.task(ref).recipeMetadata().path("kindVariant").asText())).findFirst().orElseThrow()
+        : null;
+    if (mixedNonemptyReference != null) {
+      environment.put("P11_CONFIGURED_FAKE_R2_GENERAL_LINK_BINDING_TASK_REF", mixedNonemptyReference);
+      environment.put(R3_GENERAL_LINK_BINDING_TASK_ENV, mixedNonemptyReference);
+    }
+    Set<String> emptyBusinessRefs = expectedBusinessRefs.stream()
+        .filter(ref -> "GENERAL_LINK".equals(nativeManifest.task(ref).recipeMetadata().path("kindVariant").asText()))
+        .filter(ref -> mixedNonemptyReference == null
+            || !nativeManifest.task(ref).dependencyTaskRefs().contains(mixedNonemptyReference))
+        .collect(java.util.stream.Collectors.toCollection(TreeSet::new));
+    Set<String> expectedSentBusinessRefs = new TreeSet<>(expectedBusinessRefs);
+    expectedSentBusinessRefs.removeAll(emptyBusinessRefs);
+    assertThat(emptyBusinessRefs).as("the fixture includes genuine empty GENERAL_LINK selections").isNotEmpty();
+    if (continuation == MixedContinuationCheck.MIXED_BINDINGS
+        || continuation == MixedContinuationCheck.MIXED_REFERENCE_BUSINESS_SUPERSESSION)
+      assertThat(expectedSentBusinessRefs).as("a genuine nonempty sibling in the very same formal batch").isNotEmpty();
     Set<String> expectedStageRefs = new TreeSet<>();
     expectedStageRefs.addAll(expectedComputationRefs);
     expectedStageRefs.addAll(expectedReferenceRefs);
@@ -8509,6 +8943,23 @@ class OntologyUseConfiguredRuntimeTest {
     assertThat(queuedAvailability.path("outcome").isNull()).isTrue();
     assertThat(requestCount(capture)).isEqualTo(localTransportRequestCount);
 
+    Path publicationBlocker = null;
+    if (continuation == MixedContinuationCheck.OBSERVATION_FAILURE) {
+      Path phase = root.resolve("journal/model-jobs").resolve(catalogRun.substring("analysis-run:".length()))
+          .resolve("ontology-run-observation");
+      Files.createDirectories(phase.getParent()); Files.writeString(phase, "isolated observation write obstruction");
+    }
+    if (continuation == MixedContinuationCheck.ABRUPT_CLI) environment.put("P11_TEST_TERMINATE_AFTER_ENTRY", "true");
+    if ((continuation == MixedContinuationCheck.SAVED_RECOVERY || (continuation == MixedContinuationCheck.PROTECTED_CLOSE || continuation == MixedContinuationCheck.HISTORICAL_CLOSE)
+        || continuation == MixedContinuationCheck.SEMANTIC_SAVED_RECOVERY)) {
+      ObjectNode fixtureConfig = (ObjectNode) JSON.readTree(Files.readString(fixture.configFile()));
+      publicationBlocker = Path.of(fixtureConfig.path("paths").path("runStore").asText())
+          .resolve("runs").resolve(catalogRun.replace(":", "--"))
+          .resolve("steps/07-repository-knowledge/modules/06-ontology-catalog-publisher");
+      Files.createDirectories(publicationBlocker.getParent());
+      Files.writeString(publicationBlocker, "isolated publication failure after saved answers");
+    }
+
     Invocation catalogExecution =
         invokeScopedCatalogFreshJvm(
             fixture.configFile(),
@@ -8521,14 +8972,252 @@ class OntologyUseConfiguredRuntimeTest {
             catalogRun,
             "--format",
             "json");
+    if (continuation == MixedContinuationCheck.OBSERVATION_FAILURE) {
+      assertThat(catalogExecution.exitCode()).isEqualTo(2);
+      assertThat(catalogExecution.errors()).contains("EXECUTION_OBSERVATION_UNAVAILABLE");
+      assertThat(requestCount(capture)).isEqualTo(localTransportRequestCount);
+      try (AutoCloseable owner = (AutoCloseable) configuredStores(configuredConfiguration(fixture.configFile()))) {
+        assertThat(RunStoreBootstrap.reopenAnalysisRun(component(owner, "store", RunStoreHandle.class),
+            AnalysisRunId.parse(catalogRun)).lifecycleState().name()).isEqualTo("QUEUED");
+      }
+      return;
+    }
+    if (continuation == MixedContinuationCheck.ABRUPT_CLI) {
+      assertThat(catalogExecution.exitCode()).isNotZero();
+      Path phase = root.resolve("journal/model-jobs").resolve(catalogRun.substring("analysis-run:".length()))
+          .resolve("ontology-run-observation");
+      var events = new java.util.ArrayList<String>();
+      try (var files = Files.walk(phase)) {
+        for (Path file : files.filter(value -> value.getFileName().toString().equals("reviewed-result.json")).toList())
+          events.add(JSON.readTree(Files.readAllBytes(file)).path("event").asText());
+      }
+      assertThat(events).containsExactlyInAnyOrder("LAUNCH_OBSERVED", "EXECUTION_ENTERED");
+      return;
+    }
+    if (continuation == MixedContinuationCheck.NORMAL_OBSERVATION) {
+      assertThat(catalogExecution.exitCode()).as(catalogExecution.errors()).isZero();
+      ObjectNode wire = (ObjectNode) JSON.readTree(Files.readString(fixture.configFile()));
+      Path observationDirectory = Path.of(wire.path("paths").path("journalDirectory").asText())
+          .resolve("model-jobs").resolve(catalogRun.substring("analysis-run:".length()))
+          .resolve("ontology-run-observation");
+      assertThat(observationDirectory).isDirectory();
+      var events = new java.util.LinkedHashMap<String, JsonNode>();
+      try (var files = Files.walk(observationDirectory)) {
+        for (Path file : files.filter(value -> value.getFileName().toString().equals("reviewed-result.json")).toList()) {
+          JsonNode event = JSON.readTree(Files.readAllBytes(file));
+          assertThat(event.path("runId").asText()).isEqualTo(catalogRun);
+          assertThat(event.path("pid").asLong()).isEqualTo(catalogExecution.ownerObservation().path("pid").asLong());
+          assertThat(event.path("configurationSha256").asText()).isEqualTo(sha256(Files.readAllBytes(fixture.configFile())));
+          assertThat(event.has("manifest")).isFalse();
+          assertThat(events.put(event.path("event").asText(), event)).isNull();
+        }
+      }
+      assertThat(events.keySet()).containsExactlyInAnyOrder("LAUNCH_OBSERVED", "EXECUTION_ENTERED", "COMMAND_RETURNED");
+      assertThat(events.get("EXECUTION_ENTERED").path("beforeLifecycleState").asText()).isEqualTo("QUEUED");
+      assertThat(events.get("EXECUTION_ENTERED").path("afterLifecycleState").asText()).isEqualTo("RUNNING");
+      assertThat(events.get("COMMAND_RETURNED").path("osExitObserved").asBoolean(true)).isFalse();
+      int requestsBeforeQuery = requestCount(capture);
+      String observationRef = commandResult(catalogExecution).path("executionObservationRef").asText();
+      assertThat(observationRef).startsWith("ontology-run-observation:");
+      Invocation observed = invokeScopedCatalogFreshJvm(fixture.configFile(), environment, frontendFrameworkHome,
+          "inspect", "--run", catalogRun, "--observation-ref", observationRef, "--format", "json");
+      assertThat(observed.exitCode()).as(observed.errors()).isZero();
+      assertThat(commandResult(observed).path("commandReturned").asBoolean()).isTrue();
+      assertThat(commandResult(observed).path("osExitObserved").asBoolean(true)).isFalse();
+      Invocation query = invokeScopedCatalogFreshJvm(fixture.configFile(), environment, frontendFrameworkHome,
+          "inspect", "--run", catalogRun, "--format", "json");
+      assertThat(query.exitCode()).as(query.errors()).isZero();
+      assertThat(requestCount(capture)).isEqualTo(requestsBeforeQuery);
+      try (var files = Files.walk(observationDirectory)) {
+        assertThat(files.filter(value -> value.getFileName().toString().equals("reviewed-result.json")).count()).isEqualTo(3);
+      }
+      Invocation rejected = invokeScopedCatalogFreshJvm(fixture.configFile(), environment, frontendFrameworkHome,
+          "execute-step", "--target", "ontology-catalog", "--run", catalogRun, "--format", "json");
+      assertThat(rejected.exitCode()).isEqualTo(2);
+      String rejectedObservation = commandResult(rejected).path("executionObservationRef").asText();
+      assertThat(rejectedObservation).as("controlled failures must expose their exact safe receipt").startsWith("ontology-run-observation:");
+      assertThat(rejected.output()).doesNotContain("privateCause", fixture.configFile().toString());
+      Invocation rejectedQuery = invokeScopedCatalogFreshJvm(fixture.configFile(), environment, frontendFrameworkHome,
+          "inspect", "--run", catalogRun, "--observation-ref", rejectedObservation, "--format", "json");
+      assertThat(rejectedQuery.exitCode()).as(rejectedQuery.errors()).isZero();
+      assertThat(commandResult(rejectedQuery).path("executionEntered").asBoolean(true)).isFalse();
+      assertThat(commandResult(rejectedQuery).path("commandReturnCode").asInt()).isEqualTo(2);
+      assertThat(rejectedQuery.output()).doesNotContain("privateCause", fixture.configFile().toString());
+      assertThat(requestCount(capture)).isEqualTo(requestsBeforeQuery);
+      try (var files = Files.walk(observationDirectory)) {
+        var records = files.filter(value -> value.getFileName().toString().equals("reviewed-result.json")).toList();
+        long enteredCount = 0;
+        for (Path file : records) if ("EXECUTION_ENTERED".equals(JSON.readTree(Files.readAllBytes(file)).path("event").asText())) enteredCount++;
+        assertThat(enteredCount).as("rejected new LAUNCH cannot replace the original owner").isEqualTo(1);
+        assertThat(records).hasSize(5);
+      }
+    }
+    if ((continuation == MixedContinuationCheck.SAVED_RECOVERY || (continuation == MixedContinuationCheck.PROTECTED_CLOSE || continuation == MixedContinuationCheck.HISTORICAL_CLOSE)
+        || continuation == MixedContinuationCheck.SEMANTIC_SAVED_RECOVERY)) {
+      assertThat(catalogExecution.exitCode()).as("isolated publisher refusal").isEqualTo(2);
+      int startsAfterFailure = requestCount(capture);
+      assertThat(startsAfterFailure - localTransportRequestCount)
+          .isEqualTo(expectedStageRefs.size() - blockedReferenceRefs.size() - emptyBusinessRefs.size());
+      Files.delete(publicationBlocker);
+      if (continuation == MixedContinuationCheck.PROTECTED_CLOSE || continuation == MixedContinuationCheck.HISTORICAL_CLOSE) {
+        // Only the isolated fixture's failed execution is made pending. Historical production is untouched.
+        Object ownerStores = configuredStores(configuredConfiguration(fixture.configFile()));
+        try (AutoCloseable ownerResources = (AutoCloseable) ownerStores) {
+          RunStoreBootstrap.transitionAnalysisRun(component(ownerStores, "store", RunStoreHandle.class), AnalysisRunId.parse(catalogRun),
+              org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED,
+              org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING);
+        }
+        Invocation audit = invokeScopedCatalogFreshJvm(fixture.configFile(), environment, frontendFrameworkHome,
+            "inspect", "--run", catalogRun, "--format", "json", "--preparation-audit", "true",
+            "--audit-task-ref", expectedComputationRefs.iterator().next());
+        assertThat(audit.exitCode()).as(audit.errors()).isZero();
+        String auditRef = commandResult(audit).path("auditRef").asText();
+        ObjectNode configWire = (ObjectNode) JSON.readTree(Files.readString(fixture.configFile()));
+        Path stateFile = Path.of(configWire.path("paths").path("runStore").asText())
+            .resolve("analysis-runs").resolve(catalogRun).resolve("run-state.json");
+        String before = sha256(Files.readAllBytes(stateFile));
+        ObjectNode observed = catalogExecution.ownerObservation();
+        assertThat(observed).as("real child JVM launch and exit observation").isNotNull();
+        ObjectNode launch = observed.deepCopy();
+        launch.remove(List.of("exitCode", "observedAt"));
+        launch.put("schemaVersion", "ontology-cli-execution-observation").put("runId", catalogRun)
+            .put("requestSha256", sha256(catalogPersisted.canonicalJson().copyToByteArray()))
+            .put("frozenSha256", catalogPersisted.request().ontologyInputs().modelExecutionConfigurationRef().sha256().value())
+            .put("configurationSha256", sha256(Files.readAllBytes(fixture.configFile())));
+        Path launchFile = root.resolve("original-cli-launch.json");
+        Files.write(launchFile, CODEC.encodeCanonical(launch).copyToByteArray());
+        ObjectNode exit = JSON.createObjectNode().put("schemaVersion", "ontology-cli-exit-observation")
+            .put("runId", catalogRun).put("host", launch.path("host").asText())
+            .put("pid", launch.path("pid").asLong()).put("processStartInstant", launch.path("processStartInstant").asText())
+            .put("exitCode", observed.path("exitCode").asInt()).put("observedAt", observed.path("observedAt").asText())
+            .put("launchSha256", sha256(Files.readAllBytes(launchFile)));
+        Path exitFile = root.resolve("original-cli-exit.json");
+        Files.write(exitFile, CODEC.encodeCanonical(exit).copyToByteArray());
+        ObjectNode declaration = JSON.createObjectNode().put("schemaVersion", "ontology-interrupted-run-closure-evidence")
+            .put("runId", catalogRun).put("requestSha256", launch.path("requestSha256").asText())
+            .put("frozenSha256", launch.path("frozenSha256").asText())
+            .put("configurationSha256", launch.path("configurationSha256").asText()).put("stateSha256", before);
+        declaration.putObject("launch").put("path", launchFile.toRealPath().toString()).put("sha256", sha256(Files.readAllBytes(launchFile)));
+        declaration.putObject("exit").put("path", exitFile.toRealPath().toString()).put("sha256", sha256(Files.readAllBytes(exitFile)));
+        if (continuation == MixedContinuationCheck.HISTORICAL_CLOSE) {
+          declaration = historicalClosureDeclaration(root, declaration, observed,
+              fixture.configFile(), Path.of(configWire.path("paths").path("runStore").asText()));
+        }
+        Path declarationFile = root.resolve("closure-evidence.json");
+        Files.write(declarationFile, CODEC.encodeCanonical(declaration).copyToByteArray());
+        String[] closeOptions = {"--target", "ontology-catalog", "--run", catalogRun, "--format", "json",
+            "--close-interrupted", "true", "--preparation-audit-ref", auditRef,
+            "--expected-state-sha256", before, "--closure-evidence", declarationFile.toRealPath().toString()};
+        // This bounded two-JVM competition is the plan's explicit concurrency test; other heavy checks stay serial.
+        var competitors = java.util.concurrent.Executors.newFixedThreadPool(2);
+        Invocation closed;
+        try {
+          java.util.concurrent.Callable<Invocation> call = () -> invokeScopedCatalogFreshJvm(fixture.configFile(),
+              environment, frontendFrameworkHome, "execute-step", closeOptions);
+          var firstClose = competitors.submit(call); var secondClose = competitors.submit(call);
+          Invocation firstResult = firstClose.get(120, java.util.concurrent.TimeUnit.SECONDS);
+          Invocation secondResult = secondClose.get(120, java.util.concurrent.TimeUnit.SECONDS);
+          var successful = List.of(firstResult, secondResult).stream().filter(value -> value.exitCode() == 0).toList();
+          assertThat(successful).isNotEmpty();
+          assertThat(successful.stream().filter(value -> {
+            try { return !commandResult(value).path("idempotent").asBoolean(); }
+            catch (Exception bad) { throw new AssertionError(bad); }
+          }).count()).isEqualTo(1);
+          for (Invocation contender : List.of(firstResult, secondResult)) if (contender.exitCode() != 0)
+            assertThat(commandResult(contender).path("code").asText()).isEqualTo("ONTOLOGY_RUN_OPERATION_BUSY");
+          closed = successful.get(0);
+        } finally { competitors.shutdownNow(); }
+        assertThat(closed.exitCode()).as(closed.errors()).isZero();
+        JsonNode closedWire = commandResult(closed);
+        assertThat(closedWire.path("lifecycleState").asText()).isEqualTo("FAILED");
+        assertThat(closedWire.path("businessPublicationCreated").asBoolean(true)).isFalse();
+        byte[] closedState = Files.readAllBytes(stateFile);
+        Invocation closeQuery = invokeScopedCatalogFreshJvm(fixture.configFile(), environment, frontendFrameworkHome,
+            "inspect", "--run", catalogRun, "--closure-ref", closedWire.path("closureRef").asText(), "--format", "json");
+        assertThat(closeQuery.exitCode()).as(closeQuery.errors()).isZero();
+        assertThat(commandResult(closeQuery).path("currentLifecycleState").asText()).isEqualTo("FAILED");
+        assertThat(commandResult(closeQuery).path("resultAvailable").asBoolean()).isTrue();
+        assertThat(Files.readAllBytes(stateFile)).isEqualTo(closedState);
+        Invocation repeated = invokeScopedCatalogFreshJvm(fixture.configFile(), environment, frontendFrameworkHome,
+            "execute-step", closeOptions);
+        assertThat(repeated.exitCode()).as(repeated.errors() + "\n" + repeated.output()).isZero();
+        assertThat(commandResult(repeated).path("idempotent").asBoolean()).isTrue();
+        assertThat(Files.readAllBytes(stateFile)).isEqualTo(closedState);
+        String closeKey = closedWire.path("closureRef").asText().substring("ontology-interrupted-close:".length());
+        Path resultFile = root.resolve("journal/model-jobs").resolve(catalogRun.substring("analysis-run:".length()))
+            .resolve("ontology-interrupted-close").resolve(closeKey).resolve("reviewed-result.json");
+        byte[] savedResult = Files.readAllBytes(resultFile);
+        Files.delete(resultFile); // isolated crash window: transition happened but result receipt is absent
+        Invocation uncertain = invokeScopedCatalogFreshJvm(fixture.configFile(), environment, frontendFrameworkHome,
+            "execute-step", closeOptions);
+        assertThat(uncertain.exitCode()).isEqualTo(2);
+        assertThat(commandResult(uncertain).path("code").asText()).isEqualTo("CLOSURE_RESULT_UNCERTAIN");
+        assertThat(resultFile).doesNotExist();
+        assertThat(Files.readAllBytes(stateFile)).isEqualTo(closedState);
+        Files.write(resultFile, savedResult, java.nio.file.StandardOpenOption.CREATE_NEW);
+        assertThat(requestCount(capture)).isEqualTo(startsAfterFailure);
+      }
+      catalogExecution = invokeScopedCatalogFreshJvm(fixture.configFile(), environment,
+          frontendFrameworkHome, "execute-step", "--target", "ontology-catalog", "--run", catalogRun,
+          "--saved-outcomes-only", "true", "--format", "json");
+      assertThat(requestCount(capture)).as("saved-only creates no new Provider call").isEqualTo(startsAfterFailure);
+      Path authPhase = root.resolve("journal/model-jobs")
+          .resolve(catalogRun.substring("analysis-run:".length()))
+          .resolve("ontology-saved-source-authentication");
+      if (continuation == MixedContinuationCheck.SEMANTIC_SAVED_RECOVERY) {
+        assertThat(authPhase).as("keep the existing supported semantic recovery route").doesNotExist();
+      } else {
+      assertThat(authPhase).as("actual bounded authentication receipt, not generic frozen parse").isDirectory();
+      try (var files = Files.walk(authPhase)) {
+        var decisions = files.filter(file -> file.getFileName().toString().equals("decision-result.json")).toList();
+        assertThat(decisions).hasSize(1);
+        JsonNode proof = JSON.readTree(Files.readString(decisions.get(0)));
+        assertThat(proof.path("authenticationPath").asText()).isEqualTo("BOUNDED_ORIGINAL_FROZEN");
+        assertThat(proof.path("frozenSha256").asText())
+            .isEqualTo(catalogPersisted.request().ontologyInputs().modelExecutionConfigurationRef().sha256().value());
+      }
+      }
+    }
     assertThat(catalogExecution.exitCode()).as(catalogExecution.errors()).isZero();
     JsonNode catalogExecutionResult = commandResult(catalogExecution);
     assertThat(catalogExecutionResult.path("lifecycleState").asText()).isEqualTo("FINISHED");
     assertThat(catalogExecutionResult.path("stage").asText()).isEqualTo("ONTOLOGY_CATALOG_MIXED");
 
+    if (continuation == MixedContinuationCheck.READ_ONLY_DISPOSITIONS) {
+      List<String> audited = new ArrayList<>();
+      audited.add(expectedComputationRefs.iterator().next());
+      audited.add(emptyBusinessRefs.iterator().next());
+      var auditOptions = new ArrayList<>(List.of("--run", catalogRun, "--format", "json", "--preparation-audit", "true"));
+      audited.forEach(ref -> auditOptions.addAll(List.of("--audit-task-ref", ref)));
+      int beforeAudit = requestCount(capture);
+      Invocation audit = invokeScopedCatalogFreshJvm(fixture.configFile(), environment,
+          frontendFrameworkHome, "inspect", auditOptions.toArray(String[]::new));
+      assertThat(audit.exitCode()).as(audit.errors()).isZero();
+      JsonNode auditResult = commandResult(audit);
+      assertThat(auditResult.path("complete").asBoolean()).isTrue();
+      assertThat(auditResult.path("tasks")).hasSize(2);
+      assertThat(auditResult.path("continuationBudget").path("executionAuthorizedStarts").asInt(-1)).isZero();
+      assertThat(auditResult.path("continuationBudget").path("remainingSharedStarts").asInt(-1)).isGreaterThanOrEqualTo(0);
+      JsonNode budget = auditResult.path("continuationBudget");
+      assertThat(budget.path("scopeFullyCovered").asBoolean())
+          .isEqualTo(budget.path("currentPreparedTaskCount").asInt() == budget.path("currentStageTaskCount").asInt());
+      assertThat(budget.path("independentReviewPool").path("notPreparedByThisAudit").asBoolean()).isTrue();
+      for (JsonNode task : auditResult.path("tasks")) {
+        assertThat(audited).contains(task.path("taskRef").asText());
+        assertThat(task.path("disposition").asText()).isIn("READY_SAVED_TERMINAL", "BLOCKED_SOURCE_OR_DEPENDENCY");
+      }
+      assertThat(requestCount(capture)).isEqualTo(beforeAudit);
+      return;
+    }
+
     int totalTransportRequestCount = requestCount(capture);
     assertThat(totalTransportRequestCount - localTransportRequestCount)
-        .isEqualTo(expectedStageRefs.size() - blockedReferenceRefs.size());
+        .isEqualTo(expectedStageRefs.size() - blockedReferenceRefs.size() - emptyBusinessRefs.size());
+    for (String emptyRef : emptyBusinessRefs) {
+      Path privateJob = root.resolve("journal/model-jobs").resolve(catalogRun.substring("analysis-run:".length()))
+          .resolve("ontology-entry-pair").resolve(sha256(emptyRef.getBytes(StandardCharsets.UTF_8)));
+      assertThat(privateJob).doesNotExist();
+    }
     Set<String> sentComputationRefs = new TreeSet<>();
     Set<String> sentReferenceRefs = new TreeSet<>();
     Set<String> sentBusinessRefs = new TreeSet<>();
@@ -8593,7 +9282,11 @@ class OntologyUseConfiguredRuntimeTest {
           "COMPUTATION".equals(kindName)
               ? "urn:sourceanalysis:ontology-computation-response-v1"
               : "REFERENCE".equals(kindName)
-                  ? "urn:sourceanalysis:ontology-reference-response-v2"
+                  ? org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability
+                      .forOrdinaryReading(
+                          org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory
+                              .DISTINCT_RECORD_ISSUES_VALIDATION)
+                      .referenceProtocol()
                   : "urn:sourceanalysis:ontology-business-binding-response-v2";
       assertThat(schema.path("$id").asText()).isEqualTo(expectedSchema);
       assertThat(schema.path("properties").path("taskRef").path("const").asText())
@@ -8602,7 +9295,7 @@ class OntologyUseConfiguredRuntimeTest {
     }
     assertThat(sentComputationRefs).containsExactlyInAnyOrderElementsOf(expectedComputationRefs);
     assertThat(sentReferenceRefs).containsExactlyInAnyOrderElementsOf(expectedSentReferenceRefs);
-    assertThat(sentBusinessRefs).containsExactlyInAnyOrderElementsOf(expectedBusinessRefs);
+    assertThat(sentBusinessRefs).containsExactlyInAnyOrderElementsOf(expectedSentBusinessRefs);
 
     PersistedAnalysisRunRequest finishedCatalog = reopenRequest(fixture.configFile(), catalogRun);
     Object catalogConfiguration = configuredConfiguration(fixture.configFile());
@@ -8672,6 +9365,8 @@ class OntologyUseConfiguredRuntimeTest {
                   assertThat(outcome.sourceMap()).isNull();
                   assertThat(outcome.validation().path("diagnostics").findValuesAsText("code"))
                       .containsExactly("NO_LITERAL_CANDIDATE");
+                } else if (emptyBusinessRefs.contains(outcome.taskRef())) {
+                  assertEmptyValidatedBindingsOutcome(outcome, outcome.taskRef());
                 } else {
                   assertThat(outcome.status()).isEqualTo(OntologyUseJobOutcome.Status.SUCCEEDED);
                   assertThat(outcome.response()).isPresent();
@@ -8679,7 +9374,11 @@ class OntologyUseConfiguredRuntimeTest {
                       task.kind() == OntologyUseKind.COMPUTATION
                           ? "urn:sourceanalysis:ontology-computation-response-v1"
                           : task.kind() == OntologyUseKind.REFERENCE
-                              ? "urn:sourceanalysis:ontology-reference-response-v2"
+                              ? org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability
+                                  .forOrdinaryReading(
+                                      org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory
+                                          .DISTINCT_RECORD_ISSUES_VALIDATION)
+                                  .referenceProtocol()
                               : "urn:sourceanalysis:ontology-business-binding-response-v2";
                   assertThat(outcome.response().orElseThrow().schemaVersion())
                       .isEqualTo(expectedSchema);
@@ -8803,6 +9502,330 @@ class OntologyUseConfiguredRuntimeTest {
       assertThat(coverage.path("stageProfile").asText()).isEqualTo("MIXED_CATALOG");
       assertThat(textValues(coverage.path("stageKinds")))
           .containsExactlyElementsOf(mixedStageKinds);
+
+      if (continuation == MixedContinuationCheck.MIXED_REFERENCE_BUSINESS_SUPERSESSION) {
+        String priorReferenceTaskRef = mixedNonemptyReference;
+        assertThat(priorReferenceTaskRef).isNotBlank();
+        assertThat(typedCatalog.publishedOutcomes())
+            .filteredOn(outcome -> priorReferenceTaskRef.equals(outcome.taskRef()))
+            .singleElement()
+            .satisfies(
+                outcome -> {
+                  assertThat(outcome.kind()).isEqualTo(OntologyUseKind.REFERENCE);
+                  assertThat(outcome.status()).isEqualTo(OntologyUseJobOutcome.Status.SUCCEEDED);
+                });
+
+        String businessTaskRef =
+            expectedSentBusinessRefs.stream()
+                .filter(
+                    ref ->
+                        nativeManifest
+                            .task(ref)
+                            .dependencyTaskRefs()
+                            .contains(priorReferenceTaskRef))
+                .findFirst()
+                .orElseThrow();
+        assertThat(typedCatalog.publishedOutcomes())
+            .filteredOn(outcome -> businessTaskRef.equals(outcome.taskRef()))
+            .singleElement()
+            .satisfies(
+                outcome -> {
+                  assertThat(outcome.kind()).isEqualTo(OntologyUseKind.BUSINESS_BINDING);
+                  assertThat(outcome.status()).isEqualTo(OntologyUseJobOutcome.Status.SUCCEEDED);
+                });
+        List<String> affectedReferenceAndBusinessRefs =
+            java.util.stream.Stream.of(priorReferenceTaskRef, businessTaskRef).sorted().toList();
+        assertThat(affectedReferenceAndBusinessRefs).hasSize(2).doesNotHaveDuplicates();
+
+        int callsBeforeInvalidShadow = requestCount(capture);
+        List<String> undeclaredShadowRefs = new ArrayList<>(affectedReferenceAndBusinessRefs);
+        undeclaredShadowRefs.add("undeclared-shadow-task-ref");
+        undeclaredShadowRefs.sort(String::compareTo);
+        List<String> invalidShadowOptions =
+            new ArrayList<>(
+                scopedCatalogStartOptions(
+                    includedEntries,
+                    null,
+                    List.of(localRun, catalogRun),
+                    undeclaredShadowRefs));
+        invalidShadowOptions.addAll(List.of("--format", "json"));
+        Invocation invalidShadowStart =
+            invokeScopedCatalogFreshJvm(
+                fixture.configFile(),
+                environment,
+                frontendFrameworkHome,
+                "start",
+                invalidShadowOptions.toArray(String[]::new));
+        assertThat(invalidShadowStart.exitCode()).isEqualTo(2);
+        assertThat(invalidShadowStart.errors()).contains("CONFIGURATION_INVALID");
+        assertThat(requestCount(capture))
+            .as("an undeclared task ref cannot widen the mixed overwrite scope")
+            .isEqualTo(callsBeforeInvalidShadow);
+
+        List<String> mixedPriorRuns = java.util.stream.Stream.of(localRun, catalogRun).sorted().toList();
+        List<String> childOptions =
+            new ArrayList<>(
+                scopedCatalogStartOptions(
+                    includedEntries,
+                    null,
+                    mixedPriorRuns,
+                    affectedReferenceAndBusinessRefs));
+        childOptions.addAll(List.of("--format", "json"));
+        Invocation childStart =
+            invokeScopedCatalogFreshJvm(
+                fixture.configFile(),
+                environment,
+                frontendFrameworkHome,
+                "start",
+                childOptions.toArray(String[]::new));
+        assertThat(childStart.exitCode())
+            .as("an affected MIXED stage may replace its exact authenticated prior R+B outcomes: %s",
+                childStart.errors())
+            .isZero();
+        JsonNode childStartResult = commandResult(childStart);
+        assertThat(childStartResult.path("lifecycleState").asText()).isEqualTo("QUEUED");
+        String childRun = childStartResult.path("runId").asText();
+        PersistedAnalysisRunRequest childRequest = reopenRequest(fixture.configFile(), childRun);
+        assertThat(childRequest.request().ontologyInputs().selectedTaskRefs())
+            .containsExactlyInAnyOrderElementsOf(finalTaskRefs);
+        assertThat(
+                childRequest
+                    .request()
+                    .ontologyInputs()
+                    .scopeSelection()
+                    .prerequisiteRuns())
+            .extracting(prior -> prior.runId().value())
+            .containsExactlyInAnyOrder(localRun, catalogRun);
+        ObjectNode childFrozen = frozenFor(root.resolve("journal"), childRequest.request());
+        assertThat(textValues(childFrozen.path("orchestration").path("scope").path("affectedTaskRefs")))
+            .containsExactlyElementsOf(affectedReferenceAndBusinessRefs);
+        var completeMixedPrior =
+            childRequest
+                .request()
+                .ontologyInputs()
+                .scopeSelection()
+                .prerequisiteRuns()
+                .stream()
+                .filter(prior -> catalogRun.equals(prior.runId().value()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(typedCatalog.publishedOutcomes())
+            .extracting(OntologyUsePublishedOutcome::taskRef)
+            .containsExactlyElementsOf(expectedStageRefs);
+        assertThat(completeMixedPrior.outcomeTaskRefsSha256())
+            .as("the child authenticates the complete historical C/R/B prior before replacement")
+            .isEqualTo(outcomeTaskRefsSha256(typedCatalog.publishedOutcomes()));
+
+        int callsBeforeChildExecution = requestCount(capture);
+        Invocation childExecution =
+            invokeScopedCatalogFreshJvm(
+                fixture.configFile(),
+                environment,
+                frontendFrameworkHome,
+                "execute-step",
+                "--target",
+                "ontology-catalog",
+                "--run",
+                childRun,
+                "--format",
+                "json");
+        assertThat(childExecution.exitCode())
+            .as("Executor consumes authenticated unaffected priors and current affected R+B: %s",
+                childExecution.errors())
+            .isZero();
+        assertThat(commandResult(childExecution).path("lifecycleState").asText()).isEqualTo("FINISHED");
+        assertThat(requestCount(capture) - callsBeforeChildExecution)
+            .as("only the explicitly affected R and B tasks dispatch")
+            .isEqualTo(affectedReferenceAndBusinessRefs.size());
+
+        Object childConfiguration = configuredConfiguration(fixture.configFile());
+        Object childStores = configuredStores(childConfiguration);
+        try (AutoCloseable ignored = (AutoCloseable) childStores) {
+          RunStoreHandle childStore = component(childStores, "store", RunStoreHandle.class);
+          var childVerifiedSourceReader =
+              (org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextReader)
+                  invokeReflective(
+                      configuredRuntimeType()
+                          .getDeclaredMethod("refinementSourceReader", childStores.getClass()),
+                      null,
+                      childStores);
+          AnalysisRunOutput childOutput =
+              RunStoreBootstrap.reopenAnalysisRunOutput(childStore, AnalysisRunId.parse(childRun))
+                  .orElseThrow();
+          ModulePublicationReference childCheckpoint =
+              childOutput.ontologyOutput().catalogCheckpoint();
+          OntologyScopedCatalogCheckpoint reopenedChild =
+              new OntologyCheckpointReader(
+                      component(childStores, "outputModules", CanonicalModuleArtifactStore.class),
+                      component(childStores, "evidenceSteps", CanonicalAnalysisStepArtifactStore.class),
+                      childVerifiedSourceReader,
+                      org.sourceanalysis.app.adapter.cli.OntologyConfiguredRuntime
+                          .scopedProjectionVerifier(childStore, root.resolve("journal")))
+                  .reopenScopedCatalog(
+                      childCheckpoint, childRequest.request().selectedSourceBasis());
+          assertThat(reopenedChild.verifiedScopedSelection().finalTaskRefs())
+              .containsExactlyElementsOf(finalTaskRefs);
+          assertThat(reopenedChild.verifiedScopedSelection().stageTaskRefs())
+              .containsExactlyElementsOf(affectedReferenceAndBusinessRefs);
+          assertThat(reopenedChild.publishedOutcomes())
+              .extracting(OntologyUsePublishedOutcome::taskRef)
+              .containsExactlyElementsOf(affectedReferenceAndBusinessRefs);
+          var reopenedMixedPrior =
+              reopenedChild.verifiedPrerequisites().stream()
+                  .filter(prior -> catalogRun.equals(prior.reference().runId().value()))
+                  .findFirst()
+                  .orElseThrow();
+          assertThat(reopenedMixedPrior.publishedOutcomes())
+              .extracting(OntologyUsePublishedOutcome::taskRef)
+              .containsExactlyElementsOf(expectedStageRefs);
+          assertThat(reopenedMixedPrior.publishedOutcomes())
+              .filteredOn(outcome -> outcome.kind() == OntologyUseKind.COMPUTATION)
+              .extracting(OntologyUsePublishedOutcome::taskRef)
+              .containsExactlyElementsOf(expectedComputationRefs);
+        }
+
+        int callsBeforeConflictingPriors = requestCount(capture);
+        List<String> conflictingPriorRuns =
+            java.util.stream.Stream.of(localRun, catalogRun, childRun).sorted().toList();
+        List<String> conflictingOptions =
+            new ArrayList<>(
+                scopedCatalogStartOptions(
+                    includedEntries,
+                    null,
+                    conflictingPriorRuns,
+                    affectedReferenceAndBusinessRefs));
+        conflictingOptions.addAll(List.of("--format", "json"));
+        Invocation conflictingSiblingStart =
+            invokeScopedCatalogFreshJvm(
+                fixture.configFile(),
+                environment,
+                frontendFrameworkHome,
+                "start",
+                conflictingOptions.toArray(String[]::new));
+        assertThat(conflictingSiblingStart.exitCode()).isEqualTo(2);
+        assertThat(conflictingSiblingStart.errors()).contains("CONFIGURATION_INVALID");
+        assertThat(requestCount(capture))
+            .as("a second authenticated prior with the same R+B task identities is a conflict")
+            .isEqualTo(callsBeforeConflictingPriors);
+        return;
+      }
+
+      if (continuation == MixedContinuationCheck.MIXED_BINDINGS
+          && !exerciseMixedPriorBusinessBinding) return;
+      if (exerciseMixedPriorBusinessBinding) {
+        String businessTaskRef = expectedSentBusinessRefs.iterator().next();
+        assertThat(typedCatalog.publishedOutcomes())
+            .filteredOn(outcome -> businessTaskRef.equals(outcome.taskRef()))
+            .singleElement()
+            .satisfies(
+                outcome -> {
+                  assertThat(outcome.kind()).isEqualTo(OntologyUseKind.BUSINESS_BINDING);
+                  assertThat(outcome.status()).isEqualTo(OntologyUseJobOutcome.Status.SUCCEEDED);
+                  assertThat(outcome.response()).isPresent();
+                });
+        assertThat(typedCatalog.publishedOutcomes())
+            .filteredOn(
+                outcome ->
+                    outcome.kind() == OntologyUseKind.BUSINESS_BINDING
+                        && !businessTaskRef.equals(outcome.taskRef())
+                        && outcome.status()
+                            == OntologyUseJobOutcome.Status.BLOCKED_BY_DEPENDENCY)
+            .as("the finished mixed parent may include an incomplete B sibling")
+            .isNotEmpty()
+            .allSatisfy(outcome -> assertThat(outcome.contractComplete()).isFalse());
+
+        int callsBeforeBusinessChild = requestCount(capture);
+        List<String> businessChildOptions =
+            new ArrayList<>(scopedCatalogStartOptions(
+                includedEntries,
+                "business-binding",
+                List.of(localRun, catalogRun),
+                List.of(businessTaskRef)));
+        businessChildOptions.addAll(List.of("--format", "json"));
+        Invocation businessChildStart =
+            invokeScopedCatalogFreshJvm(
+                fixture.configFile(),
+                environment,
+                frontendFrameworkHome,
+                "start",
+                businessChildOptions.toArray(String[]::new));
+        assertThat(businessChildStart.exitCode())
+            .as(
+                "a verified LOCAL plus finished MIXED_CATALOG may prepare a B-only child: %s",
+                businessChildStart.errors())
+            .isZero();
+        JsonNode businessChildStartResult = commandResult(businessChildStart);
+        assertThat(businessChildStartResult.path("lifecycleState").asText()).isEqualTo("QUEUED");
+        String businessChildRun = businessChildStartResult.path("runId").asText();
+        assertThat(requestCount(capture))
+            .as("Runtime authenticates the complete mixed prior before any Provider call")
+            .isEqualTo(callsBeforeBusinessChild);
+
+        PersistedAnalysisRunRequest businessChildRequest =
+            reopenRequest(fixture.configFile(), businessChildRun);
+        assertThat(businessChildRequest.request().ontologyInputs().scopeSelection().readingKind())
+            .isEqualTo(OntologyUseKind.BUSINESS_BINDING);
+        assertThat(
+                businessChildRequest.request().ontologyInputs().scopeSelection().prerequisiteRuns())
+            .extracting(prior -> prior.runId().value())
+            .containsExactlyInAnyOrder(localRun, catalogRun);
+        var mixedChildPrior =
+            businessChildRequest.request().ontologyInputs().scopeSelection().prerequisiteRuns().stream()
+                .filter(prior -> catalogRun.equals(prior.runId().value()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(typedCatalog.publishedOutcomes())
+            .extracting(OntologyUsePublishedOutcome::taskRef)
+            .containsExactlyElementsOf(expectedStageRefs);
+        assertThat(mixedChildPrior.outcomeTaskRefsSha256())
+            .as("the mixed child prior commits its complete C/R/B outcome set")
+            .isEqualTo(outcomeTaskRefsSha256(typedCatalog.publishedOutcomes()));
+
+        int callsBeforeBusinessChildExecution = requestCount(capture);
+        Invocation businessChildExecution =
+            invokeScopedCatalogFreshJvm(
+                fixture.configFile(),
+                environment,
+                frontendFrameworkHome,
+                "execute-step",
+                "--target",
+                "ontology-catalog",
+                "--run",
+                businessChildRun,
+                "--format",
+                "json");
+        assertThat(businessChildExecution.exitCode())
+            .as(
+                "Executor reauthenticates the MIXED_CATALOG prior before dispatch: %s",
+                businessChildExecution.errors())
+            .isZero();
+        assertThat(commandResult(businessChildExecution).path("lifecycleState").asText())
+            .isEqualTo("FINISHED");
+        assertThat(requestCount(capture) - callsBeforeBusinessChildExecution)
+            .as("the selected nonempty B task is read once after prerequisite authentication")
+            .isEqualTo(1);
+
+        Invocation businessChildResult =
+            invokeScopedCatalogFreshJvm(
+                fixture.configFile(),
+                environment,
+                frontendFrameworkHome,
+                "artifact",
+                "--run",
+                businessChildRun,
+                "--key",
+                "ONTOLOGY_TASK_RESULT",
+                "--task-ref",
+                businessTaskRef,
+                "--max-bytes",
+                "16000000");
+        assertThat(businessChildResult.exitCode()).as(businessChildResult.errors()).isZero();
+        JsonNode businessChildTask = commandResult(businessChildResult);
+        assertThat(businessChildTask.path("kind").asText()).isEqualTo("BUSINESS_BINDING");
+        assertThat(businessChildTask.path("status").asText()).isEqualTo("SUCCEEDED");
+        assertThat(businessChildTask.path("publication").isObject()).isTrue();
+        return;
+      }
 
       CanonicalModuleArtifactStore outputModules =
           component(catalogOpenedStores, "outputModules", CanonicalModuleArtifactStore.class);
@@ -16524,6 +17547,30 @@ class OntologyUseConfiguredRuntimeTest {
               .redirectError(errorFile.toFile());
       processBuilder.environment().putAll(environment);
       process = processBuilder.start();
+      ObjectNode observation = JSON.createObjectNode().put("host", java.net.InetAddress.getLocalHost().getHostName())
+          .put("pid", process.pid()).put("processStartInstant", process.info().startInstant().orElseThrow().toString());
+      command.forEach(observation.putArray("arguments")::add);
+      if ("true".equals(environment.get("P11_TEST_TERMINATE_AFTER_ENTRY"))
+          && "execute-step".equals(operation) && List.of(options).contains("ontology-catalog")) {
+        List<String> arguments = List.of(options);
+        String run = arguments.get(arguments.indexOf("--run") + 1);
+        ObjectNode configuration = (ObjectNode) JSON.readTree(Files.readAllBytes(config));
+        Path phase = Path.of(configuration.path("paths").path("journalDirectory").asText())
+            .resolve("model-jobs").resolve(run.substring("analysis-run:".length())).resolve("ontology-run-observation");
+        boolean entered = false;
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        while (process.isAlive() && System.nanoTime() < deadline && !entered) {
+          if (Files.isDirectory(phase)) try (var files = Files.walk(phase)) {
+            for (Path file : files.filter(value -> value.getFileName().toString().equals("reviewed-result.json")).toList())
+              if ("EXECUTION_ENTERED".equals(JSON.readTree(Files.readAllBytes(file)).path("event").asText())) entered = true;
+          }
+          if (!entered) Thread.sleep(5);
+        }
+        assertThat(entered).as("only kill this test-owned child after its actual Runtime entry observation").isTrue();
+        List<ProcessHandle> children = process.descendants().toList();
+        process.destroyForcibly();
+        for (ProcessHandle child : children) child.destroyForcibly();
+      }
       if (!process.waitFor(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)) {
         String output = boundedProcessOutput(outputFile);
         String errors = boundedProcessOutput(errorFile);
@@ -16539,10 +17586,10 @@ class OntologyUseConfiguredRuntimeTest {
                 + "\nstderr:\n"
                 + errors);
       }
+      observation.put("exitCode", process.exitValue()).put("observedAt", java.time.Instant.now().toString());
       return new Invocation(
-          process.exitValue(),
-          Files.readString(outputFile, StandardCharsets.UTF_8),
-          Files.readString(errorFile, StandardCharsets.UTF_8));
+          process.exitValue(), Files.readString(outputFile, StandardCharsets.UTF_8),
+          Files.readString(errorFile, StandardCharsets.UTF_8), observation);
     } finally {
       terminateAndReap(process);
       Files.deleteIfExists(outputFile);
@@ -16625,7 +17672,7 @@ class OntologyUseConfiguredRuntimeTest {
       String runId,
       String taskRef,
       String sourceMapSha256,
-      String preparationReceiptSha256)
+      String preparationReceiptSha256, int... expectedOutcomeCount)
       throws Exception {
     List<String> command = new ArrayList<>();
     command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
@@ -16637,6 +17684,7 @@ class OntologyUseConfiguredRuntimeTest {
     command.add(taskRef);
     command.add(sourceMapSha256);
     command.add(preparationReceiptSha256);
+    if (expectedOutcomeCount.length == 1) command.add(Integer.toString(expectedOutcomeCount[0]));
 
     Path outputFile = Files.createTempFile("ontology-fresh-catalog-reader-output-", ".txt");
     Path errorFile = Files.createTempFile("ontology-fresh-catalog-reader-errors-", ".txt");
@@ -17275,5 +18323,7 @@ class OntologyUseConfiguredRuntimeTest {
       AnalysisRunOutput output,
       Path preparedSourceArchive) {}
 
-  private record Invocation(int exitCode, String output, String errors) {}
+  private record Invocation(int exitCode, String output, String errors, ObjectNode ownerObservation) {
+    private Invocation(int exitCode, String output, String errors) { this(exitCode, output, errors, null); }
+  }
 }

@@ -569,7 +569,7 @@ test('parses a valid Vue script containing JSX as an admitted file', () => {
   assert.equal(disposition?.payload.status, 'PARSED')
   assert.equal(disposition?.payload.sourceHash, file.sourceHash)
   assert.equal(
-    recordsOf(records, 'DIAGNOSTIC').some((record) => record.payload.sourcePath === file.path),
+    recordsOf(records, 'DIAGNOSTIC').some((record) => record.payload.sourcePath === file.path && record.payload.code === 'SYNTAX_PARSE_FAILED'),
     false,
     'valid JSX syntax is not reported as a parse failure',
   )
@@ -590,4 +590,219 @@ test('fails the protocol when an admitted source hash does not match its text', 
     0,
     'no request chain is published from a source-identity-corrupt invocation',
   )
+})
+
+function changedSourceFiles(request, transform) {
+  return {
+    ...request,
+    files: request.files.map((file) => {
+      const sourceText = transform(file.path, file.sourceText)
+      return { ...file, sourceText, sourceHash: sha256(sourceText) }
+    }),
+  }
+}
+
+test('does not confirm the original endpoint after the wrapper URL parameter is reassigned', () => {
+  const { request } = fixtureRequest()
+  const changed = changedSourceFiles(request, (filePath, sourceText) =>
+    filePath.endsWith('/manage.js')
+      ? sourceText.replace('return axios(', "url = '/different'; return axios(")
+      : sourceText)
+  const records = runHelper(changed)
+  assert.equal(recordsOf(records, 'HTTP_REQUEST').length, 0)
+  assert.ok(recordsOf(records, 'DIAGNOSTIC').some((r) => r.payload.code === 'REQUEST_CHAIN_UNCONFIRMED'))
+})
+
+test('does not report a stale baseURL initializer after its binding is reassigned', () => {
+  const { request } = fixtureRequest()
+  const changed = changedSourceFiles(request, (filePath, sourceText) =>
+    filePath.endsWith('/request.js')
+      ? sourceText.replace('const service =', "apiBaseUrl = '/changed'; const service =")
+      : sourceText)
+  const records = runHelper(changed)
+  assert.equal(recordsOf(records, 'HTTP_REQUEST').length, 0)
+  assert.ok(recordsOf(records, 'DIAGNOSTIC').some((r) => r.payload.code === 'REQUEST_CHAIN_UNCONFIRMED'))
+})
+
+test('reports an unresolved component method even when the same page has a confirmed request', () => {
+  const { request } = fixtureRequest()
+  const changed = changedSourceFiles(request, (filePath, sourceText) =>
+    filePath.endsWith('/OrderHistoryPage.vue')
+      ? sourceText.replace('return this.loadData(1)', 'this.loadArchived(1); return this.loadData(1)')
+      : sourceText)
+  const records = runHelper(changed)
+  assert.equal(recordsOf(records, 'HTTP_REQUEST').length, 4, 'all independent known requests remain')
+  const page = changed.files.find((file) => file.path.endsWith('/OrderHistoryPage.vue'))
+  assert.ok(recordsOf(records, 'DIAGNOSTIC').some((r) =>
+    r.payload.code === 'COMPONENT_METHOD_BINDING_UNRESOLVED' &&
+    r.payload.sourcePath === page.path && r.payload.sourceHash === page.sourceHash &&
+    r.payload.requestId === null))
+})
+
+test('reports unresolved child-method siblings without mistaking a declared local helper for HTTP', () => {
+  const { request } = fixtureRequest()
+  const changed = changedSourceFiles(request, (filePath, sourceText) =>
+    filePath.endsWith('/LinkBillList.vue')
+      ? sourceText.replace('this.loadData(1)', 'this.loadArchived(1); this.loadData(1)')
+      : sourceText)
+  const records = runHelper(changed)
+  assert.equal(recordsOf(records, 'HTTP_REQUEST').length, 4)
+  assert.ok(recordsOf(records, 'DIAGNOSTIC').some((r) =>
+    r.payload.code === 'COMPONENT_METHOD_BINDING_UNRESOLVED' &&
+    r.payload.sourcePath.endsWith('/PurchaseOrderModal.vue')))
+
+  const resolved = changedSourceFiles(request, (filePath, sourceText) =>
+    filePath.endsWith('/OrderHistoryPage.vue')
+      ? sourceText.replace('methods: {', 'methods: { localLabel() { return "label" },')
+        .replace('return this.loadData(1)', 'this.localLabel(); return this.loadData(1)')
+      : sourceText)
+  const localRecords = runHelper(resolved)
+  assert.equal(recordsOf(localRecords, 'HTTP_REQUEST').length, 4)
+  assert.equal(recordsOf(localRecords, 'DIAGNOSTIC').some((r) =>
+    r.payload.code === 'COMPONENT_METHOD_BINDING_UNRESOLVED' &&
+    r.payload.sourcePath.endsWith('/OrderHistoryPage.vue')), false)
+})
+
+test('binds HTTP wrappers and client factories independently of customer symbol names', () => {
+  const { request: original } = fixtureRequest()
+  const expected = recordsOf(runHelper(original), 'HTTP_REQUEST').map((row) => row.payload)
+  const changed = changedSourceFiles(original, (filePath, sourceText) => {
+    if (filePath.endsWith('/request.js')) {
+      return sourceText
+        .replace("import axios from 'axios'", "import clientFactory from 'axios'")
+        .replace('axios.create', 'clientFactory.create')
+        .replace('service as axios', 'service as channel')
+    }
+    if (filePath.endsWith('/manage.js')) {
+      return sourceText
+        .replace('import { axios }', 'import { channel as transport }')
+        .replace('getAction', 'readCatalog')
+        .replace('return axios(', 'return transport(')
+    }
+    return sourceText
+      .replace('import { getAction }', 'import { readCatalog as requestRows }')
+      .replaceAll('getAction(', 'requestRows(')
+  })
+  const actual = recordsOf(runHelper(changed), 'HTTP_REQUEST').map((row) => row.payload)
+  const comparable = (rows) => rows.map(({ pagePath, httpMethod, resolvedPath, argumentBindings }) =>
+    ({ pagePath, httpMethod, resolvedPath, argumentBindings }))
+  assert.deepEqual(comparable(actual), comparable(expected))
+  assert.ok(actual.length > 0)
+})
+
+test('does not use an import shadowed by a wrapper function parameter', () => {
+  const { request } = fixtureRequest()
+  const changed = changedSourceFiles(request, (filePath, sourceText) =>
+    filePath.endsWith('/JeecgListMixin.js')
+      ? sourceText.replace('loadData(page)', 'loadData(page, getAction)')
+      : sourceText)
+  assert.equal(recordsOf(runHelper(changed), 'HTTP_REQUEST').length, 0)
+})
+
+test('does not recognize a customer axios name without the actual HTTP package binding', () => {
+  const { request } = fixtureRequest()
+  const changed = changedSourceFiles(request, (filePath, sourceText) =>
+    filePath.endsWith('/request.js')
+      ? sourceText.replace("from 'axios'", "from './ordinary-library.js'")
+      : sourceText)
+  assert.equal(recordsOf(runHelper(changed), 'HTTP_REQUEST').length, 0)
+})
+
+test('does not retain a client factory binding after reassignment', () => {
+  const { request } = fixtureRequest()
+  const changed = changedSourceFiles(request, (filePath, sourceText) =>
+    filePath.endsWith('/request.js')
+      ? sourceText.replace('const service =', 'let service =')
+        .replace('export { service', 'service = replacement\nexport { service')
+      : sourceText)
+  assert.equal(recordsOf(runHelper(changed), 'HTTP_REQUEST').length, 0)
+})
+
+test('does not confirm HTTP configuration with an unresolved spread override', () => {
+  const { request } = fixtureRequest()
+  const changed = changedSourceFiles(request, (filePath, sourceText) =>
+    filePath.endsWith('/manage.js')
+      ? sourceText.replace('params: parameter }', 'params: parameter, ...runtimeOptions }')
+      : sourceText)
+  assert.equal(recordsOf(runHelper(changed), 'HTTP_REQUEST').length, 0)
+})
+
+test('does not treat a local alias named axios as the external HTTP package', () => {
+  const { request } = fixtureRequest()
+  const sourceText = 'export default { create() { return function ordinary() {} } }'
+  const changed = {
+    ...request,
+    aliases: { ...request.aliases, axios: 'frontend/ordinary-client.js' },
+    files: [...request.files, {
+      path: 'frontend/ordinary-client.js', sourceText, sourceHash: sha256(sourceText),
+    }],
+  }
+  assert.equal(recordsOf(runHelper(changed), 'HTTP_REQUEST').length, 0)
+})
+
+test('zero static requests means unverified discovery, rather than proof of no business', () => {
+  const sourceText = '<template><div>Archive</div></template><script>export default { methods: { open() { return 1 } } }</script>'
+  const records = runHelper({ schemaVersion: 'frontend-syntax-request-v1', requestId: 'zero', selectedRoots: ['neutral'], aliases: {},
+    files: [{ path: 'neutral/Archive.vue', sourceHash: sha256(sourceText), sourceText }] })
+  assert.equal(records.filter((r) => r.recordType === 'HTTP_REQUEST').length, 0)
+  assert.ok(records.some((r) => r.recordType === 'DIAGNOSTIC' && r.payload.code === 'NO_SUPPORTED_HTTP_CHAIN_FOUND'))
+})
+
+test('unsupported network usage is visible while an independent request chain is preserved', () => {
+  const { request } = fixtureRequest()
+  const sourceText = '<script>export default { methods: { load() { return fetch(`/dynamic/${this.id}`) } } }</script>'
+  request.files.push({ path: 'frontend/pages/DynamicPage.vue', sourceHash: sha256(sourceText), sourceText })
+  const original = runHelper(fixtureRequest().request).filter((r) => r.recordType === 'HTTP_REQUEST')
+  const records = runHelper(request)
+  assert.deepEqual(records.filter((r) => r.recordType === 'HTTP_REQUEST'), original)
+  assert.ok(records.some((r) => r.recordType === 'DIAGNOSTIC' && r.payload.code === 'UNSUPPORTED_NETWORK_CALL'
+    && r.payload.sourcePath === 'frontend/pages/DynamicPage.vue'))
+})
+
+test('files outside selected roots are not mislabeled as failed discovery', () => {
+  const sourceText = '<script>export default {}</script>'
+  const records = runHelper({ schemaVersion: 'frontend-syntax-request-v1', requestId: 'outside', selectedRoots: ['selected'], aliases: {},
+    files: [{ path: 'outside/Page.vue', sourceHash: sha256(sourceText), sourceText }] })
+  assert.equal(records.filter((r) => r.recordType === 'DIAGNOSTIC').length, 0)
+})
+
+test('does not confuse a block-local URL with the wrapper parameter of the same name', () => {
+  const { request } = fixtureRequest()
+  const changed = changedSourceFiles(request, (filePath, text) => filePath.endsWith('/manage.js')
+    ? text.replace('return axios(', "{ const url = '/unrelated'; return axios(").replace('params: parameter })', 'params: parameter }) }') : text)
+  const records = runHelper(changed)
+  assert.ok(records.filter((r) => r.recordType === 'FILE').every((r) => r.payload.status === 'PARSED'))
+  assert.equal(records.filter((r) => r.recordType === 'HTTP_REQUEST').length, 0)
+})
+
+test('does not borrow a page URL when the wrapper is called with a different URL expression', () => {
+  const { request } = fixtureRequest()
+  const changed = changedSourceFiles(request, (filePath, text) => filePath.endsWith('/JeecgListMixin.js')
+    ? text.replace('getAction(this.url.list, params)', "getAction('/other-path', params)") : text)
+  assert.equal(runHelper(changed).filter((r) => r.recordType === 'HTTP_REQUEST').length, 0)
+})
+
+test('cyclic local imports end with an unconfirmed chain instead of selecting a client', () => {
+  const { request } = fixtureRequest()
+  const cyclic = changedSourceFiles(request, (filePath, text) => filePath.endsWith('/request.js')
+    ? text.replace("import axios from 'axios'", "import { getAction as axios } from '@/api/manage'") : text)
+  const records = runHelper(cyclic)
+  assert.equal(records.filter((r) => r.recordType === 'HTTP_REQUEST').length, 0)
+  assert.ok(records.some((r) => r.recordType === 'DIAGNOSTIC' && r.payload.code === 'REQUEST_CHAIN_UNCONFIRMED'))
+})
+
+test('dynamic imports remain explicit unsupported scope', () => {
+  const sourceText = '<script>export default { methods: { async open() { return import(this.modulePath) } } }</script>'
+  const records = runHelper({ schemaVersion: 'frontend-syntax-request-v1', requestId: 'dynamic-import', selectedRoots: ['ui'], aliases: {},
+    files: [{ path: 'ui/Page.vue', sourceHash: sha256(sourceText), sourceText }] })
+  assert.ok(records.some((r) => r.recordType === 'DIAGNOSTIC' && r.payload.code === 'DYNAMIC_IMPORT_UNSUPPORTED'))
+  assert.equal(records.filter((r) => r.recordType === 'HTTP_REQUEST').length, 0)
+})
+
+test('an ordinary local function named fetch is not a network fact', () => {
+  const sourceText = '<script>function fetch(value) { return value } export default { methods: { open() { return fetch(1) } } }</script>'
+  const records = runHelper({ schemaVersion: 'frontend-syntax-request-v1', requestId: 'local-fetch', selectedRoots: ['ui'], aliases: {},
+    files: [{ path: 'ui/Page.vue', sourceHash: sha256(sourceText), sourceText }] })
+  assert.equal(records.filter((r) => r.recordType === 'HTTP_REQUEST').length, 0)
+  assert.equal(records.filter((r) => r.recordType === 'DIAGNOSTIC' && r.payload.code === 'UNSUPPORTED_NETWORK_CALL').length, 0)
 })

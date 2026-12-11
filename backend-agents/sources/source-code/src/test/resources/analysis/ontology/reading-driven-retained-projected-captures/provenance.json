@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "retained-scripted-ordinary-captures",
+  "observation": "Existing actual CLI captures with a strictly simulated provider; no new model call or business truth. Files copied without rewriting the source artifacts.",
+  "frozenProjectionRule": "ontology-model-reading-with-shared-navigation",
+  "files": {
+    "manifest.json": {
+      "sha256": "0657823b40ea5d09feb62a0341b6180df6bd464f4ff00966c22d11b89aa8faef",
+      "source": ".workspace/reading-driven-output-verification/final-new-paths-green/ordinary-configured-stages/journal/ontology-configurations/0657823b40ea5d09feb62a0341b6180df6bd464f4ff00966c22d11b89aa8faef.use-task-manifest.json"
+    },
+    "business-binding.json": {
+      "sha256": "d745a8a00ed29ff9fead57a0b49336c0e8178de63064507452c126eb71e7aeeb",
+      "source": ".workspace/reading-driven-output-verification/final-new-paths-green/ordinary-configured-stages/journal/model-jobs/0436b51e96c73d39b107e9fe7d681a0ca5becaa2f2e33c948587136f3ca85bdf/ontology-entry-pair/b8a97c5f7be84c64f03036c6207edc66a60e5bd1ca00a6eceefb779d79d57680/ontology-outcome.json"
+    },
+    "reference.json": {
+      "sha256": "0bd3b180b6a203b5db05c06e0aa74c8822c0eb1d4f569ac2b347efeb81df92f7",
+      "source": ".workspace/reading-driven-output-verification/final-new-paths-green/ordinary-configured-stages/journal/model-jobs/4ca65cff00d0d05033def535767ccef6f9ec8d01c4dabbc6bd8c38321cc69229/ontology-entry-pair/b6683a3a1704d626d0192df56bee2f600a1d162644b5a9096561f3e035a5ad61/ontology-outcome.json"
+    },
+    "local-1.json": {
+      "sha256": "86ba4f0619b92cc0679c93d8438759970bef9bc8c96e3709878d9949f124a57c",
+      "source": ".workspace/reading-driven-output-verification/final-new-paths-green/ordinary-configured-stages/journal/model-jobs/92a5cd32cf9831b3d1cd8fbb7d67f6893b30040dd7335413b7b4a5feb1653a55/ontology-single-entry/f39f377e3724bbaba918251eea46f979f7d3f09297dc413f1b852bbf2b4bf23e/ontology-outcome.json"
+    },
+    "local-2.json": {
+      "sha256": "631cfd7ddf834bff894341666aabde0199b8ff0db9d4c6fdc609a0def5fa2242",
+      "source": ".workspace/reading-driven-output-verification/final-new-paths-green/ordinary-configured-stages/journal/model-jobs/92a5cd32cf9831b3d1cd8fbb7d67f6893b30040dd7335413b7b4a5feb1653a55/ontology-single-entry/ff89e2684fb582edc253cc13ce835b5e928177bd674642a13dfa5adf85220def/ontology-outcome.json"
+    },
+    "computation.json": {
+      "sha256": "cf4c660a58d7335b547f1963d96dc0c1069013022d76e42ddf193be90ca278f0",
+      "source": ".workspace/reading-driven-output-verification/final-new-paths-green/ordinary-configured-stages/journal/model-jobs/d827ce3cb96dec664e9189e82067886241f06b42ad1adc3aba7ad6acaf0212ed/ontology-entry-pair/78d5b0f3c7e9dbf9aba19ac01e446e47da08a0b56393868a126e4469de829135/ontology-outcome.json"
+    }
+  }
+}

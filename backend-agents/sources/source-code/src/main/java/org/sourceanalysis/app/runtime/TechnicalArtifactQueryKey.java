@@ -99,6 +99,11 @@ public enum TechnicalArtifactQueryKey {
     return artifactType;
   }
 
+  boolean acceptsSchema(String value) {
+    return schemaVersion.equals(value) || (this == CAPABILITY_REPORT
+        && "application-capabilities-from-admitted-classpath".equals(value));
+  }
+
   String schemaVersion() {
     return schemaVersion;
   }

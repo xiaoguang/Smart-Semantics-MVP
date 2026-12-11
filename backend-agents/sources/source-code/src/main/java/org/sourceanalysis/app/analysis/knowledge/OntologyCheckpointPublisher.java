@@ -78,6 +78,11 @@ public final class OntologyCheckpointPublisher {
     return semanticPublication ? OntologyUsePublicationContract.semanticSchema(legacy) : legacy;
   }
 
+  private String sharedManifestSchema(UseTaskManifest manifest) {
+    if (!semanticPublication || !OntologyUsePublicationContract.isSharedManifestSchema(manifest.storageSchemaVersion())) throw invalid();
+    return manifest.storageSchemaVersion();
+  }
+
   public ModulePublicationReference publishSingles(
       AnalysisRunId run,
       ArtifactControls controls,
@@ -253,7 +258,7 @@ public final class OntologyCheckpointPublisher {
     if (!manifest.sourceKey().equals(OntologyPublicationSupport.sourceKeyFor(sourceBasis))) throw invalid();
     OntologyUseScopeSelection actual = OntologyTaskPlanner.selectFrontendUses(
         materials, manifest, Set.copyOf(typedPageSelection.additionalEntryIds()));
-    if (!actual.gaps().isEmpty() || !actual.receipt().equals(typedPageSelection.receipt())) throw invalid();
+    if (actual.hasBlockingGaps() || !actual.receipt().equals(typedPageSelection.receipt())) throw invalid();
     List<String> restrictions = sortedRefs(explicitLegacyTaskRefs);
     List<String> finalRefs = scopedFinalRefs(manifest, actual.directTaskRefs(), restrictions);
     if (!finalRefs.equals(finalTaskRefs)) throw invalid();
@@ -289,15 +294,9 @@ public final class OntologyCheckpointPublisher {
       }
     }
     if (!preparedByTask.keySet().equals(preparedRefs)) throw invalid();
-    JsonNode nativeTree = OntologyPublicationSupport.json().parseStrictJson(manifest.canonicalJson());
-    if (!(nativeTree instanceof ObjectNode nativeManifest)) throw invalid();
-    ObjectNode carrier = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
-    carrier.put("schemaVersion", publicationSchema("ontology-use-task-manifest-v2"));
-    carrier.put("nativeManifestSha256", manifestHash(manifest));
-    carrier.set("nativeManifestV1", nativeManifest);
-    CanonicalModulePayload manifestPayload = OntologyPublicationSupport.standalonePayload(
-        modules, OntologyPublicationSupport.MANIFEST_FILE, OntologyPublicationSupport.MANIFEST_TYPE,
-        publicationSchema("ontology-use-task-manifest-v2"), carrier);
+    CanonicalModulePayload manifestPayload = OntologyPublicationSupport.scopedUseManifestPayload(
+        modules, manifest, OntologyUsePublicationContract.isSharedManifestSchema(manifest.storageSchemaVersion())
+            ? sharedManifestSchema(manifest) : publicationSchema("ontology-use-task-manifest-v2"));
     List<ObjectNode> records = new ArrayList<>(useResultRecords(
         OntologyPublicationSupport.RESULTS_TYPE, manifest, results, stage, true));
     for (ObjectNode row : records) {

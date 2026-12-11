@@ -520,17 +520,135 @@ public final class OntologyRecordCorrectionLoop {
    * Every proposal is checked by another actual job. Only completed pairs are offered for adoption;
    * all attempted jobs, including malformed/uncertain results, remain in the existing journal.
    */
-  public ObjectNode executeScopedLive(AnalysisRunId runId,
+  public ObjectNode executeNativeReviewBatch(AnalysisRunId runId,
       OntologyRefinementInput.Scope scope, OntologyRefinementInput.Budget budget,
       PrivateModelJobResultStore.ReadingBudgetBinding shared,
       OntologyBusinessRefiner refiner, ArrayNode generatedGoals, int maxNewStarts) {
     refiner.requireJournal(runId, store);
-    if (maxNewStarts < 1 || maxNewStarts > 10 || generatedGoals.isEmpty())
+    int allowed = nativeCampaignBound(store, shared, generatedGoals, maxNewStarts);
+    if (shared == null || (!shared.isAuthorizedCampaign() && !readingDrivenReviewGoals(generatedGoals)) || allowed != shared.maxStarts()
+        || generatedGoals.isEmpty() || maxNewStarts < 1)
+      throw new IllegalArgumentException("native batch campaign required");
+    List<OntologyRefinementInput.PreparedRead> reads = new ArrayList<>(), checks = new ArrayList<>();
+    Map<String, ObjectNode> goalsByTask = new LinkedHashMap<>();
+    Set<String> scopes = new HashSet<>();
+    try(var verification=store.openCompletedOntologyReadingVerification(shared)) {
+    for (JsonNode value : generatedGoals) {
+      ObjectNode goal = liveObject(value); String scopeRef = text(goal, "scopeRef");
+      if (!scopes.add(scopeRef)) throw new IllegalArgumentException("duplicate native scope");
+      if ("BLOCKED".equals(goal.path("initialStage").asText())) continue;
+      if (!"READ".equals(goal.path("initialStage").asText()) || !goal.path("stableIdentity").isNull())
+        throw new IllegalArgumentException("native batch only accepts group reading goals");
+      if (goal.path("sourceMap").has("savedNativeProposal")) {
+        ObjectNode historical = OntologyReviewedComposition.reopenSavedNativeProposal(goal, store, shared,verification);
+        checks.add(nativeCheckForProposal(goal, liveObject(historical.at("/outcome/response"))));
+      } else {
+        String task = liveTaskKey(scopeRef, "READ", 0);
+        reads.add(OntologyRefinementMaterial.prepareScopedLive("READ", liveStageInput(liveObject(goal.path("input")), "READ", task, liveObject(goal.path("sourceMap"))),
+            liveStageMap(liveObject(goal.path("sourceMap")), "READ", task)));
+        goalsByTask.put(task, goal);
+      }
+    }
+    }
+    // Fresh proposals require a pair; authenticated historical proposals require only a CHECK.
+    if (2L * reads.size() + checks.size() > maxNewStarts)
+      throw new IllegalArgumentException("native batch pair allowance insufficient");
+    int newStarts = 0;
+    if (!reads.isEmpty()) {
+      var readBatch = refiner.executeBoundedCurrentWithReport(scope, budget, reads, Map.of(), shared, true);
+      newStarts += readBatch.modelStarts();
+      Map<String, OntologyRefinementInput.PreparedRead> preparedByTask = new LinkedHashMap<>();
+      for (var prepared : reads) preparedByTask.put(prepared.request().taskId(), prepared);
+      for (var result : readBatch.readings()) {
+        ObjectNode row = result.toJson();
+        if (!row.at("/metadata/structureValid").asBoolean() || !row.at("/metadata/requestEnded").asBoolean()) continue;
+        String task = row.path("taskKey").asText(); var prepared = preparedByTask.get(task); ObjectNode goal = goalsByTask.get(task);
+        if (prepared == null || goal == null) throw new IllegalArgumentException("native batch result outside prepared scope");
+        try { checks.add(nativeCheckForProposal(goal, OntologyRefinementMaterial.parseScopedLive(prepared,
+            CANONICAL.encodeCanonical(liveObject(row.path("response")))))); }
+        catch (IllegalArgumentException malformed) { /* The actual malformed response remains in its native journal. */ }
+      }
+    }
+    if (!checks.isEmpty()) newStarts += refiner.executeBoundedCurrentWithReport(scope, budget, checks, Map.of(), shared, true).modelStarts();
+    // Build the same authenticated sessions from saved jobs. This must not dispatch again.
+    ObjectNode report;
+    try(var verification=store.openCompletedOntologyReadingVerification(shared)) {
+      report = executeScopedLive(runId, scope, budget, shared, refiner, generatedGoals, maxNewStarts,verification);
+    }
+    if (report.path("newModelStarts").asInt() != 0)
+      throw new IllegalStateException("native batch session reconstruction unexpectedly dispatched a job");
+    report.put("newModelStarts", newStarts); return report;
+  }
+
+  private static OntologyRefinementInput.PreparedRead nativeCheckForProposal(ObjectNode goal, ObjectNode proposal) {
+    if (OntologyRefinementMaterial.usesReadOnlyClaimReview(goal.path("sourceMap"))) return prepareBlindExistingClaimCheck(goal);
+    String task = liveTaskKey(text(goal, "scopeRef"), "CHECK", 0);
+    ObjectNode input = liveStageInput(liveObject(goal.path("input")), "CHECK", task, liveObject(goal.path("sourceMap")));
+    input.set("actualProposal", proposal.deepCopy()); input.set("atoms", OntologyRefinementMaterial.scopedLiveAtoms(proposal));
+    return OntologyRefinementMaterial.prepareScopedLive("CHECK", input, liveStageMap(liveObject(goal.path("sourceMap")), "CHECK", task));
+  }
+
+  /** Deliberately has no proposal parameter: this mode independently answers the frozen questions. */
+  private static OntologyRefinementInput.PreparedRead prepareBlindExistingClaimCheck(ObjectNode goal) {
+    String task = liveTaskKey(text(goal, "scopeRef"), "CHECK", 0);
+    return OntologyRefinementMaterial.prepareScopedLive("CHECK", liveStageInput(liveObject(goal.path("input")), "CHECK", task, liveObject(goal.path("sourceMap"))),
+        liveStageMap(liveObject(goal.path("sourceMap")), "CHECK", task));
+  }
+
+  /** Rebuild a completed READ/CHECK batch from exact captures; this path has no Provider. */
+  public ObjectNode restoreCompletedNativeReviewBatch(AnalysisRunId runId,OntologyRefinementInput.Scope scope,
+      OntologyRefinementInput.Budget budget,PrivateModelJobResultStore.ReadingBudgetBinding shared,
+      ArrayNode goals,int maximum) {
+    if(!store.isBoundTo(runId,"ontology-refinement") || goals.isEmpty())throw new IllegalArgumentException("completed native batch owner differs");
+    try(var verification=store.openCompletedOntologyReadingVerification(shared)) {
+      for(JsonNode value:goals) {
+        ObjectNode goal=liveObject(value);if("BLOCKED".equals(goal.path("initialStage").asText()))continue;
+        if(!"READ".equals(goal.path("initialStage").asText()) || !goal.path("stableIdentity").isNull())throw new IllegalArgumentException("completed native batch only restores reading pairs");
+        ObjectNode map=liveObject(goal.path("sourceMap")),proposal;
+        if(map.has("savedNativeProposal"))proposal=liveObject(OntologyReviewedComposition.reopenSavedNativeProposal(goal,store,shared,verification).at("/outcome/response"));
+        else {
+          String task=liveTaskKey(text(goal,"scopeRef"),"READ",0);
+          var read=OntologyRefinementMaterial.prepareScopedLive("READ",liveStageInput(liveObject(goal.path("input")),"READ",task,map),liveStageMap(map,"READ",task));
+          proposal=liveObject(completedNativeStage(runId,read,shared,verification).path("response"));
+        }
+        var check=nativeCheckForProposal(goal,proposal);completedNativeStage(runId,check,shared,verification);
+      }
+      ObjectNode report=executeScopedLive(runId,scope,budget,shared,null,goals,maximum,verification);
+      if(report.path("newModelStarts").asInt(-1)!=0)throw new IllegalStateException("completed native batch dispatched");
+      return report;
+    }
+  }
+
+  private ObjectNode completedNativeStage(AnalysisRunId run,OntologyRefinementInput.PreparedRead prepared,
+      PrivateModelJobResultStore.ReadingBudgetBinding shared,PrivateModelJobResultStore.CompletedOntologyReadingVerification verification) {
+    String task=prepared.request().taskId(),stage=prepared.sourceMap().at("/scopedReadingTask/stage").asText();
+    ObjectNode capture=OntologyReviewedComposition.authenticateNativeReading(store,run,task);
+    verifyCompletedNativeStage(verification,store,shared,run,capture);
+    liveAuthenticatePartial(store,task,stage,prepared.input(),prepared.sourceMap(),store.readOntologyStarted(task),store.readOntologyOutcome(task));
+    return liveObject(capture.path("outcome"));
+  }
+
+  public ObjectNode executeScopedLive(AnalysisRunId runId,
+      OntologyRefinementInput.Scope scope, OntologyRefinementInput.Budget budget,
+      PrivateModelJobResultStore.ReadingBudgetBinding shared,
+      OntologyBusinessRefiner refiner, ArrayNode generatedGoals, int maxNewStarts) {
+    return executeScopedLive(runId,scope,budget,shared,refiner,generatedGoals,maxNewStarts,null);
+  }
+  private ObjectNode executeScopedLive(AnalysisRunId runId,
+      OntologyRefinementInput.Scope scope, OntologyRefinementInput.Budget budget,
+      PrivateModelJobResultStore.ReadingBudgetBinding shared,
+      OntologyBusinessRefiner refiner, ArrayNode generatedGoals, int maxNewStarts,
+      PrivateModelJobResultStore.CompletedOntologyReadingVerification verification) {
+    if(refiner!=null)refiner.requireJournal(runId,store);
+    else if(verification==null || !store.isBoundTo(runId,"ontology-refinement"))throw new IllegalArgumentException("completed native verification required");
+    int allowed = nativeCampaignBound(store, shared, generatedGoals, maxNewStarts);
+    if (maxNewStarts < 1 || maxNewStarts > allowed || generatedGoals.isEmpty())
       throw new IllegalArgumentException("scoped live start allowance invalid");
     ObjectNode report = JsonNodeFactory.instance.objectNode();
     ArrayNode sessions = report.putArray("sessions"), tasks = report.putArray("tasks"),
         dispositions = report.putArray("dispositions"), supplements = report.putArray("supplements");
-    boolean audited = generatedGoals.get(0).at("/sourceMap/supplementAuthorization").isArray();
+    boolean audited = generatedGoals.get(0).at("/sourceMap/supplementAuthorization").isArray()
+        || OntologyRefinementMaterial.usesReadOnlyClaimReview(generatedGoals.get(0).path("sourceMap"));
     ArrayNode decisions = audited ? report.putArray("scopeDecisionEvidence") : null;
     int[] initialCounts = liveExistingCounts(store, generatedGoals);
     int starts = initialCounts[1], attempts = initialCounts[0], newStarts = 0;
@@ -548,7 +666,8 @@ public final class OntologyRecordCorrectionLoop {
         continue;
       }
       if (!seenScopes.add(scopeRef) || !Set.of("READ", "CORRECT").contains(stage)
-          || !scopeRef.equals(base.path("scopeRef").asText()))
+          || !scopeRef.equals(OntologyRefinementMaterial.usesSourceScopeIndependentReading(map)
+              ? map.at("/scopedReadingTask/scopeRef").asText() : base.path("scopeRef").asText()))
         throw new IllegalArgumentException("scoped live goal invalid");
       String identity = goal.path("stableIdentity").isNull() ? null : goal.path("stableIdentity").asText();
       int round = goal.path("nextRound").asInt(1), sequence = 0;
@@ -559,36 +678,39 @@ public final class OntologyRecordCorrectionLoop {
       ObjectNode quotaAtDecision = null;
       while (true) {
         boolean correcting = "CORRECT".equals(stage) || "READ".equals(stage) && identity != null;
-        String task = liveTaskKey(scopeRef, stage, "READ".equals(stage) ? 0 : round);
+        boolean inheritedRead = "READ".equals(stage) && sequence == 0 && map.has("savedNativeProposal");
+        ObjectNode historical = inheritedRead ? OntologyReviewedComposition.reopenSavedNativeProposal(goal, store, shared,verification) : null;
+        String task = inheritedRead ? text(liveObject(map.path("savedNativeProposal")), "sourceTask") : liveTaskKey(scopeRef, stage, "READ".equals(stage) ? 0 : round);
         String checkTask = liveTaskKey(scopeRef, "CHECK", sequence);
-        int needed = (store.readOntologyStarted(task).isPresent() ? 0 : 1)
+        int needed = (inheritedRead || store.readOntologyStarted(task).isPresent() ? 0 : 1)
             + (store.readOntologyStarted(checkTask).isPresent() ? 0 : 1);
         if (attempts + needed > maxNewStarts) { state = "NEW_START_LIMIT"; break; }
         if (correcting) {
-          if (identity == null || !identity.matches("[0-9a-f]{64}") || round > 3) {
+          if (identity == null || !identity.matches("[0-9a-f]{64}") || round > nativeScopedRoundLimit(goal)) {
             state = "CORRECTION_ALLOWANCE_EXHAUSTED"; break;
           }
-          ObjectNode quota = store.ontologyRefinementRecordAttemptSnapshot(identity, 3);
-          if (quota.path("usedAttempts").asInt() >= 3 && store.readOntologyStarted(task).isEmpty()) {
+          ObjectNode quota = nativeScopedQuota(store,goal);
+          if (quota.path("usedAttempts").asInt() >= nativeScopedRoundLimit(goal) && store.readOntologyStarted(task).isEmpty()) {
             quotaAtDecision = quota.deepCopy();
             state = "CORRECTION_ALLOWANCE_EXHAUSTED"; break;
           }
         }
-        ObjectNode proposalInput = liveStageInput(base, stage, task);
+        ObjectNode proposalInput = liveStageInput(base, stage, task, map);
         ObjectNode proposalMap = liveStageMap(map, stage, task);
         Map<String, OntologyBusinessRefiner.RecordCorrectionAttempt> attempt = Map.of();
         if (correcting) {
           proposalMap.putObject("recordCorrection").put("stableIdentity", identity).put("round", round);
-          attempt = Map.of(task, new OntologyBusinessRefiner.RecordCorrectionAttempt(identity, round));
+          attempt = Map.of(task, round==4?new OntologyBusinessRefiner.RecordCorrectionAttempt(identity,round,nativeScopedSupplementalBinding(store,goal)):new OntologyBusinessRefiner.RecordCorrectionAttempt(identity, round));
         }
-        var prepared = OntologyRefinementMaterial.prepareScopedLive(stage, proposalInput, proposalMap);
-        boolean existed = store.readOntologyStarted(task).isPresent();
-        ObjectNode result = refiner.executeScopedLive(scope, budget, List.of(prepared), attempt, shared).get(0).toJson();
-        if (!existed && store.readOntologyStarted(task).isPresent()) {
+        var prepared = inheritedRead ? OntologyRefinementMaterial.prepareScopedLive("READ", liveNativeInput(historical), liveObject(historical.at("/outcome/metadata/sourceMap")))
+            : OntologyRefinementMaterial.prepareScopedLive(stage, proposalInput, proposalMap);
+        boolean existed = inheritedRead || store.readOntologyStarted(task).isPresent();
+        ObjectNode result = inheritedRead ? liveObject(historical.path("outcome")) : refiner==null?completedNativeStage(runId,prepared,shared,verification):refiner.executeScopedLive(scope, budget, List.of(prepared), attempt, shared).get(0).toJson();
+        if (!inheritedRead && !existed && store.readOntologyStarted(task).isPresent()) {
           attempts++;
           if (liveConfirmedStart(result)) { starts++; newStarts++; }
         }
-        tasks.add(task);
+        if (!inheritedRead) tasks.add(task);
         if (!result.at("/metadata/structureValid").asBoolean()
             || !result.at("/metadata/requestEnded").asBoolean()) {
           state = "PROPOSAL_NOT_COMPLETE"; break;
@@ -597,14 +719,23 @@ public final class OntologyRecordCorrectionLoop {
         try { proposal = OntologyRefinementMaterial.parseScopedLive(prepared,
             CANONICAL.encodeCanonical(liveObject(result.path("response")))); }
         catch (IllegalArgumentException invalid) { state = "PROPOSAL_RECORD_INVALID"; break; }
+        String terminalProposal = relationSetTerminalProposal(prepared, proposal);
+        if (terminalProposal != null) {
+          // The completed proposal remains in the native journal; it is not an adoptable pair.
+          state = terminalProposal; break;
+        }
+        boolean retainedRead=OntologyRefinementMaterial.usesIndependentCandidateReading(map);
+        if(retainedRead)readings.add(inheritedRead?historical:OntologyReviewedComposition.authenticateNativeReading(store,runId,task));
         sequence++;
-        ObjectNode checkInput = liveStageInput(proposalInput, "CHECK", checkTask);
-        checkInput.set("actualProposal", proposal.deepCopy());
-        checkInput.set("atoms", OntologyRefinementMaterial.scopedLiveAtoms(proposal));
+        ObjectNode checkInput = liveStageInput(proposalInput, "CHECK", checkTask, map);
+        if (!OntologyRefinementMaterial.usesReadOnlyClaimReview(map)) {
+          checkInput.set("actualProposal", proposal.deepCopy());
+          checkInput.set("atoms", OntologyRefinementMaterial.scopedLiveAtoms(proposal));
+        }
         var checkPrepared = OntologyRefinementMaterial.prepareScopedLive("CHECK", checkInput,
             liveStageMap(map, "CHECK", checkTask));
         existed = store.readOntologyStarted(checkTask).isPresent();
-        ObjectNode checked = refiner.executeScopedLive(scope, budget, List.of(checkPrepared), Map.of(), shared).get(0).toJson();
+        ObjectNode checked = refiner==null?completedNativeStage(runId,checkPrepared,shared,verification):refiner.executeScopedLive(scope, budget, List.of(checkPrepared), Map.of(), shared).get(0).toJson();
         if (!existed && store.readOntologyStarted(checkTask).isPresent()) {
           attempts++;
           if (liveConfirmedStart(checked)) { starts++; newStarts++; }
@@ -616,10 +747,13 @@ public final class OntologyRecordCorrectionLoop {
         try { review = OntologyRefinementMaterial.parseScopedLive(checkPrepared,
             CANONICAL.encodeCanonical(liveObject(checked.path("response")))); }
         catch (IllegalArgumentException invalid) { state = "CHECK_RECORD_INVALID"; break; }
-        readings.add(OntologyReviewedComposition.authenticateNativeReading(store, runId, task));
+        if(!retainedRead)readings.add(inheritedRead ? historical : OntologyReviewedComposition.authenticateNativeReading(store, runId, task));
         readings.add(OntologyReviewedComposition.authenticateNativeReading(store, runId, checkTask));
+        if (OntologyRefinementMaterial.usesReadOnlyClaimReview(map)) { state = "CHECKED"; break; }
         ArrayNode errors = JsonNodeFactory.instance.arrayNode();
-        review.path("atomicReviews").fields().forEachRemaining(e -> {
+        boolean finiteRelationSet = OntologyRefinementMaterial.usesRelationSetRepair(checkPrepared.sourceMap())
+            && "INDEPENDENTLY_ACCEPTED_SUBGRAPH".equals(checkPrepared.input().at("/replacementSubject/subject").asText());
+        if(!finiteRelationSet)review.path("atomicReviews").fields().forEachRemaining(e -> {
           if (!"ACCEPT".equals(e.getValue().path("decision").asText()))
             errors.addObject().put("atomRef", e.getKey()).put("problem", e.getValue().path("reason").asText())
                 .put("decision", e.getValue().path("decision").asText());
@@ -629,7 +763,7 @@ public final class OntologyRecordCorrectionLoop {
             errors.addObject().put("questionRef", e.getKey()).put("problem", missing.path("explanation").asText())
                 .put("originalFragment", missing.path("originalFragment").asText());
         });
-        if ("scoped-live-v2".equals(proposalMap.at("/scopedReadingTask/protocolVersion").asText())) {
+        if (typedScopedProtocol(proposalMap)) {
           errors.addAll(OntologyRefinementMaterial.validateTypedScopedProposalIssues(prepared, proposal));
           errors.addAll(OntologyRefinementMaterial.scopedLiveV2ReviewIssues(checkPrepared, review));
         }
@@ -648,10 +782,17 @@ public final class OntologyRecordCorrectionLoop {
           if (Set.of("UNRESOLVED", "NEEDS_SOURCE").contains(answer.path("outcome").asText())
               || answer.path("items").isEmpty()) unanswered = true;
         if (errors.isEmpty() && sourceRequests.isEmpty()) { state = unanswered ? "UNRESOLVED" : "CHECKED"; break; }
+        if (nativeRecordRequiresNewAuthority(checkPrepared,review)) {
+          state = "NEEDS_SOURCE".equals(review.at("/recordReview/decision").asText()) ? "NEEDS_SOURCE" : "UNRESOLVED";
+          break;
+        }
         if (identity == null) { state = "CORRECTION_ORIGIN_REQUIRED"; break; }
+        if(correcting && round==4 && nativeScopedRoundLimit(goal)==4) {
+          quotaAtDecision=nativeScopedQuota(store,goal);state="CORRECTION_ALLOWANCE_EXHAUSTED";break;
+        }
         base.set("priorProposal", proposal.deepCopy()); base.set("errors", errors);
         ArrayNode locks=base.putArray("lockedRecordRefs");
-        if ("scoped-live-v2".equals(proposalMap.at("/scopedReadingTask/protocolVersion").asText())) {
+        if (typedScopedProtocol(proposalMap)) {
           Set<String> editable=new HashSet<>();
           for(JsonNode permission:base.path("allowedChanges"))
             if(!permission.path("statementKinds").isEmpty())editable.add(permission.path("recordRef").asText());
@@ -675,9 +816,63 @@ public final class OntologyRecordCorrectionLoop {
     return report;
   }
 
+  private static String relationSetTerminalProposal(
+      OntologyRefinementInput.PreparedRead prepared, ObjectNode proposal) {
+    if (!OntologyRefinementMaterial.usesRelationSetRepair(prepared.sourceMap())
+        || !"CORRECT".equals(prepared.sourceMap().at("/scopedReadingTask/stage").asText())
+        || proposal.path("questionAnswers").size() != 1) return null;
+    String outcome = proposal.path("questionAnswers").elements().next().path("outcome").asText();
+    return Set.of("NEEDS_SOURCE", "UNRESOLVED").contains(outcome) ? outcome : null;
+  }
+
+  /** Do not spend further starts on problems the frozen patch menu cannot change. */
+  private static boolean nativeRecordRequiresNewAuthority(OntologyRefinementInput.PreparedRead check,ObjectNode review) {
+    if(OntologyRefinementMaterial.usesRelationSetRepair(check.sourceMap()))return false;
+    review=OntologyRefinementMaterial.nativeReviewForAdoption(check,review);
+    ObjectNode map=check.sourceMap();
+    if(!OntologyNativeReadingHandoff.usesBusinessUseContexts(map.path("nativeReadingRepresentation").asText())
+        || !map.has("nativeRepairPolicy"))return false;
+    JsonNode whole=review.path("recordReview");
+    ArrayNode open=JsonNodeFactory.instance.arrayNode();
+    for(JsonNode issue:whole.path("remainingIssues"))open.add(issue.deepCopy());
+    String root=map.at("/nativeRepairPolicy/recordPath").asText();
+    for(JsonNode known:check.input().path("knownIssues"))if(!"RESOLVED".equals(whole.path("knownIssueDispositions").path(known.path("issueRef").asText()).asText())) {
+      String path=known.path("fieldPath").asText();if(path.startsWith(root+"/"))path=path.substring(root.length());
+      open.addObject().put("fieldPath",path);
+    }
+    if(open.isEmpty())return !"ACCEPT".equals(whole.path("decision").asText());
+    for(JsonNode issue:open) {
+      String path=issue.path("fieldPath").asText();boolean writable=false;
+      for(JsonNode allowed:map.at("/nativeRepairPolicy/allowedFieldPaths"))
+        if(path.equals(allowed.asText()) || path.startsWith(allowed.asText()+"/"))writable=true;
+      if(!writable)return true;
+    }
+    return false;
+  }
+
   private static String liveTaskKey(String scope, String stage, int ordinal) {
     return "scoped-live-" + stage.toLowerCase(java.util.Locale.ROOT) + "-"
         + sha256((scope + "\n" + stage + "\n" + ordinal).getBytes(StandardCharsets.UTF_8));
+  }
+
+  /** Enumeration bound only; actual fourth execution/reopen requires the registered Store token. */
+  static int nativeScopedRoundLimit(JsonNode goal) {
+    JsonNode descriptor=goal.at("/sourceMap/nativeSupplementalCorrectionAllowance");
+    return descriptor.isObject() && descriptor.path("stableIdentity").equals(goal.path("stableIdentity"))
+        && OntologyRefinementMaterial.usesMechanicallyGroundedActualUseStrategy(goal.at("/sourceMap/nativeCurrentValidation").asText())?4:3;
+  }
+
+  static PrivateModelJobResultStore.SupplementalCorrectionBinding nativeScopedSupplementalBinding(PrivateModelJobResultStore store,JsonNode goal) {
+    if(nativeScopedRoundLimit(goal)!=4)throw new IllegalArgumentException("supplemental correction not bound");
+    var binding=store.reopenOntologySupplementalCorrectionAllowance(liveObject(goal.at("/sourceMap/nativeSupplementalCorrectionAllowance")));
+    if(!OntologyBusinessRefiner.supplementalCorrectionScope(binding).equals(goal.path("scopeRef").asText()))
+      throw new IllegalArgumentException("supplemental correction scope differs");
+    return binding;
+  }
+
+  private static ObjectNode nativeScopedQuota(PrivateModelJobResultStore store,JsonNode goal) {
+    return nativeScopedRoundLimit(goal)==4?store.ontologySupplementalCorrectionSnapshot(nativeScopedSupplementalBinding(store,goal))
+        :store.ontologyRefinementRecordAttemptSnapshot(goal.path("stableIdentity").asText(),3);
   }
 
   private static int[] liveExistingCounts(PrivateModelJobResultStore store, ArrayNode goals) {
@@ -686,10 +881,10 @@ public final class OntologyRecordCorrectionLoop {
       if ("BLOCKED".equals(goal.path("initialStage").asText())) continue;
       String scope = goal.path("scopeRef").asText(); int round = goal.path("nextRound").asInt(1);
       if ("READ".equals(goal.path("initialStage").asText())) {
-        tasks.add(liveTaskKey(scope, "READ", 0));
+        if (!goal.path("sourceMap").has("savedNativeProposal")) tasks.add(liveTaskKey(scope, "READ", 0));
         if (!goal.path("stableIdentity").isNull() && !goal.path("stableIdentity").isMissingNode()) round++;
       }
-      for (int r = round; r <= 3; r++) tasks.add(liveTaskKey(scope, "CORRECT", r));
+      for (int r = round; r <= nativeScopedRoundLimit(goal); r++) tasks.add(liveTaskKey(scope, "CORRECT", r));
       for (int c = 0; c < 4; c++) tasks.add(liveTaskKey(scope, "CHECK", c));
     }
     for (String task : tasks) if (store.readOntologyStarted(task).isPresent()) {
@@ -712,9 +907,52 @@ public final class OntologyRecordCorrectionLoop {
         || "COMPLETE".equals(outcome.at("/metadata/rawCaptureStatus").asText());
   }
 
+  private static int nativeCampaignBound(PrivateModelJobResultStore store,
+      PrivateModelJobResultStore.ReadingBudgetBinding shared, ArrayNode goals, int limit) {
+    boolean nativeGoals = !goals.isEmpty();
+    for (JsonNode goal : goals) nativeGoals &= Set.of("native-first-reading-review", "issue-guided-native-review", "issue-guided-native-repair")
+        .contains(goal.at("/sourceMap/scopedReadingTask/protocolVersion").asText());
+    if (!nativeGoals || shared == null
+        || (!shared.isAuthorizedCampaign() && !readingDrivenReviewGoals(goals))) return 10;
+    if (limit < 1 || limit > shared.maxStarts()) throw new IllegalArgumentException("native campaign start allowance differs");
+    store.ontologyReadingBudget(shared);
+    return shared.maxStarts();
+  }
+
+  /** Ordinary independent opinions consume the already authenticated shared allowance. */
+  private static boolean readingDrivenReviewGoals(ArrayNode goals) {
+    if (goals.isEmpty()) return false;
+    for (JsonNode goal : goals)
+      if (!OntologyRefinementMaterial.usesOrdinaryIndependentReading(goal.path("sourceMap"))) return false;
+    return true;
+  }
+
+  /** Native campaign reopen is bounded by the same authenticated frozen allowance as dispatch. */
+  public static ArrayNode reopenScopedLiveSessions(PrivateModelJobResultStore store,
+      AnalysisRunId runId, ArrayNode frozenGoals, ObjectNode report,
+      PrivateModelJobResultStore.ReadingBudgetBinding shared, int maxNewStarts) {
+    int allowed = nativeCampaignBound(store, shared, frozenGoals, maxNewStarts);
+    if (shared == null || (!shared.isAuthorizedCampaign() && !readingDrivenReviewGoals(frozenGoals)) || allowed != shared.maxStarts()
+        || maxNewStarts < 1 || maxNewStarts > allowed)
+      throw new IllegalArgumentException("native campaign reopen binding differs");
+    try(var verification=store.openCompletedOntologyReadingVerification(shared)) {
+      return reopenScopedLiveSessionsWithin(store,runId,frozenGoals,report,maxNewStarts,shared,verification);
+    }
+  }
+
   /** Fresh read of a finite run: a control report selects no values and grants no acceptance. */
   public static ArrayNode reopenScopedLiveSessions(PrivateModelJobResultStore store,
       AnalysisRunId runId, ArrayNode frozenGoals, ObjectNode report) {
+    return reopenScopedLiveSessionsWithin(store, runId, frozenGoals, report, 10);
+  }
+
+  private static ArrayNode reopenScopedLiveSessionsWithin(PrivateModelJobResultStore store,
+      AnalysisRunId runId, ArrayNode frozenGoals, ObjectNode report, int maxNewStarts) {
+    return reopenScopedLiveSessionsWithin(store,runId,frozenGoals,report,maxNewStarts,null,null);
+  }
+  private static ArrayNode reopenScopedLiveSessionsWithin(PrivateModelJobResultStore store,
+      AnalysisRunId runId,ArrayNode frozenGoals,ObjectNode report,int maxNewStarts,
+      PrivateModelJobResultStore.ReadingBudgetBinding shared,PrivateModelJobResultStore.CompletedOntologyReadingVerification verification) {
     if (!store.isBoundTo(runId, "ontology-refinement"))
       throw new IllegalArgumentException("scoped live journal binding differs");
     ArrayNode sessions = JsonNodeFactory.instance.arrayNode(), actualTasks = JsonNodeFactory.instance.arrayNode();
@@ -736,33 +974,36 @@ public final class OntologyRecordCorrectionLoop {
           ? liveObject(replayGoal.path("sourceMap")) : JsonNodeFactory.instance.objectNode();
       for (int sequence = 0; sequence < 4; sequence++) {
         String stage = sequence == 0 ? initialStage : "CORRECT";
-        if (stage.equals("CORRECT") && round > 3) break;
-        String task = liveTaskKey(scope, stage, stage.equals("READ") ? 0 : round++);
+        if (stage.equals("CORRECT") && round > nativeScopedRoundLimit(goal)) break;
+        boolean inheritedRead = sequence == 0 && "READ".equals(stage) && replayMap.has("savedNativeProposal");
+        ObjectNode historical = inheritedRead ? OntologyReviewedComposition.reopenSavedNativeProposal(goal, store, shared,verification) : null;
+        String task = inheritedRead ? replayMap.at("/savedNativeProposal/sourceTask").asText() : liveTaskKey(scope, stage, stage.equals("READ") ? 0 : round++);
         boolean correctionBound = "CORRECT".equals(stage)
             || "READ".equals(stage) && goal.path("stableIdentity").isTextual();
         if (stage.equals("READ") && correctionBound) round++;
-        var started = store.readOntologyStarted(task);
-        var outcome = store.readOntologyOutcome(task);
+        var started = inheritedRead ? java.util.Optional.of(liveObject(historical.path("started"))) : store.readOntologyStarted(task);
+        var outcome = inheritedRead ? java.util.Optional.of(liveObject(historical.path("outcome"))) : store.readOntologyOutcome(task);
         if (started.isEmpty() && outcome.isEmpty()) break;
-        actualTasks.add(task);
-        if (started.isPresent()) physicalStarts++;
+        if (!inheritedRead) actualTasks.add(task);
+        if (!inheritedRead && started.isPresent()) physicalStarts++;
         if (outcome.isEmpty() || !outcome.get().at("/metadata/structureValid").asBoolean()
             || !outcome.get().at("/metadata/requestEnded").asBoolean()) {
           if (replayMap.path("supplementAuthorization").isArray()) {
             ObjectNode expectedMap = liveStageMap(replayMap, stage, task);
             if (correctionBound) expectedMap.putObject("recordCorrection")
                 .put("stableIdentity", text(goal,"stableIdentity")).put("round", round - 1);
-            liveAuthenticatePartial(store, task, stage, liveStageInput(replayBase, stage, task), expectedMap, started, outcome);
+            liveAuthenticatePartial(store, task, stage, liveStageInput(replayBase, stage, task, replayMap), expectedMap, started, outcome);
           }
           break;
         }
-        ObjectNode row = OntologyReviewedComposition.authenticateNativeReading(store, runId, task);
-        liveRequireFrozenTask(replayGoal, row, stage, task);
+        ObjectNode row = inheritedRead ? historical : OntologyReviewedComposition.authenticateNativeReading(store, runId, task);
+        if(!inheritedRead&&verification!=null)verifyCompletedNativeStage(verification,store,shared,runId,row);
+        if (!inheritedRead) liveRequireFrozenTask(replayGoal, row, stage, task);
         ObjectNode input = liveNativeInput(row);
-        liveRequireFrozenContext(goal, input);
-        if (replayMap.path("supplementAuthorization").isArray()) {
+        if (!inheritedRead) liveRequireFrozenContext(goal, input);
+        if (!inheritedRead && replayMap.path("supplementAuthorization").isArray()) {
           liveRequireReplayedSources(replayBase, input);
-          if (!input.equals(liveStageInput(replayBase, stage, task)))
+          if (!input.equals(liveStageInput(replayBase, stage, task, replayMap)))
             throw new IllegalArgumentException("scoped live stage input differs from replay");
         }
         if (stage.equals("CORRECT")) {
@@ -775,13 +1016,24 @@ public final class OntologyRecordCorrectionLoop {
           if (!goal.path("stableIdentity").equals(marker.path("stableIdentity"))
               || marker.path("round").asInt(-1) != round - 1)
             throw new IllegalArgumentException("scoped correction origin differs");
+          if(marker.path("round").asInt()==4) {
+            var supplemental=nativeScopedSupplementalBinding(store,goal);
+            ObjectNode origin=store.ontologySupplementalCorrectionOrigin(supplemental).orElseThrow(()->new IllegalArgumentException("supplemental correction origin missing"));
+            if(!runId.value().equals(origin.path("runId").asText()) || !task.equals(origin.path("taskKey").asText())
+                || !row.at("/started/inputFingerprint").equals(origin.path("inputFingerprint"))
+                || !supplemental.descriptor().equals(row.at("/outcome/metadata/sourceMap/nativeSupplementalCorrectionAllowance")))
+              throw new IllegalArgumentException("supplemental correction origin differs");
+          }
         }
-        if (replayMap.path("supplementAuthorization").isArray()) {
+        if (!inheritedRead && (replayMap.path("supplementAuthorization").isArray()
+            || OntologyRefinementMaterial.usesIndependentCandidateReading(replayMap))) {
           try {
             var prepared = OntologyRefinementMaterial.prepareScopedLive(stage, input, liveObject(row.at("/outcome/metadata/sourceMap")));
             OntologyRefinementMaterial.parseScopedLive(prepared, CANONICAL.encodeCanonical(liveObject(row.at("/outcome/response"))));
           } catch (IllegalArgumentException malformed) { break; }
         }
+        boolean retainedRead=OntologyRefinementMaterial.usesIndependentCandidateReading(replayMap);
+        if(retainedRead)readings.add(row);
         String checkTask = liveTaskKey(scope, "CHECK", sequence);
         var checkStarted = store.readOntologyStarted(checkTask);
         var checkOutcome = store.readOntologyOutcome(checkTask);
@@ -791,7 +1043,7 @@ public final class OntologyRecordCorrectionLoop {
         if (checkOutcome.isEmpty() || !checkOutcome.get().at("/metadata/structureValid").asBoolean()
             || !checkOutcome.get().at("/metadata/requestEnded").asBoolean()) {
           if (replayMap.path("supplementAuthorization").isArray()) {
-            ObjectNode checkInput = liveStageInput(input, "CHECK", checkTask);
+            ObjectNode checkInput = liveStageInput(inheritedRead ? replayBase : input, "CHECK", checkTask, replayMap);
             checkInput.set("actualProposal", row.at("/outcome/response").deepCopy());
             checkInput.set("atoms", OntologyRefinementMaterial.scopedLiveAtoms(liveObject(row.at("/outcome/response"))));
             liveAuthenticatePartial(store, checkTask, "CHECK", checkInput,
@@ -800,18 +1052,28 @@ public final class OntologyRecordCorrectionLoop {
           break;
         }
         ObjectNode check = OntologyReviewedComposition.authenticateNativeReading(store, runId, checkTask);
+        if(verification!=null)verifyCompletedNativeStage(verification,store,shared,runId,check);
         liveRequireFrozenTask(replayGoal, check, "CHECK", checkTask);
         liveRequireFrozenContext(goal, liveNativeInput(check));
         if (replayMap.path("supplementAuthorization").isArray()) {
           liveRequireReplayedSources(replayBase, liveNativeInput(check));
-          ObjectNode expectedCheck = liveStageInput(input, "CHECK", checkTask);
+          ObjectNode expectedCheck = liveStageInput(inheritedRead ? replayBase : input, "CHECK", checkTask, replayMap);
           expectedCheck.set("actualProposal", row.at("/outcome/response").deepCopy());
           expectedCheck.set("atoms", OntologyRefinementMaterial.scopedLiveAtoms(liveObject(row.at("/outcome/response"))));
           if (!expectedCheck.equals(liveNativeInput(check))) throw new IllegalArgumentException("scoped check input differs from replay");
         }
         ObjectNode proposal = liveObject(row.at("/outcome/response"));
         ObjectNode checkInput = liveNativeInput(check);
-        if (!checkInput.path("actualProposal").equals(proposal)
+        if (OntologyRefinementMaterial.usesReadOnlyClaimReview(replayMap)) {
+          liveRequireFrozenContext(goal, checkInput);
+          var checked = OntologyRefinementMaterial.prepareScopedLive("CHECK", checkInput, liveObject(check.at("/outcome/metadata/sourceMap")));
+          try {
+            OntologyRefinementMaterial.parseScopedLive(checked, CANONICAL.encodeCanonical(liveObject(check.at("/outcome/response"))));
+          } catch (IllegalArgumentException malformed) {
+            if (OntologyRefinementMaterial.usesIndependentCandidateReading(replayMap)) break;
+            throw malformed;
+          }
+        } else if (!checkInput.path("actualProposal").equals(proposal)
             || !checkInput.path("atoms").equals(OntologyRefinementMaterial.scopedLiveAtoms(proposal)))
           throw new IllegalArgumentException("scoped check proposal differs");
         if (replayMap.path("supplementAuthorization").isArray()) {
@@ -820,7 +1082,8 @@ public final class OntologyRecordCorrectionLoop {
             OntologyRefinementMaterial.parseScopedLive(checked, CANONICAL.encodeCanonical(liveObject(check.at("/outcome/response"))));
           } catch (IllegalArgumentException malformed) { break; }
         }
-        readings.add(row); readings.add(check); previousProposal = proposal;
+        if(!retainedRead)readings.add(row); readings.add(check); previousProposal = proposal;
+        if (OntologyRefinementMaterial.usesReadOnlyClaimReview(replayMap)) break;
         if (replayMap.path("supplementAuthorization").isArray()) {
           Map<String, Set<String>> requested = new LinkedHashMap<>();
           proposal.path("questionAnswers").fields().forEachRemaining(e -> {
@@ -840,16 +1103,38 @@ public final class OntologyRecordCorrectionLoop {
     if (!actualTasks.equals(report.path("tasks")) || physicalStarts != report.path("startAttempts").asInt(-1)
         || counts[1] != report.path("modelStarts").asInt(-1)
         || counts[2] != report.path("unknownStarts").asInt(-1)
-        || physicalStarts > 10)
+        || physicalStarts > maxNewStarts)
       throw new IllegalArgumentException("scoped live report differs from native jobs");
     return sessions;
+  }
+
+  private static void verifyCompletedNativeStage(PrivateModelJobResultStore.CompletedOntologyReadingVerification proof,
+      PrivateModelJobResultStore store,PrivateModelJobResultStore.ReadingBudgetBinding shared,AnalysisRunId run,ObjectNode row) {
+    String task=row.at("/outcome/taskKey").asText(),fingerprint=row.at("/started/inputFingerprint").asText();
+    JsonNode marker=row.at("/outcome/metadata/sourceMap/recordCorrection");
+    if(marker.isObject())proof.verifyRecordStart(store,shared,marker.path("stableIdentity").asText(),
+        store.ontologyReadingAttemptKey("ontology-refinement",task,fingerprint));
+    else proof.verifyStart(store,shared,run,task,fingerprint);
   }
 
   /** Rebuilds bounded per-scope observations from frozen goals and native journal evidence. */
   public static ArrayNode reopenScopedLiveObservations(PrivateModelJobResultStore store,
       AnalysisRunId runId, ArrayNode goals, ObjectNode report, int maxNewStarts) {
-    ArrayNode sessions = reopenScopedLiveSessions(store, runId, goals, report);
-    if (maxNewStarts < 1 || maxNewStarts > 10 || report.path("dispositions").size() != goals.size())
+    return reopenScopedObservationsWithin(store, runId, goals, report, maxNewStarts, 10,
+        reopenScopedLiveSessions(store, runId, goals, report));
+  }
+
+  public static ArrayNode reopenScopedLiveObservations(PrivateModelJobResultStore store,
+      AnalysisRunId runId, ArrayNode goals, ObjectNode report,
+      PrivateModelJobResultStore.ReadingBudgetBinding shared, int maxNewStarts) {
+    ArrayNode sessions = reopenScopedLiveSessions(store, runId, goals, report, shared, maxNewStarts);
+    return reopenScopedObservationsWithin(store, runId, goals, report, maxNewStarts, shared.maxStarts(), sessions);
+  }
+
+  private static ArrayNode reopenScopedObservationsWithin(PrivateModelJobResultStore store,
+      AnalysisRunId runId, ArrayNode goals, ObjectNode report, int maxNewStarts, int allowed,
+      ArrayNode sessions) {
+    if (maxNewStarts < 1 || maxNewStarts > allowed || report.path("dispositions").size() != goals.size())
       throw new IllegalArgumentException("scoped observation bounds differ");
     Map<String,JsonNode> sessionByScope = new LinkedHashMap<>();
     for (JsonNode session : sessions) sessionByScope.put(session.path("sessionRef").asText(), session);
@@ -871,7 +1156,9 @@ public final class OntologyRecordCorrectionLoop {
           || decision.path("startAttemptsAtDecision").asInt(-1)>report.path("startAttempts").asInt(-1))
         throw new IllegalArgumentException("scoped decision evidence differs");
       ObjectNode observation = result.addObject().put("scopeRef",scope);
-      observation.set("questions",goal.path("input").path("questions").deepCopy());
+      if(OntologyRefinementMaterial.usesIndependentCandidateReading(goal.path("sourceMap")))
+        observation.put("sourceTaskRef",text(liveObject(goal.path("sourceMap").path("preciseReadingAuthority")),"materialTaskRef"));
+      else observation.set("questions",goal.path("input").path("questions").deepCopy());
       if (!"BLOCKED".equals(goal.path("initialStage").asText())) {
         int expectedRound = goal.path("nextRound").asInt(-1);
         JsonNode session = sessionByScope.get(scope);
@@ -879,7 +1166,8 @@ public final class OntologyRecordCorrectionLoop {
           String stage = session.path("readings").get(n).at("/outcome/metadata/sourceMap/scopedReadingTask/stage").asText();
           if ("CORRECT".equals(stage) || "READ".equals(stage) && goal.path("stableIdentity").isTextual()) {
             // The loop advances only when it continues after this pair.
-            if (n+2<session.path("readings").size() || !Set.of("CHECKED","UNRESOLVED","NEEDS_SOURCE").contains(state)) expectedRound++;
+            boolean terminalSupplement=nativeScopedRoundLimit(goal)==4 && expectedRound==4 && "CORRECTION_ALLOWANCE_EXHAUSTED".equals(state) && n+2>=session.path("readings").size();
+            if (!terminalSupplement && (n+2<session.path("readings").size() || !Set.of("CHECKED","UNRESOLVED","NEEDS_SOURCE").contains(state))) expectedRound++;
           }
         }
         if (decision.path("nextRound").asInt(-1)!=expectedRound) throw new IllegalArgumentException("scoped decision round differs");
@@ -891,7 +1179,7 @@ public final class OntologyRecordCorrectionLoop {
         possible.add(liveTaskKey(scope,"READ",0));
         if (goal.path("stableIdentity").isTextual()) round++;
       }
-      for (int n=round; n<=3; n++) possible.add(liveTaskKey(scope,"CORRECT",n));
+      for (int n=round; n<=nativeScopedRoundLimit(goal); n++) possible.add(liveTaskKey(scope,"CORRECT",n));
       for (int n=0; n<4; n++) possible.add(liveTaskKey(scope,"CHECK",n));
       String last = null;
       for (JsonNode task : report.path("tasks")) if (possible.contains(task.asText())) {
@@ -968,6 +1256,17 @@ public final class OntologyRecordCorrectionLoop {
           catch (IllegalArgumentException failure) { malformed = true; }
           if (!malformed) throw new IllegalArgumentException("scoped malformed response differs");
           kind = "ENDED_INVALID"; reason = "NO_VALID_RESPONSE";
+        } else if (!checkTask && OntologyRefinementMaterial.usesRelationSetRepair(goal.path("sourceMap"))
+            && Set.of("UNRESOLVED", "NEEDS_SOURCE").contains(state)) {
+          ObjectNode savedOutcome = OntologyRefinementInput.ReadingResult.reopen(outcome.orElseThrow()).toJson();
+          ObjectNode row = JsonNodeFactory.instance.objectNode(); row.set("outcome", savedOutcome);
+          var prepared = OntologyRefinementMaterial.prepareScopedLive("CORRECT", liveNativeInput(row),
+              liveObject(savedOutcome.at("/metadata/sourceMap")));
+          ObjectNode proposal = OntologyRefinementMaterial.parseScopedLive(prepared,
+              CANONICAL.encodeCanonical(liveObject(savedOutcome.path("response"))));
+          if (!state.equals(relationSetTerminalProposal(prepared, proposal)))
+            throw new IllegalArgumentException("scoped terminal proposal disposition differs");
+          kind = "NOT_DISPATCHED"; reason = state;
         } else if (lastIsReviewedCheck && Set.of("CHECKED", "UNRESOLVED", "NEEDS_SOURCE").contains(state)) {
           kind = "CHECKED"; reason = state;
         } else if (lastIsReviewedCheck && "CORRECTION_ORIGIN_REQUIRED".equals(state)
@@ -990,11 +1289,12 @@ public final class OntologyRecordCorrectionLoop {
   private static void liveRequireCorrectionExhausted(PrivateModelJobResultStore store, ObjectNode goal, ObjectNode decision) {
     if (!goal.path("stableIdentity").isTextual()) throw new IllegalArgumentException("scoped correction identity missing");
     JsonNode quota = decision.path("correctionQuota");
+    int maximum=nativeScopedRoundLimit(goal);
     if (quota.isObject()) {
-      if (quota.path("usedAttempts").asInt(-1) != 3 || !quota.path("stableIdentity").equals(goal.path("stableIdentity"))
-          || !quota.equals(store.ontologyRefinementRecordAttemptSnapshot(text(goal,"stableIdentity"),3)))
+      if (quota.path("usedAttempts").asInt(-1) != maximum || !quota.path("stableIdentity").equals(goal.path("stableIdentity"))
+          || !quota.equals(nativeScopedQuota(store,goal)))
         throw new IllegalArgumentException("scoped correction quota differs");
-    } else if (decision.path("nextRound").asInt(-1) <= 3) throw new IllegalArgumentException("scoped correction quota unavailable");
+    } else if (maximum==4 || decision.path("nextRound").asInt(-1) <= 3) throw new IllegalArgumentException("scoped correction quota unavailable");
   }
 
   private static int liveLimitNeeded(PrivateModelJobResultStore store, AnalysisRunId runId,
@@ -1003,15 +1303,18 @@ public final class OntologyRecordCorrectionLoop {
     String stage = pairs == 0 ? text(goal,"initialStage") : "CORRECT";
     if (!Set.of("READ","CORRECT").contains(stage)) throw new IllegalArgumentException("scoped limit stage invalid");
     int round = decision.path("nextRound").asInt(-1);
-    if (round < 1 || round > 3) throw new IllegalArgumentException("scoped limit round invalid");
+    if (round < 1 || round > nativeScopedRoundLimit(goal)) throw new IllegalArgumentException("scoped limit round invalid");
     String scope = text(goal,"scopeRef"), task = liveTaskKey(scope,stage,"READ".equals(stage)?0:round);
     String check = liveTaskKey(scope,"CHECK",pairs);
     return (store.readOntologyStarted(runId,task).isPresent()?0:1) + (store.readOntologyStarted(runId,check).isPresent()?0:1);
   }
 
   private static ObjectNode liveNativeInput(ObjectNode row) {
-    return liveObject(CANONICAL.parseStrictJson(ImmutableBytes.copyOf(Base64.getDecoder()
+    ObjectNode input=liveObject(CANONICAL.parseStrictJson(ImmutableBytes.copyOf(Base64.getDecoder()
         .decode(row.at("/outcome/request/inputBase64").asText()))));
+    JsonNode map=row.at("/outcome/metadata/sourceMap");
+    return map instanceof ObjectNode sourceMap
+        ? OntologyRefinementMaterial.authenticateNativeRepairPresentedInput(input,sourceMap) : input;
   }
 
   private static void liveRequireReplayedSources(ObjectNode expected, ObjectNode actual) {
@@ -1069,7 +1372,7 @@ public final class OntologyRecordCorrectionLoop {
       if (!expected.path(field).equals(actual.path(field)))
         throw new IllegalArgumentException("scoped live job configuration differs");
     ObjectNode actualMap = liveObject(row.at("/outcome/metadata/sourceMap")).deepCopy();
-    ObjectNode expectedMap = liveObject(goal.path("sourceMap")).deepCopy();
+    ObjectNode expectedMap = liveStageMap(liveObject(goal.path("sourceMap")),stage,key);
     actualMap.remove(List.of("scopedReadingTask", "recordCorrection"));
     expectedMap.remove(List.of("scopedReadingTask", "recordCorrection"));
     if (!actualMap.equals(expectedMap)) throw new IllegalArgumentException("scoped live frozen provenance differs");
@@ -1077,6 +1380,15 @@ public final class OntologyRecordCorrectionLoop {
 
   private static void liveRequireFrozenContext(ObjectNode goal, ObjectNode actual) {
     ObjectNode expected = liveObject(goal.path("input"));
+    if (OntologyRefinementMaterial.usesSourceScopeIndependentReading(goal.path("sourceMap"))) {
+      if(!expected.equals(actual))throw new IllegalArgumentException("source scope frozen model packet differs");
+      return;
+    }
+    if (OntologyRefinementMaterial.usesReadOnlyClaimReview(goal.path("sourceMap"))) {
+      ObjectNode left = expected.deepCopy(), right = actual.deepCopy(); left.remove("taskRef"); right.remove("taskRef");
+      if (!left.equals(right)) throw new IllegalArgumentException("existing claim frozen context differs");
+      return;
+    }
     for (String field : List.of("scopeRef", "sourceBasis", "records", "questions", "acceptedRecords", "allowedChanges"))
       if (!expected.path(field).equals(actual.path(field)))
         throw new IllegalArgumentException("scoped live frozen context differs: " + field);
@@ -1101,10 +1413,39 @@ public final class OntologyRecordCorrectionLoop {
       }
   }
 
+  private static boolean typedScopedProtocol(ObjectNode sourceMap) {
+    return Set.of("scoped-live-v2", "native-first-reading-review", "issue-guided-native-review", "issue-guided-native-repair")
+        .contains(sourceMap.at("/scopedReadingTask/protocolVersion").asText());
+  }
+
+  private static ObjectNode liveStageInput(ObjectNode original,String stage,String task,ObjectNode sourceMap) {
+    if(OntologyRefinementMaterial.usesSourceScopeIndependentReading(sourceMap)) {
+      if(!Set.of("READ","CHECK").contains(stage))throw new IllegalArgumentException("source scope reading cannot correct");
+      return original.deepCopy();
+    }
+    return liveStageInput(original,stage,task);
+  }
+
   private static ObjectNode liveStageInput(ObjectNode original, String stage, String task) {
     ObjectNode input = original.deepCopy();
     input.remove(List.of("priorProposal", "errors", "lockedRecordRefs", "actualProposal", "atoms"));
     input.put("taskRef", task);
+    if (Set.of("ontology-issue-guided-native-repair","ontology-native-relation-set-material").contains(original.path("schemaVersion").asText())) {
+      if (!Set.of("CORRECT", "CHECK").contains(stage)) throw new IllegalArgumentException("native repair stage invalid");
+      if (stage.equals("CORRECT")) for (String key : List.of("priorProposal", "errors", "lockedRecordRefs")) {
+        if (!original.has(key)) throw new IllegalArgumentException("native repair feedback missing");
+        input.set(key, original.path(key).deepCopy());
+      }
+      return input;
+    }
+    if (Set.of("ontology-native-reading-review-material", "ontology-issue-guided-native-reading", "ontology-existing-claim-material",
+        "ontology-existing-claim-with-program-material-menu", OntologyRefinementMaterial.READING_DRIVEN_CLAIM_CONTRACT,
+        OntologyRefinementMaterial.PRECISE_SECOND_READING_CONTRACT)
+        .contains(original.path("schemaVersion").asText())) {
+      if (!Set.of("READ", "CHECK").contains(stage))
+        throw new IllegalArgumentException("native group review cannot authorize a field correction");
+      return input;
+    }
     String version=original.path("schemaVersion").asText().endsWith("-v3")?"v3":"v2";
     input.put("schemaVersion", switch (stage) {
       case "READ" -> "ontology-scoped-relation-material-"+version;
@@ -1122,6 +1463,7 @@ public final class OntologyRecordCorrectionLoop {
 
   private static void liveReplayFeedback(ObjectNode base, ObjectNode proposal, ObjectNode review,
       OntologyRefinementInput.PreparedRead prepared, OntologyRefinementInput.PreparedRead checked) {
+    review=OntologyRefinementMaterial.nativeReviewForAdoption(checked,review);
     ArrayNode errors = JsonNodeFactory.instance.arrayNode();
     review.path("atomicReviews").fields().forEachRemaining(e -> {
       if (!"ACCEPT".equals(e.getValue().path("decision").asText()))
@@ -1133,13 +1475,13 @@ public final class OntologyRecordCorrectionLoop {
         errors.addObject().put("questionRef", e.getKey()).put("problem", missing.path("explanation").asText())
             .put("originalFragment", missing.path("originalFragment").asText());
     });
-    if ("scoped-live-v2".equals(prepared.sourceMap().at("/scopedReadingTask/protocolVersion").asText())) {
+    if (typedScopedProtocol(prepared.sourceMap())) {
       errors.addAll(OntologyRefinementMaterial.validateTypedScopedProposalIssues(prepared, proposal));
       errors.addAll(OntologyRefinementMaterial.scopedLiveV2ReviewIssues(checked, review));
     }
     base.set("priorProposal", proposal.deepCopy()); base.set("errors", errors);
     ArrayNode locks = base.putArray("lockedRecordRefs");
-    if ("scoped-live-v2".equals(prepared.sourceMap().at("/scopedReadingTask/protocolVersion").asText())) {
+    if (typedScopedProtocol(prepared.sourceMap())) {
       Set<String> editable = new HashSet<>();
       for (JsonNode permission : base.path("allowedChanges")) if (!permission.path("statementKinds").isEmpty()) editable.add(permission.path("recordRef").asText());
       for (JsonNode record : base.path("records")) if (!editable.contains(record.path("recordRef").asText())) locks.add(record.path("recordRef").asText());
@@ -1148,6 +1490,8 @@ public final class OntologyRecordCorrectionLoop {
 
   private static ObjectNode liveStageMap(ObjectNode original, String stage, String task) {
     ObjectNode map = original.deepCopy(); map.remove("recordCorrection");
+    if("CORRECT".equals(stage)&&OntologyRefinementMaterial.usesRelationSetRepair(map))
+      map.remove(List.of("nativeRelationSetCheckMode","nativeRelationSetModelProjection"));
     ObjectNode binding = liveObject(map.path("scopedReadingTask"));
     binding.put("taskKey", task).put("stage", stage);
     return map;

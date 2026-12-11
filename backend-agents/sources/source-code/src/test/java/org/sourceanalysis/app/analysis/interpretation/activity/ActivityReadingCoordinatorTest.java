@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
@@ -167,6 +169,158 @@ class ActivityReadingCoordinatorTest {
                 StandardCharsets.UTF_8))
         .contains(UNIT_THREE_BODY)
         .doesNotContain(UNIT_TWO_BODY, UNIT_FOUR_BODY);
+  }
+
+  @Test
+  void forwardsEntryMethodAndTriggerCorrespondenceThroughNavigationAndBoundedFinalSelection()
+      throws Exception {
+    CanonicalJsonCodec codec = new CanonicalJsonCodec();
+    List<JsonNode> inputs = new ArrayList<>();
+    StructuredModelProvider provider =
+        request -> {
+          assertThat(request.taskKind()).isEqualTo("ACTIVITY_READING_PLAN");
+          assertThat(
+                  request.untrustedInputJson().size()
+                      + request.systemInstructions().getBytes(StandardCharsets.UTF_8).length
+                      + request.outputJsonSchema().size())
+              .isLessThanOrEqualTo(20_000);
+          JsonNode input = codec.parseCanonical(request.untrustedInputJson());
+          inputs.add(input);
+          boolean finalSelection = input.path("navigation").path("currentPage").asInt() == 0;
+          String response =
+              finalSelection
+                  ? readingPlanResponse(
+                      "[]",
+                      "[]",
+                      "[{\"sliceKey\":\"first-entry-write\",\"entryKeys\":[\"E1\"],\"requiredUnitKeys\":[\"M5\",\"M3\"],\"sharedContextUnitKeys\":[],\"scope\":\"first entry and selected implementation\"}]",
+                      "[\"first-entry-write\"]",
+                      true)
+                  : readingPlanResponse("[]", "[\"M2\",\"M3\",\"M4\"]", "[]", "[]", false);
+          return new StructuredModelResponse(
+              ImmutableBytes.copyOf(response.getBytes(StandardCharsets.UTF_8)), IDENTITY);
+        };
+
+    ActivityReadingPlan plan = (ActivityReadingPlan) coordinate(provider, twoEntryLargeView());
+
+    assertThat(inputs).hasSizeGreaterThanOrEqualTo(2);
+    assertThat(inputs.get(0).path("navigation").path("currentPage").asInt()).isPositive();
+    JsonNode finalSelection = inputs.get(inputs.size() - 1);
+    assertThat(finalSelection.path("navigation").path("currentPage").asInt()).isZero();
+    assertThat(finalSelection.path("completeUnitsStatus").asText())
+        .isEqualTo("PARTIAL_FOR_CAPACITY");
+    assertThat(scalarText(finalSelection.path("selectedUnitKeys")))
+        .containsExactlyInAnyOrder("M1", "M2", "M3", "M4", "M5");
+    assertThat(scalarText(finalSelection.path("selectedUnitDirectory")))
+        .contains("M2", "M3", "M4");
+    JsonNode expectedEntries =
+        codec.parseCanonical(
+            ImmutableBytes.copyOf(
+                ("[{\"key\":\"E1\",\"methodRef\":\"M5\",\"trigger\":\"/first/submit\"},"
+                        + "{\"key\":\"E2\",\"methodRef\":\"M1\",\"trigger\":\"/second/submit\"}]")
+                    .getBytes(StandardCharsets.UTF_8)));
+    for (JsonNode input : inputs) {
+      assertThat(scalarText(input.path("entryKeys"))).containsExactly("E1", "E2");
+      assertThat(input.path("entries"))
+          .as("each independent navigation or selection request carries exact entry correspondence")
+          .isEqualTo(expectedEntries);
+    }
+    assertThat(plan.sliceKeys()).containsExactly("first-entry-write");
+    assertThat(plan.readingPackets()).hasSize(1);
+    ActivityReadingPacket packet = plan.readingPackets().get(0);
+    JsonNode selected = codec.parseCanonical(packet.modelInputJson());
+    assertThat(scalarText(selected.path("entryKeys"))).containsExactly("E1");
+    assertThat(selected.path("entries").size()).isEqualTo(1);
+    assertThat(selected.path("entries").get(0)).isEqualTo(expectedEntries.get(0));
+    assertThat(packet.entryIdsByKey()).containsExactlyEntriesOf(Map.of("E1", "entry:a"));
+    assertThat(scalarText(selected.path("methods")))
+        .contains("M5", ENTRY_BODY + " FIRST", UNIT_THREE_BODY)
+        .doesNotContain(UNIT_TWO_BODY, UNIT_FOUR_BODY);
+  }
+
+  @Test
+  void keepsSelectionCatalogStatusWithinExactCapacityByUsingCompactAvailableUnits()
+      throws Exception {
+    CanonicalJsonCodec codec = new CanonicalJsonCodec();
+    ActivityReadingCoordinator coordinator =
+        new ActivityReadingCoordinator(
+            request -> {
+              throw new AssertionError("catalog projection must not dispatch");
+            });
+    var addAvailableUnits =
+        ActivityReadingCoordinator.class.getDeclaredMethod(
+            "addAvailableUnitsToSelection", ObjectNode.class, List.class, ActivityReadingProfile.class);
+    addAvailableUnits.setAccessible(true);
+    List<List<JsonNode>> pages =
+        List.of(
+            List.of(
+                JsonNodeFactory.instance.objectNode()
+                    .put("unitKey", "M2")
+                    .put("name", "save")
+                    .put("owner", "example.large.LargeService")
+                    .put("bodyBytes", 100),
+                JsonNodeFactory.instance.objectNode()
+                    .put("unitKey", "M3")
+                    .put("name", "update")
+                    .put("owner", "example.large.LargeService")
+                    .put("bodyBytes", 200)));
+    ObjectNode input = JsonNodeFactory.instance.objectNode();
+    input.putObject("navigation").put("currentPage", 0);
+    addAvailableUnits.invoke(
+        coordinator, input, pages, ActivityReadingProfile.defaults(20_000, 1));
+    ((ObjectNode) input.path("navigation")).remove("catalogStatus");
+    var responseSchema = ActivityReadingCoordinator.class.getDeclaredField("RESPONSE_SCHEMA");
+    responseSchema.setAccessible(true);
+    int envelopeBytes =
+        ActivityPromptCatalog.instructionsFor("ACTIVITY_READING_PLAN")
+                .getBytes(StandardCharsets.UTF_8)
+                .length
+            + ((String) responseSchema.get(null)).getBytes(StandardCharsets.UTF_8).length;
+    // The rich directory fits exactly until catalogStatus is added.
+    ActivityReadingProfile profile =
+        ActivityReadingProfile.defaults(codec.encodeCanonical(input).size() + envelopeBytes, 1);
+
+    addAvailableUnits.invoke(coordinator, input, pages, profile);
+
+    assertThat(codec.encodeCanonical(input).size() + envelopeBytes)
+        .isLessThanOrEqualTo(profile.maxModelInputBytes());
+    assertThat(input.path("navigation").path("catalogStatus").asText()).isEqualTo("KEY_NAME_ONLY");
+    assertThat(scalarText(input.path("navigation").path("availableUnits")))
+        .containsExactly("M2", "save", "M3", "update");
+  }
+
+  private static ActivityMaterialView twoEntryLargeView() {
+    CodeReadingMaterialSet.Packet original = largeView().packet();
+    List<EntryCodeContext.MethodCode> methods = new ArrayList<>(original.methods());
+    methods.add(method("method:zero", "submit", ENTRY_BODY + " FIRST"));
+    List<CodeReadingMaterialSet.SourceReference> sources =
+        new ArrayList<>(original.sourceReferences());
+    sources.add(source("S5", "method:zero"));
+    // Both methods have the same name and file; entry ID order reverses method order.
+    List<EntrySeed> entries =
+        List.of(
+            new EntrySeed(
+                "entry:z",
+                "method:entry",
+                new SourceRange(0, ENTRY_BODY.length(), 1, 1),
+                "/second/submit"),
+            new EntrySeed(
+                "entry:a",
+                "method:zero",
+                new SourceRange(0, (ENTRY_BODY + " FIRST").length(), 1, 1),
+                "/first/submit"));
+    CodeReadingMaterialSet.Packet packet =
+        new CodeReadingMaterialSet.Packet(
+            "packet:two-entry-large-reading",
+            entries,
+            methods,
+            original.calls(),
+            original.persistence(),
+            sources,
+            original.unselectedUnits(),
+            original.limitations(),
+            original.selfContainedUtf8Bytes() + (ENTRY_BODY + " FIRST").length());
+    return new ActivityMaterialProjector()
+        .project(packet, new ActivityExplanationProfile(16_000, 8_000, 4, 32, 2_000));
   }
 
   static ActivityMaterialView largeView() {

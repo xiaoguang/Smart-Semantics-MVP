@@ -101,7 +101,49 @@ final class ActivityJobPrivateResultStore implements ActivityJobCompletionSink {
     complete(completedJob, Objects.requireNonNull(reusedFromModelBatchId));
   }
 
+  void completeRecoveredReview(CompletedActivityJob completedJob, ObjectNode provenance) {
+    ActivityJob job = completedJob.job();
+    new PrivateModelJobResultStore(journalDirectory, runId, PHASE)
+        .write(job.identity().jobKey(), recoveredReviewRecord(completedJob, provenance));
+  }
+
+  ObjectNode recoveredReviewRecord(CompletedActivityJob completedJob, ObjectNode provenance) {
+    requireJobBinding(completedJob);
+    ObjectNode record = record(completedJob, null);
+    record.put("schemaVersion", "activity-recovered-draft-reviewed-result");
+    record.put("pipeline", "activity-recovered-draft-review");
+    record.remove("draft");
+    record.remove("reusedFromModelBatchId");
+    ((ObjectNode) record.path("stageSuccesses")).remove("DRAFT");
+    record.set("recoveredDraftOrigin", provenance.deepCopy());
+    return record;
+  }
+
+  void completeCapturedReview(CompletedActivityJob completedJob, ObjectNode record) {
+    requireJobBinding(completedJob);
+    new PrivateModelJobResultStore(journalDirectory, runId, PHASE)
+        .write(completedJob.job().identity().jobKey(), record);
+  }
+
+  ObjectNode capturedReviewRecord(CompletedActivityJob completedJob, ObjectNode provenance) {
+    requireJobBinding(completedJob);
+    ObjectNode record = record(completedJob, null);
+    record.put("schemaVersion", "activity-captured-review-recovered-result");
+    record.put("pipeline", "activity-captured-review-recovery");
+    record.remove(java.util.List.of("draft", "reusedFromModelBatchId", "stageSuccesses"));
+    record.put("providerBindingKey", provenance.path("historicalReviewProviderBindingKey").asText());
+    record.put("quotaScope", provenance.path("historicalReviewQuotaScope").asText());
+    record.set("recoveryIntent", provenance.deepCopy());
+    return record;
+  }
+
   private void complete(CompletedActivityJob completedJob, AnalysisRunId reusedFromModelBatchId) {
+    requireJobBinding(completedJob);
+    new PrivateModelJobResultStore(journalDirectory, runId, PHASE)
+        .write(completedJob.job().identity().jobKey(), record(completedJob, reusedFromModelBatchId));
+  }
+
+  private void requireJobBinding(CompletedActivityJob completedJob) {
     Objects.requireNonNull(completedJob, "completed activity job");
     ActivityJob job = completedJob.job();
     ActivityJobResult result = completedJob.result();
@@ -113,8 +155,6 @@ final class ActivityJobPrivateResultStore implements ActivityJobCompletionSink {
       throw failure("ACTIVITY_JOB_RESULT_MATERIAL_MISMATCH", null);
     }
 
-    new PrivateModelJobResultStore(journalDirectory, runId, PHASE)
-        .write(job.identity().jobKey(), record(completedJob, reusedFromModelBatchId));
   }
 
   private ObjectNode record(

@@ -1,6 +1,253 @@
 # 按关系分别约束的第二层整理：薄详细设计
 
+## 当前纠正流程审查结论
+
+现有整记录核对及递归资格前置未达到通用薄纠正目标，原实施保持暂停。其实际代码、历史原答和旧合同继续保留，不能把下文已实施规则当成应继续扩大接线的依据。后继目标、必要检查、可撤前置及真实财务推演统一见[第二层定向纠正薄设计](targeted-correction-design.md)。该设计尚未生产实现；新方法先取得真实业务证明，再冻结最小接线，不自动放行旧未审内容或修改旧合同。
+
+## 两轮职责整改：用途交接与整记录核对的实施约束
+
+本节对应`reading-responsibilities-evidence-validation-implementation.md`的E4，不改变已保存旧计划和旧输入。状态是设计／实施中，不是业务验收完成。
+
+**用途交接的最小规则。** 新计划显式选择`nativeReadingRepresentation=use-and-source-context`。旧`referenced-source-context`及未选择的合同保持原字节。Runtime在同一次已认证首轮选择中，核私有原答与公开结果一致后，从实际prepared request读取原`uses`数组；只交接页面用途、请求、实参、来源选择及其状态，不恢复全批manifest或递归附加完整请求。原数组有序保留，不从名称或Java路由猜页面。既有source Reader仍认证实际正文；用途上下文不授权新增源码或修改字段。
+
+已认证旧当前视图续接时，不能改旧handoff或原READ的摘要。由同一次Reader创建的handoff内部持有原journal定位，按已有prepared回执的私有原件及prepared摘要只读恢复所选用途，认证后装入新的目标goals；采用和fresh重建共用这条投影。该定位是瞬态程序状态，不进入模型或新历史格式，不再次恢复父链。
+
+交接载体只保所选任务的`businessUses`。它进入任务上下文、新请求指纹和handoff摘要，程序侧保原prepared摘要。新表示缺失实际请求／uses时，记准确不可读原因，不用空数组伪装“没有用途”；旧表示仍按旧规则。Material在新表示下接受准确上下文字段，旧表示拒绝新增字段。READ与CHECK共用同一上下文；当前纠正派生也必须保留目标任务的用途，不能仅在第一次READ显示。
+
+**完整记录核对的最小规则。** 本次PATCH是否在权限内，与修后整条记录是否仍有问题分开。后像由程序从真实前像和真实PATCH产生，模型不编写后像。新CHECK必须核这份完整后像、已有问题和实际依赖；旧CHECK按旧合同读，不因新增字段冒充原回答。独立核对未解决的问题不能因单个PATCH获ACCEPT而清除；来源存在、结构合法和业务已审分别保存。采用和新进程重开必须执行相同条件，不能只在运行Loop检查。
+
+**已核定的局部实现边界。** 新用途表示下，关系／量字段纠正CHECK增加程序派生的`currentRecord`及独立`recordReview`（精确后像摘要、整条结论、已知问题的固定逐项状态、剩余问题、依据）。运行Loop和采用器共用问题检查；正式采用收据保存整记录核对，重新打开按原请求重算。核对发现本次字段菜单无法改的问题时，保留UNRESOLVED或NEEDS_SOURCE，不继续花次数；原子PATCH接受不能代替整条通过。已有引用问题仍需实际连续原文认证，不能只凭新核对ACCEPT清除。类型拆分继续用原独立类型／成员合同，本小单元不宣称已新增类型整体后像核对。
+
+**缺失计算输入的有限权限。** 已实证的库存例把存在于原SQL的单价写成一个本答不存在的MEASURE；只换另一个MEASURE不能修复这种类别错误。新用途合同可为已确诊的单个缺失操作数签发`ontology-native-record-repair-with-source-operands`：只编辑指定`/formula/operands/n`槽，操作符、顺序、其他输入和单位不动。模型可以选择真实既有基础量，或输出准确源码表达式及单位／连续行位置；程序沿现有引用核验恢复原文，确认表达式确在原文，将它保存成首轮既有LITERAL原始表达式形状（不把它断言成数值常量）。原始PATCH及来源定位保留，独立整记录CHECK判断角色、粒度和单位。词串存在仅是来源门，不是计算业务正确性。旧只改MEASURE ref的合同保持严格读取；新sourceOperand policy必须绑定新整记录核对表示，不能放入旧菜单绕过整记录CHECK。提示中的通用禁改公式规则必须准确排除本次已授权操作数，不能与实际权限冲突。不开放任意公式、创建基础量或修改算法。该有限能力必须先过中性反例，再有真实Luna修复才算业务通过。
+
+**机械问题的关闭不是改状态。** 既有错引仍须连续替代引文实际匹配。缺失记录引用只能在对应字段或其许可父槽真正改变、当前后像摘要与真实采用／整记录CHECK一致、该问题分项被明确RESOLVED时关闭；随后仍执行整图类型化依赖闭合。错误后像摘要、未解决状态、无整记录核对或其他字段修改均不能清除该问题。只对已支持的引用错误实施该规则，不把其他数量、状态或语义诊断一起抹掉。采用收据由实际raw及CHECK重建，不接受外部自报已验证标签。
+
+**真实定位失败后的最小呈现试验。** 第一条真实SOURCE_EXPRESSION提案选第16行，但捕获正文第16行是仓库名称；它填写的表达式实际出现在第15、58行。同一提案的负数依据还选到了组装入库的正数分支。不能手工换行、任挑一个匹配或放松连续范围。输出要求精确行号而模型输入没有显式行号，是程序让模型承担机械定位。新增仅显式计划使用的`use-and-numbered-source-context`：程序在模型侧给每条实际物理行加`L序号\t`，不重复正文、不新增单位菜单；核心输入和来源哈希保持原文。恢复时逐行认证并去掉程序标签，权限仍由原文、范围、真实提案及独立CHECK决定。原不编号表示严格保留。该表示尚须实际Luna有限验证，不先推广全部任务，不改第一层材料或HTML。
+
+跨run继续时，先前整记录CHECK提出的未解决范围不能丢失；如果新许可仍不能处理相同当前值中的这些位置，维持缺审／待扩范围，不重发相同纠正。该阻断不把模型诊断自动当真业务错误，后续可经真正的独立复核订正。
+
+**先单目标的范围保护。** 当前视图续接保留完整父结果，新显式用途表示允许将已有selectedRecordRefs收窄为非空子集，不允许增加父范围外对象。新目标种子由计划冻结后传入同一个纠正控制器，不能继续继承四业务全部种子而提前派发其他业务。真实依赖仍由原类型化图求闭包；非目标和不相关边保持。旧表示沿原严格相等限制，新范围不修改父计划、旧原答或额度。prepared、执行、采用与fresh共用这条收窄规则，不能只在CLI隐藏任务。
+
+**当前值重核先于纠正（已定位的连续链断点）。** `currentCorrections`把继承组全部标成`CURRENT_NATIVE_REVIEW_ALREADY_RECORDED`；`prepareUnreviewedCurrentGoals`也跳过已有范围。因此新用途和整记录CHECK虽已接通，纠正权限仍可来自旧前像的局部问题。实际库存只授权口径、单价操作数和一个引文；客户依赖的后置CHECK又发现权限之外的位置。这解释“为什么修不完”，不能外推为所有初始错答的原因。
+
+有限补接使用显式`reviewCurrentRecords:true`，必须有准确`currentNativeReviewRun`、非空且属于父选择的目标、新用途表示，不与补未读范围或历史回答回放混用。沿用现有READ/CHECK调度：从已认证父值正向恢复完整当前记录，只对选定记录生成MEMBER_REVIEW问题；其他定义和源码仍为只读上下文。程序不填写业务后像。可先以`READ_CHECK_ONLY`核清当前问题，不消耗CORRECT轮次；新READ/CHECK仍扣原共享预算，不能借此修改记录或重置三次历史。后继纠正使用新核对得到的准确问题范围，不把旧问题清单机械当作当前权限。
+
+重核不是覆盖历史标签。每个目标的内部冻结见证绑定“准确旧审阅收据SHA＋完整当前定义SHA”；正式采用从真实父值重新计算，不接受外部自报已验证。只有准确匹配、真实READ/CHECK已保存并核来源时，才能把旧member及其旧diagnostic移入历史，并以本轮member作为当前审阅；坏前像、错收据和非目标重核拒绝。非目标成员、既有PATCH、原答和出处不变。无答或坏答时旧当前审阅保持。原投影重复member拒绝规则继续用于没有这项内部授权的路径。
+
+**当前引用机械核对使用完整认证目录。** 当前记录重核时，程序只扫描所选当前定义中的准确typed引用，与已认证首轮目录及已采用的新类型地址比较。引用目标所属任务完整可读而确实没有该记录时，登记当前缺失引用；任务未能认证时保留未证，不把“模型菜单里没有”当作不存在。相同引用在不同有序位置分别定位，原值不改。新诊断附当前值SHA和完整目录来源，随新目标冻结，仅传必要问题，不恢复旧manifest或扩充源码。旧原答报告不改，旧分支不重算。这是机械闭合，不作名称匹配或业务语义判同。
+
+本轮接线引入的问题须单列：既有枚举压缩器原用于没有预置定义的Schema；本轮用途呈现把它用于含verdict定义的CHECK，暴露了覆盖问题。早期测试只查字段送达，没有用完整回答走该CHECK的Schema校验。不得把这项新缺陷说成最初业务错答的共同原因。以后每个新调用形状都必须验证完整Schema和消费者，不能仅看字段或字节下降。
+
+**模型Schema闭合是出站前置门。** 实际r4的READ已得到有效新答；CHECK请求只有e1/e2定义，却引用不存在的`#/$defs/verdict`。根因为共享枚举压缩器覆盖了既有`$defs`，不是业务缺证。服务另报max_output_tokens／tokens used 0，尚不据此证明报错唯一由缺定义造成。新语义表示`use-and-source-lines-with-closed-schema`保留既有定义、避免枚举名冲突，并在出站前检查全部本地引用闭合；旧表示和旧请求字节严格保留。此修复不改变业务证据、回答字段或授权。
+
+已经取得的本批合法READ不因CHECK的程序合同错误重发。可显式使用既有savedReadingsFromRun，仅在父值、问题、来源和实际READ上下文逐值一致、原启动及原答认证通过时复用；只新增真正的独立CHECK。新重核仍默认清继承回放标记，只有这项明确选择才重新绑定准确READ，不把旧历史答案冒充本批新答。旧额度、失败和raw全部保留。
+
+**配对认证消费规范输入。** r5新CHECK已合法返回ACCEPT，随后requireSavedNativePair错误地用带展示行号的原始出站正文核先前保存的规范上下文SHA。两者不是同一种表示。分项投影必须先调用现有PreparedRead恢复／认证，再统一用prepared.input核上下文、来源及构造引用；原request、raw和response摘要仍核原始字节。不能删除sourceUnits比较或绕过摘要，也不为该程序错误重发已经取得的READ/CHECK。使用现有失败运行的有界initial continuation零调用恢复，保持原预算、原答和本次失败。
+
+### 当前纠正的下一道最小根因门：可选引用闭合与有边界的整记录核对
+
+实际r6没有业务采用。Luna将缺失的第二个操作数选为已存在的金额基础量，产生数量×金额；该金额量自己的expression仍引用不存在的measures/2。独立CHECK的atomicReviews却按“已有且类型正确”接受，再以缺汇总、币种和舍入拒绝整记录；当前grain已明确流水明细，unit已明确UNKNOWN，limitations/gaps也保留未知。因此不能说四个knownIssue被标RESOLVED就是正确修复，不能按CHECK标签放行。
+
+证据：实际输入／原答及原文根因表位于formal-current-complete-correction-r6/actual-operand-and-review-root-evidence.json。真实消费者探针actual-reference-comparison-probe.json证明：只解析已有typed引用，约3003B即可并列目标公式和数量／金额定义；现Material严格拒绝外加该字段。既有引用检查器也准确查到所选金额量内部仍缺measures/2。不是证据缺失；尚未证明新的核对表示必定改善Luna。
+
+**实施在既有职责中，不加阅读层。** 新私有策略`reference-closed-claim-checks`复用同一当前准备、Material、Loop和采用器。旧evidence-and-references及旧回答按原规则读取，不将新字段塞进旧冻结。最少接点为Runtime的显式策略、ReviewedComposition的菜单构造、Material的程序后像／出站／Schema／校验；没有新的执行器、SQL解释器或发布文件集合。
+
+**可选引用先核结构。** 对实际操作数菜单成员，复用已认证完整命名空间及当前值检查内部引用。已证明引用不存在的成员不作为可选计算输入，仍作为带准确问题的只读材料保留。不能按金额／数量名称排除，不将不在小菜单等同于全局不存在，不把自环、未证明完整算法自动当成不存在。只处理当前菜单，不遍历未选背景任务。
+
+**程序把真实引用接好，模型判断含义。** 对当前后像中的公式和准确端点，从实际records.nativeRef／原锚索引解析被引用定义；只并列已有含义、数量类别、原表达式、粒度和单位，不预填“应该选单价”等答案。未找到或歧义如实显示，来源正文不复制。程序生成referenceComparisons并绑定实际后像；保存恢复必须重新生成逐值核对，不能接受调用者自己提供的比较结果。
+
+**核对要判断组成后的含义。** 新CHECK在现有atomicReviews和recordReview之外，对当前公式／端点生成有限semanticChecks固定键，逐项给出ACCEPT／REJECT／NEEDS_SOURCE及源码依据。检查完整计算及角色，不能以同为MEASURE／类型存在代替业务语义等价。程序不自动宣称SQL公式已证明，也不重排路径或操作数。
+
+**明确未知与错误分开。** 当前记录中明确state=UNKNOWN且值为空的槽由程序登记，new CHECK用retainedLimits分项说明保留边界还是阻断实际主张。unit未知、缺完整生命周期不自动构成假业务事实；记录若声称超出证据的汇总、换算或动作，仍须拒绝。剩余真实矛盾继续在remainingIssues中阻断。不得按问题词汇把旧REJECT自动改ACCEPT；必须取得新的真实核对回答，旧失败保持。
+
+### 当前根因复核后的低耦合设计：先改变被核对对象的读法
+
+**状态：G1有限呈现与程序检查已实现、定向测试通过；真实当前Context认证进行中，Luna语义门尚未通过。** 两份独立GPT-6.1 Sol/ultra诊断及一次针对正例可用性的复查，结论由主执行者反查真实源码/原件后再采用。程序已经交付完整真实后像，直接定义比较也存在；问题不能再写成“没交后像/没交SQL/没交比较”。本次真实CHECK复述正确源码，但没有识别实际选中操作数的错误角色。
+
+#### 范围与责任
+
+本设计首先只针对第二层现有Material的模型呈现和共同接受检查。第一层技术采集、页面索引、调用链、MyBatis/SQL分析、材料Store及原首轮回答全部保持。现有formula已经允许BINDING、LITERAL.expression和UNKNOWN，合法源码输入可以表达，故目前没有上游合同无法表达或必要原文缺失的证据。不因本次失败重新组织证据或重做已验证环节。
+
+模型负责把实际业务主张与原文比较；程序负责给出准确、有限、可回取的“实际使用内容”。它不负责补一个正确业务答案，也不自行证明SQL代数、实体同一或业务角色。第一层既有确定性整改继续归原计划，不因这份第二层设计扩大。
+
+#### 选择的方案与排除的方案
+
+选择：在现有currentRecord派生呈现处，将散落的直接引用比较替换成按实际位置展开的有限用法视图；复用现有semanticChecks/recordReview/remainingIssues，不再加一组“已检查”布尔值。程序真实操作数为主，被提案作者写的explanation/sourceExpression单独标明“待比较说明”，不能当成组成后的事实。模型仍读取原文，检查两者是否一致。
+
+暂不选择：给首轮增加新表达式节点/源绑定合同。只有实际证明现有表达不能表达合法修正、必要别名来源未交付或保存交接丢绑定，才回到上游设计。当前真实SQL存在、源码表达式分支可用，是不改上游的直接依据。
+
+也不选择新增导航调用、第二套纠正器、一般数学校验器、更多全记录核对字段、A2答案转当前PATCH的适配器或全批历史恢复。
+
+#### 输入、派生和输出
+
+输入沿用当前准确前像、真实PATCH、既有定义/typed ref、当前命名空间回执和必要原文。程序先沿原policy合成后像，再从后像的formula/expression或关系端点生成实际用法：
+
+- 每次出现保留准确fieldPath、operator和有序operands；同一输入出现两次就保留两次，不按定义去重掉用途。
+- 引用以完整task/category/path解析唯一已有定义，绑定recordRef与值SHA。节点身份可以共享，出现位置不能共享为一个角色。
+- 对已有明确结构表达式，只展开本次实际使用的依赖；OTHER/UNKNOWN、回指、自环、未选上下文和不可认证引用分别保留明确标记。不能把OTHER中的自引用当可展开代数，也不能推断为没有业务含义。
+- 程序只走既有JSON结构，不解析SQL或新发现依赖。上限属于新呈现规则：超出有限深度/出现数时显示未展开边界并保持候选，不截断后宣称完整。具体上限由隔离探针的实际规模冻结，不写业务ID。
+- 引用回执只证明位置/定义与命名空间状态，不命名为“语义已证”。已证失效阻断接受；缺回执为不可认证，不把小上下文缺项说成源码没有。保留原后像的全部直接引用检查，再追加有界依赖检查；不能因模型侧替换为用法树而跳过OTHER/UNKNOWN或非MEASURE引用。未使用的错误兄弟不阻断目标。
+
+模型出站在同一来源和Schema下替换原比较表示，不追加全套历史、重复原文或一份新的答案。完整认证输入仍保程序侧。新表示需要显式语义选择和新指纹；当前消费者会拒绝未登记的currentRecord扩展，旧冻结和旧请求保持。发布/Reader通过既有重建检查复算，不相信外部传入的用法树。
+
+#### 最少接点与保持不改
+
+| 现有位置 | 本设计必要职责 | 修改条件 |
+| --- | --- | --- |
+| OntologyRefinementMaterial | 生成/回取实际用法视图；复用共同review issues；保留旧分派 | 核心，先探针后实现 |
+| OntologyConfiguredRuntime | 冻结新语义呈现选择，传已有Context | 仅已有选择菜单不接收新值时薄改 |
+| OntologyReviewedComposition | 按新选择准备当前范围及已有回执，复用采用/重开 | 仅探针证明旧选择分派或必要回执交接不足时薄改 |
+| 原Loop/Policy/Provider/Publisher/Reader/HTML | 原调用、权限、原答保存、采用和显示 | 本设计不预改；消费者真实反例另列 |
+| 采集器、证据清单、首轮Schema/提示、源码Reader | 原材料及原回答 | 本设计保持 |
+
+不承诺只改方法名或某一字段就达标，也不因一个选择分派修改扩成整个版本体系。旧原件及新后像身份仍分开。新协议不得原地修改已经冻结的reference-closed-claim-checks结果来接受漂移。
+
+#### 完整推演顺序与继续门
+
+先零模型隔离推演：真实坏PATCH→原policy/Material合成→派生用法；只改说明，用法树必须不变；只将允许的第二输入换成已有quantity，必须变成quantity×quantity且原定义/回执不变。此负例故意构造，只用于检验核对，不采用。旧消费者应拒绝未登记的新表示，从而定位需修改的具体接点，不能把拒绝当已有生产贯通。
+
+同时用中性小夹具走现有合法SOURCE_EXPRESSION→policy恢复LITERAL.expression→真实首轮operand Schema→Material核对与共同接受入口。它只证明程序正向路径可达，不是客户修复，也不预写/采用客户答案。检查原三轮历史原件，不消耗或重命名目标。
+
+原三份真实库存CORRECT均不是可直接复用的完整正例：第一/三轮选了金额；第二轮虽选择单价，但行号不匹配、含现在无权修改字段，且没有补齐本次全部错引。不能手修这些缺点后称“原答复用”。旧A2首轮的正确公式只可在自己的原答命名空间作补充研究，不能转换为当前目标的正确PATCH。
+
+零模型通过后，最小真实门分别做：已有引用全部合法但业务角色错误的负例CHECK；同一修正消费者的中性合法正例CHECK。两者都用Luna/low/fast，保留真实请求/原答，不提示预期结论。预核先以模拟全ACCEPT调用实际共同Validator排除机械断点；真实返回须终态完成、task准确匹配，再由绑定请求/原答/原文摘要的独立源码核验确认语义理由。模拟仅作程序预核，不能证明语义通过。负例不能靠错引/权限/回执漂移被挡来冒称语义成功；正例不能靠全拒绝通过。该门只证明有限CHECK机制可行，不证明真实CORRECT已改善。
+
+只有最小机制门通过，才使用已获准、保留原3轮的真实追加1轮CORRECT及独立CHECK，继而采用/正式发布/新JVM重开；最终真实正例不可由中性夹具或旧答替代。原首对失败保留；后继grounded四次真实CHECK已通过，只有完成受保护接线后才使用追加额度。
+
+#### 负担与验收边界
+
+不新增业务模型阶段；沿原READ/CORRECT/CHECK调度。根因最小门增加的实际CHECK单列预算，失败照计，最终业务仍扣原共享段。当前根因研究757/800占用的快照是基线，不当作后续不变余额。
+
+视图只保存本次有限引用出现位置及已有值摘要；不得恢复祖先大树、全任务或持久化另一份全部定义。先替换原比较而非叠加；实际出站字节、构建耗时、读取字节及RSS由探针记录，暂不承诺上下文下降或性能百分比。既有SQL正文不变，不增加Java堆或用少验源换速度。
+
+归纳结论的边界：地址修复已证；“说明压过结构”是与真实错答一致的机制假设，内部注意力原因未证；新视图是否改善Luna必须被真实负/正例否证。采购/财务/退货的泛化仍需后续各自实际原答验证，不以库存一例通过代替。
+
+#### 机械事实与语义判断分责（真实首对门后的Sol复核）
+
+第一对新CHECK已实跑：数量×数量被准确拒绝，中性合法定义被接受；但模型把原`ONTOLOGY_RECORD_REFERENCE_INVALID`继续标OPEN。原问题的真实谓词只是typed地址存在，不能沿用它来表达“这个量不是单价”。原pair总门仍失败，原答和状态不改，停止第二对及G3。
+
+最低修正仍在Material，不改采集、首轮Schema、业务后像或发布合同。新增显式策略`mechanically-grounded-actual-use`，保留`source-compared-actual-use`原请求字节。保留相同knownIssueDispositions键和原值集合，避免下游`reviewedNativeReferenceRevision`因删键无法恢复。新策略对准确程序见证的缺引用问题计算CHECK槽的const；业务角色、formula、whole和remainingIssues继续由Luna独立判断。
+
+资格须逐值认证：问题与当前目标`currentReferenceDiagnostics.issues[]`准确一致，receipt.valueSha对应完整前像，namespace可读，问题actual与前像准确位置的typed地址一致。不按问题词汇、业务名称或layer泛化接管；其它语义问题仍用原枚举。位置/原receipt或SHA不足不得算闭合。
+
+程序只重核原谓词：原缺失地址未变且原见证仍适用则OPEN；许可替换到准确、唯一、值SHA和namespace通过的既有记录则RESOLVED；许可SOURCE_EXPRESSION经原Policy恢复为合法LITERAL.expression则原引用问题RESOLVED；证明不足NEEDS_SOURCE。外层地址存在不等于其依赖有效，原CURRENT_OPERAND_REFERENCE_INVALID等检查仍独立阻断。闭合到数量q不等于业务正确，semanticChecks必须继续拒绝错误角色。
+
+同一小型函数供新Schema和共同Validator重算；const只是程序已核事实的运输约束，不静默覆盖模型原答。违反const的回答拒绝，旧真实OPEN在旧策略继续按原规则失败，新策略也不把旧答补成正确值。已采用记录继续保存同一键，因此不扩大Reader/Publisher。
+
+先写真实模块反例：包含旧issue及准确receipt的合法源码表达式；闭合错误角色；仍缺地址；内部失效依赖；缺/错receipt和前像；未归程序负责的问题；违反const；旧请求字节守恒。零模型通过再用新合同真实负/正CHECK，不把旧pair改通过。新增必要CHECK源自职责重复裁决这一根因，沿原800授权记录，机制池条件上限由4增至6（已失败总门2＋新合同最多4），没有原目标CORRECT或额度重置。
+
+#### 第四槽的具体交接（G2已通过后实施）
+
+G2的原失败首对保持；新grounded策略四次真实CHECK及两份绑定源码核验已通过。它只打开“可以实施并使用已授权一次追加”的工程前提，不是客户修复。四个原目标的三份origin和终态已只读复核，historySha按原snapshot＋round1—3有序origins规范编码生成。
+
+追加数据放`journal/ontology-refinement-supplemental-corrections/<原stable>/`，不放进旧attempt/origin或旧plan目录。原因是旧目录严格枚举文件集合；改旧allowlist或写第4个旧事件会破坏旧Reader。新目录只有准确allowance及一个round4槽，共用原stable记录锁和原共享预算锁。旧3轮事件、origin、来源锚及800事件保持；没有独立额度池。
+
+Store发行不可外部构造的SupplementalCorrectionBinding，内容绑定原cohort/source、原stable、现有native anchor、完整三轮historySha、授权SHA、真实机制门SHA；它是账本的有限绑定，不负责自行批准外部授权。Runtime读取冻结声明、Context先核原goals摘要未漂移，再核真实当前记录和原接受，认证实际CHECK收据与源码审阅后才请求Store发行。重开只按原登记重新认证，不相信布尔gatePassed。
+
+Runtime的新增可选声明为`nativeSupplementalCorrectionAllowance:{file,sha256}`，仅当前grounded纠正模式允许。文件使用`ontology-native-supplemental-correction-request`：`authorization`、`mechanismGate`两个准确文件引用及`targets`（recordRef、stableIdentity、baseHistorySha256）。Runtime只做有界文件/SHA读取，Context认证对象、原锚、操作选择和历史；旧文件原字节保持，授权JSON可严格读取原有缩进形式。
+
+机制接收使用与试验文件名无关的`ontology-native-correction-mechanism-acceptance`：cohortId、sourceBasisSha256、strategy及checks。每项含准确runId/taskKey、expectedDecision及带作者的sourceAudit（inputFingerprint、outcomeSha256、valueSha256、sourceUnitsSha256、expectedDecision、evidenceAccepted）。程序从原journal独立重开四个真实CHECK/raw/started，复用authenticateLiveReading重算指纹并核raw==response、started、完整捕获、实际请求及Schema，预算完成证明独立保留；核语义/whole及未知边界，再核审阅绑定；不只读“通过”标记。至少两条真实负例和两条合法对照，不重复计同一task。 负例中的机械阻断必须独立为空：认证时仅在隔离副本清空模型remainingIssues，重新调用原Validator；除语义/whole拒绝外的任何问题均拒绝该门。模型将机械问题逐字复述在remainingIssues不能使其变成语义成功。原回答、原Validator和正式结果不改。Context还核负例原锚及正文属于当前已认证来源，工程对照不得成为客户事实。授权只用原稳定身份、一个追加及原共享总额，描述性的业务名称/自然语言不参与规则。
+
+新追加目标将descriptor的规范SHA绑定在既有correction scopeRef中，原stable仍是唯一额度身份。真实模块已证明往scopedReadingTask增加新字段会被其精确合同拒绝，因此不增加该字段、不改Material输入合同；Refiner根据typed binding重算scope并核对，现有任务/请求指纹自然绑定该授权。旧scope和任务ID保持。
+
+原二参RecordCorrectionAttempt继续拒绝round4；受限重载必须携带同Store/同共享段的typed绑定，Provider前再次核。原生Loop的执行、已有次数、session/observations重开、quota耗尽与limit-needed共同使用同一绑定。配对sequence仍是本run从0开始的序号，不因round4改成5。一次追加被CHECK拒绝后应准确终止为额度耗尽/未解决；不能先尝试产生第五候选，再被总starts限制遮蔽，造成报告无法重开。
+
+Composition的goal生成、decision重建及采用使用同一有限上限；round1—3继续旧origin API，round4读取新槽origin。复用现有native anchor pin和共享完成收据，认证旧三份均已知终态及同一逻辑目标，不以PID/缺文件猜终态。第五轮、换run/task/授权文件、未知STARTED、来源/前像/账本漂移均拒绝。新授权登记不占模型启动，实际槽仅在Provider边界原锁内占用。公共Agent、模型输出、旧三轮合同和五文件格式不变。
+
+#### 已采用修订的有效闭包：五节点真实门后的有限补齐
+
+真实库存修订已经Luna CORRECT/CHECK、ADOPTED、正式发布及独立重开，但有效图门未过。准确原件与原因见本轮隔离目录`dependency-closure-source-findings.md`。不能把采用、有效成员和图可见三个状态混写。
+
+完整当前闭包先于派发核清：typed引用与规范投影fromRef/toRef/ownerRef都纳入，记录出现位置、准确当前SHA、未解析边和原问题；循环有界，不重新读取源码或历史。当前夹具5节点、7出现边只作夹具断言，不写入框架。未知或未提供的依赖不能静默略去，缺资格不发模型。操作者已批准仅这个闭包及原四目标。
+
+**依赖授权。** 沿已有supplemental文件入口，显式增加`revisionClosure=reviewed-structural-issue-closure`。仅该分支允许`用户具名稳定目标 ∩ 原操作目标准确当前依赖闭包 ∩ 已认证完整Context`。保持selectedRecordRefs及scope不变，只将准确批准的依赖加入operationTargets。不能把priorities列表本身当权限；同时核typed和规范边，目标及必需上下文不足则拒绝。历史三轮均须已知终态；当前四个依赖均已满，使用同一Store唯一第四槽，不造新池。旧声明无该选项保持原行为和字节。
+
+**当前诊断重绑。** 新依赖分支只在当前值SHA和准确机械见证一致时，生成带当前前像的新repair diagnosis；保留原member/raw/拒绝，不用旧member前像冒充当前已修引文的定义。这解决已有正确引用修订后再次诊断的旧SHA限制。
+
+**有限摘要纠正。** 增加`ontology-native-record-repair-with-summary-completeness`，仅measures、准确依赖授权允许`/valueSummary/state`和必要`/valueSummary/gaps`；state沿原COMPLETE/PARTIAL/UNRESOLVED，gaps为文字数组。锁expression、owner、单位、grain、valueStages、stageRefs及其他字段。Luna选择后像，程序不选状态，不强迫补造阶段。第一轮Schema及Validator规则不变。对准确原COMPLETE且无stageRefs的问题，新Schema与Validator共用机械谓词：原精确receipt、完整前像和原问题必须匹配；实际受保护后像不再声称COMPLETE才关闭这个原谓词，业务数量仍由真实CHECK独立判断。其他COMPLETE缺DEFAULT/OVERRIDE或错误stageRefs不能借此关闭。
+
+**新投影选择。** 父槽覆盖、摘要闭合、完整whole接受只在显式新选择生效；由已认证goals的私有标记沿operationSource进入当前view的`nativeCorrections.revisionClosure`，独立Reader从原冻结与真实原答重建。旧已发布r7和旧配置继续原算法，不能修改原摘要或全局改变共享函数。
+
+- 旧精确路径匹配保留。父槽覆盖须同record、ADOPTED、独立ACCEPT、whole ACCEPT/remainingIssues空、whole.valueSha=amendment.afterSha=准确当前完整值SHA；按JSON Pointer段边界比较，不反向或匹配相邻编号。
+- 摘要原问题只重判准确原谓词；必须先验证stageRefs与既有valueStages的同任务准确地址和必要阶段，其他诊断照旧保留。不以有amendment清空全部原问题。
+- 旧KEEP被REJECT后，新准确whole ACCEPT可以提供新的语义接受；单纯原子引文ACCEPT不行。新whole必须绑定当前完整值及实际来源，旧拒绝和旧修订保留。
+- 严格依赖fixed-point保持。只修两个依赖而两个owner仍pending时，指标仍不得进入effective；不引入用途片段自动接受或跳过owner的新机制。
+
+确定性验证已覆盖：Context准确依赖授权正例；摘要策略拒绝摘要外业务字段；同一准确空阶段谓词在实际Material生成的Schema与Validator间一致；五节点public membership组合中，缺任一owner的whole审阅或whole拒绝，指标均不生效，独立兄弟保持。193项直接检查在Java17通过，四份已冻结真实CHECK请求字节保持。这只是工程门，真实四依赖的后像、采用、旧r7独立认证和新effective成员仍需D4实跑。
+
+最少追加Policy一个已有类，继续沿Runtime、Material、Composition接线；Store、Refiner、Loop不再放宽。先直接反例与旧r7字节守恒，再沿现有Provider仅定向纠正四个已批准依赖并独立核对，一次累计发布/重开。无需改Writer、Reader、Renderer、采集或首轮Schema。模型输入只新增两个有限摘要位置与准确问题/权限，原源码不增长；实际字节/内存/耗时照量，不预报收益。
+
+#### 按记录结构声明回读适用性，并重新核对保存的纠正候选
+
+真实五节点批次的两个owner CHECK暴露同一职责断点：程序只为formula/expression.operator及fromEntityRef/toEntityRef生成actualUseReadback，两个实体没有这些结构，合法得到空对象，semanticChecks也准确为空；统一提示仍要求展开组成。仓库仅据此要求补文；明细又要求名称、职责、instanceLocator.fields覆盖全部UNION/筛选/分页及SELECT列。Sol/ultra对实发117份源码与完整定义核证：尚无这些额外要求对应的实际矛盾，定位字段也不是正确原生路径。保留原拒绝，不把诊断写成业务接受。
+
+新增显式私有策略`record-specific-actual-use`：程序由准确后像声明哪些结构路径可进行计算／端点回读，空路径列表明确表示该专门回读不适用。实体、属性和维度等仍须按完整当前定义及真实源码进行whole核对；不适用不等于自动接受。对象名称/职责不默认承诺完整查询算法；实例定位字段不等于SELECT列。公式/端点存在时沿原回读、机械引用、语义与限制检查，缺失或越界仍拒绝。旧策略的请求/提示/Schema保持原字节。新信息只含有限路径和职责，不加正文、不改采集或首轮Schema。
+
+两条失败owner的CORRECT提案已真实保存，不能为改变CHECK职责再发第五轮CORRECT。新增有限保存纠正核对绑定，复用当前Context、真实Refiner、原采用内核和Publisher/Reader：准确旧run/task/request/response/raw/原round4 origin及当前target完整前像均须匹配；旧CORRECT与新CHECK之间的11字段、policy、SOURCE保持相同。当前父结果只认证目标完整前像及它的实际typed与规范依赖，不要求无关的数量/维度恢复旧值。真实依赖漂移或缺失拒绝，不建通用重基能力。
+
+新CHECK按共享800记一次普通CHECK启动，纠正attempt映射为空，不预占第五槽。Store只增加指定来源run的物理attempt-key计算重载，委托既有计算方法，不暴露journal路径、不复制身份算法、不变更事件或额度。执行前复用Refiner.requireJournal核当前run与Store，防止先在错误run消费模型。创建下一普通操作Context时清除继承的保存纠正核对标记；本次冻结goals保留，不能让一次重新核对绑住后继业务。捕获所有者分别认证：旧CORRECT属于原run，新CHECK属于当前run；原始第四槽、失败CHECK及其预算事件保持。重新核对不自动采用；采用内核重算受保护后像，只有新的whole及分项接受才替换目标，当前父中其他正确修订保持。绑定、报告和当前view均由冻结新计划及真实收据重建；不手拼session或信外部已验证标记。
+
+先零模型证明旧件字节、适用性和合法正例/拒绝负例，再以一次合法无公式实体CHECK和一次闭合错误公式CHECK验证职责门。通过后仅对两个保存owner提案各发一次新CHECK，不重做已通过的数量、维度和库存公式。原计划尚未完成状态保留。必要新角色从原800余额核算；四个新增CHECK是已证实共同机制修复的最小验证与重核，不重置任何三轮历史。若实际合同需要增加发布格式或通用恢复框架，停止该设计分支并报告，不先扩建。
+
+#### 将原断言合同交给二轮核对，不能把空条件读成无过滤
+
+真实保存提案重新核对中，仓库whole ACCEPT，明细仍因conditions=[]而被REJECT。Sol/ultra复核原LOCAL的preparedSnapshot.request及首轮回答Schema，并核源合同[source-first-response-contract.md](source-first-response-contract.md)：Assertion.conditions空数组只表示没有追加条件主张，只有显式Guard.UNCONDITIONAL才声称无局部guard；QueryResult.filters/dynamicBranches另有职责。instanceLocator.scope限定定位语境，不自动承诺已精确重建整个查询。存在未枚举的SQL过滤不能单独证明对象的既有主张矛盾，原REJECT继续保留。
+
+新显式策略`schema-scoped-actual-use`继承按结构声明的回读适用性，再由程序发送小型assertionContract，明确本记录条件数组承载追加断言；空数组不承担查询条件全集。该合同来自原Schema与设计，不来自操作者对当前业务的判断，不改原条件，不增源码、不发送整份首轮Schema。文本、Guard或已有完整性状态若明确声称无条件、全覆盖、完整阶段，仍须据原文独立核对，不能用空数组为矛盾免责。所有原有引用、权限及语义检查保持。 中性机制正控也必须先通过所针对类别的真实首轮叶Schema，并有足以支持名称、职责和定位的连续原文；不能仅因Material可准备就称为合法业务正例。实际策略以认证后的sourceMap及请求为准，辅助描述元数据不一致须另存勘误，不能改原捕获件。
+
+旧record-specific及更早策略请求字节不变。保存CORRECT核对分支改为使用已冻结策略，不硬编码最新策略；新任务身份绑定确切策略和准确当前父引用。先用空追加条件的合法中性实体与显式虚称无过滤的错误实体各做一次真实CHECK；通过后仅对保存的明细CORRECT再做一次新CHECK。已采用仓库、数量、维度及库存公式不重读、不重发CORRECT，原3+1及全部失败保留。新增三次CHECK扣原800；这是修复两轮合同交接共同根因的最小门，不把Sol判断签成正式接受。
+
+#### 后继实施边界：追加一轮与呈现分别计量
+
+[详细实施与验收子计划](../../plans/low-coupling-claim-review-implementation.md)将新呈现的私有选择定为`source-compared-actual-use`，第一阶段只涉及Material与Runtime/Composition有限分派。试验冻结深度6、出现数32，超限明确未展开，不追加背景定义；这是有界呈现工程限制，不是业务规则。完整请求若比同源配对增长超过5%，先作重复/必要性复核，不把该门变成全系统业务容量上限。新表示的合法性、源码/用途守恒和旧冻结回取均须直接验证。
+
+先执行闭合错误与中性合法正例的真实Luna CHECK，首次各一次，通过才各重复一次，最多4次。预期结果和案例分类只留程序侧，不放入模型请求；不将中性正例、故意错误负例或模型自评写入正式业务。该机制门通过后才启用原获准追加CORRECT，不以研究名义先消耗第四次。
+
+现已由Sol/ultra对实际生产上限作后继核查：一次追加需要Store、Refiner、Loop、Composition、Runtime五个已有职责一致支持；与呈现三文件合计六个不同生产类。旧事件maxAttempts=3且旧Reader严格匹配，直接改调用参数4会使旧历史失效。故保留旧三轮字节，在原stable identity下增一个受限原生追加槽，仍核同一cohort、原三轮、准确授权和真实机制门收据；第五次、换run/任务/计划重取额度均拒绝。普通两参数RecordCorrectionAttempt的三轮约束保持，新追加只走有限认证载体。不新增一般预算/授权框架或本体五文件格式。
+
+此追加能力属于父计划已有的真实续接前置。呈现、真实机制门及受保护追加能力现已实现；库存一次真实CORRECT/CHECK、正式采用和独立重开已通过，有效成员仍须闭合上述五节点。未启动的采购、退货与G6交付保持未完成，不能将机制测试或一条采用写成父计划完成。原估时及失败门留在实施记录；当前执行清单以低耦合子计划和D0—D4为准。
+
+当前子计划Luna角色总上限20，按真实五节点门重新分配：原合同失败首对及新机制两对共6次、已发生库存CORRECT/CHECK2次、四获准依赖最多8次、采购/退货最多4次，财务复用正确当前结果0次。原条件重核池不再预占。原800、历史3/3及已有3+1不变；未用角色不派发，额外角色仍须实际根因、合法历史及共享余量，不向上游扩展。
+
+**本次最小真实门的否证与采用前置订正。** 2026-11-11的真实研究CHECK（`claim-check-minimal-trial/check-1.json`）对r6同一坏提案给出公式、分项、整记录全部ACCEPT，`scopedLiveV2ReviewIssues`也为空；故新的语义核对方案尚未通过，不推广、不执行第二次同样CHECK、不使用有条件追加纠正额度。未知单位被正确保留，不能抵消公式误判。这里不是缺SQL：当前请求已有原查询；同入口已保存COMPUTATION也描述逐行数量乘单价，但它的整份合同不完整，不能把它补进来当已证事实。
+
+还须区分此次实验测试了什么：研究适配器从r6旧map只切换新策略，准确新定义比较已经生成；但它没有重跑`validateCurrentRecords(newStrategy)`取得全部候选的命名空间回执。因此该研究可证明模型在实际比较材料上误判，不能声称完整新准备路径已受测。
+
+已复现的程序缺口是选择与采用的条件不一致：选择菜单使用准确命名空间回执排除内部悬空的量；CHECK的最终消费者只检查被引用记录存在，没有复用该回执。薄修限于现有Material采用检查：对当前公式/表达式中的MEASURE引用，按准确nativeRef找到唯一当前定义，核`currentReferenceDiagnostics[recordRef]`与该定义SHA一致、namespaceReadable及原检查结果。回执缺失/漂移/命名空间未认证分别报告不可认证，已证悬空报告非法；不从小菜单缺项推导源码不存在。相同规则由Loop、正式采用和独立重开既有调用点复用，不增加新Schema、源码、计算规则或模型输入字节。合法闭合输入必须仍能通过；坏输入被拒不代表业务已经修好。
+
+该前置只防止已知失效依赖被独立CHECK的ACCEPT覆盖，不证明金额/单价语义或完整SQL等价；数学角色误判的根因仍须另行核清。先写中性反例，实际全ACCEPT仍被拒绝，再用真实原件零模型复验；不因此启动新的Luna调用。
+
+**推导及继续门。** 已有同一原答可证明错误菜单和散落引用；程序修复可零模型证明菜单不再提供已证失效项、比较视图准确和旧合同不漂移，但不能证明Luna理解改善。先用真实r6坏提案做最多两次新的独立CHECK，必须识别计算角色问题而非仅以未知拒绝；不因新CHECK消耗或重置CORRECT历史。再在明确追加权限可用时执行一次真实纠正及独立CHECK。没有真实正例采用之前，不扩大其他业务、不做HTML。
+
+新机制必须经过中性正例：有效公式且明确未知单位可以有边界地接受；存在假定币种一致／错误合并范围则拒绝；错误前像、同名异ref、重复操作数、无来源及已证悬空候选不能放行。仅有名词相似、共享表或菜单存在均不能证明可替代。受保护原件、2386条业务值及历史额度保持。
+
+**修正后像必须符合真实首轮合同。** 源码表达式分支在本轮尚无正式采用时发现编码缺陷：旧repair-with-source-operands将LITERAL写成value，但真实首轮formula Schema要求expression。必须通过真实首轮Schema消费者反例核验，不能只用PATCH Schema或自写字段断言。旧policy保持旧解码，新policy `ontology-native-record-repair-with-source-expressions`按原首轮LITERAL.expression保存，保留源码范围和原始模型选择；不将其称为数值常量。本轮currentRecordValidation的新分支生成该policy，旧冻结分支不切换。已准备但尚未派发的run须重核冻结身份；不修改其摘要放行，不消耗最后一轮去发现这个程序错误。
+
+**当前完整机械诊断门。** 新计划可显式选择`currentRecordValidation=evidence-and-references`。这不是新的业务审阅，也不改旧冻结规则。程序只对本次目标及既有类型化依赖闭包，正向恢复当前定义，复用首轮现有连续引文检查器和完整已认证引用命名空间，一次保存所有不同问题。旧库存指标实际有三处不匹配引文，原首轮报告只暴露第一处；不能等最后一轮纠正后再逐项发现。
+
+认证输入来自已有handoff源码包、任务到代码单元的准确映射及当前值，不新增源码、不恢复全历史。旧source alias只在原任务内解析；跨任务可见不等于有权引用。适配现有检查器时只构造来源索引与保留范围，正文借用已有字符串，不另存一份。已采用行号替代由原接受及准确范围认证，不因缺少旧上下文而重复判错。原范围归属与本次提问分开：READ_CHECK_ONLY可以只保一个主审问题，但不能把其余记录的正式scope归属丢掉。后继纠正从已认证scopePlan的primaryRecordRefs恢复目标所在组，程序侧currentValidationTargets只登记真实依赖中有机械见证的成员，不生成新的业务问题。多个scope声明同一归属、错前像或无机械见证时拒绝，不按名称或出现顺序挑组。
+
+只有本次类型化依赖闭包内、具备原READ／CHECK身份且当前值诊断见证一致的依赖记录，才可修机械问题；不因它不是主审问题而漏掉，也不为它补写新的业务判断。诊断绑定当前值摘要和准确字段；原问题标识尽量沿用，相同位置去重。它只授权处理已证明失配的引文或引用，不提供业务后像。
+
+该新策略中，旧人工待核提问只保留来源，不再单独授予字段修改权；修改范围来自新的已接受诊断或本程序准确机械见证。旧协议原规则保持。该策略随新计划及goals摘要冻结；旧运行没有该字段时维持原算法。新纠正准备清除继承READ回放运输标记和旧“菜单缺量”启发式，完整目录缺失才算悬空引用。运行、采用和独立重开都重新从认证输入派生同一诊断。新计划之前已获得的业务判断不因机械诊断补齐被冒称重新阅读；最终实际后像仍需新的独立整记录CHECK。先用中性夹具验证多错、合法引文、任务越界、兄弟保持与已采用范围，再核真实三处问题。新增上下文仅是该目标的问题定位，不复制源码或整份历史。
+
+**阶段只做自身工作。** READ_CHECK_ONLY不生成或绑定纠正目标，直接认证并发布本轮READ/CHECK。需要纠正时，执行器和重开都使用本次目标种子，不能执行器沿累计种子、重开沿局部种子。r5配对通过后的实际拒绝正是四个累计种子与一个本次种子不一致；其纠正报告全部零启动，不是新的业务失败。旧只核对报告中的零调用纠正元数据继续按原累计范围认证，必须逐项证明无启动、无会话、无补文及仅NOT_SELECTED处置；不能靠标签放行。完整execution已经保存、尚无正式输出的FAILED运行，可先完整重开认证，再仅发布，保留旧失败及账本，不再进模型执行器。
+
+**累计范围与本次目标分开。** `selectedRecordRefs`继续绑定原获准累计范围；可选`currentRecordTargets`只选择本次要核／纠正的非空子集，必须属于前者。`reviewCurrentRecords`选择本次是否重核，`READ_CHECK_ONLY`可只核不改。不能把“先做一条”写成继承后的永久范围收缩，否则一条通过后其余原获准目标反而无法在同一累计链续接。Context保留完整已认证父值和原选择，纠正控制器只接本次目标种子；重开按同一操作种子核报告，返回的累计目录保留完整范围。该列表不送模型、不重置稳定身份，不扩大任何历史授权。旧计划无该字段时按原选择执行。
+
+独立CHECK拒绝或提案引文／填写不合法时，新收据只进入recheckCandidates，不替换当前member、不把新诊断自动提升为当前事实。准确前像／来源认证仍执行；旧已采用结果和其他兄弟保持。只有新审阅被独立接受，才把对应旧member与旧诊断移入历史。被拒原答照常由原Store保存，不修改旧内容来通过。
+
+新重核必须清除继承的`savedNativeProposal`运输标记，否则现有Loop会转去重开旧READ而非发出新READ；旧回答、原接受和来源继续由历史拥有者保存。只有显式新重核去掉该标记，旧保存回答分支严格保留。实际CLI在Provider前以NATIVE_SAVED_PROPOSAL_CONTEXT_DRIFT拒绝了旧标记与新问题不一致的目标，没有产生业务启动。
+
+真实准备反例还发现一个非目标动作有两份旧member：新重核准备不能全局索引member后整体拒绝。只对所选目标核准确旧member唯一性；非目标重复仍保留原隔离和原值，不能删掉它们放行。目标自身重复继续拒绝，正式重开使用相同规则。
+
+最小接点是现有Runtime的计划冻结／当前准备，以及ReviewedComposition的当前组准备／分项投影／重开；Material、Loop和Provider继续复用，不建第三轮或新调度器。先用中性夹具证明当前值进入实际READ、只有选定问题、准确替代和历史保存、坏见证拒绝及兄弟不变，再做一条真实当前重核。行号呈现只作机械辅助：真实库存请求178844B→192015B（+7.36%）、Schema13169B不变，核心输入及回取往返相同；这不能代替当前重核，也不是业务修复通过。
+
+**测试和资源门。** 先用中性反例验证用途逐值到达实际Provider、旧合同不漂移、错任务及缺捕获拒绝；再用一条真实错误验证新的整记录CORRECT／CHECK／采用／发布／独立重开。新增用途字节单列，不复制正文、首轮原答或历史台账，不加堆。当前四业务例仅作夹具，不进入生产规则。未证明的B邻接索引不迁入。
+
 当前正式新阅读结果为 `analysis-run:72c247ec5f3c646ce04799149a911823e5c648010893ff0d6f8b2e15d8c2e213`（producer-v31）。第15节有限闭环已有新Luna阅读、独立核对、具名引文纠正、分项采用、正式发布、新JVM及实际鼠标验收，累计10/10新启动。原v29迁入的50项检查、21项鼠标回执及新增模型0的事实作为历史保持；旧目录、67图和受保护结果保持。方法调用次数未直接埋点，不把FileRead字节当恢复次数。
+
+**原生新首轮的接入边界：**本页已通过的实时闭环从已有封存语义/当前视图出发。直接消费本次新首轮的原生记录、自动形成用途主审范围及新增授权批次，尚未接通；不得把有限BUILD或零任务派生当成该能力。后继[详细设计](native-first-reading-live-handoff.md)与[执行清单](../../plans/frozen-source-real-e2e-unblocking.md)补起点、真实阅读/核对和分项采用，当前仅设计、不启动调用。
 
 后续改变已发布纯投影载荷须新增recipe/输入版本，严格保留旧计算，不得改旧摘要接受漂移；HTML辅助展示也须正式导出，不能手工拼回旧图。一般约束、生命周期、全局判同、单位/币种及旧SVG命中不因本次工程关闭。
 
@@ -736,6 +983,14 @@ CHECK：这是独立请求，不能因提案自称正确或引文存在就接受
 
 分别计量语义、源码、组织信息、提示、Schema、提案/反馈、完整实际请求和回答的MB/字符数。遵守现有已核Provider入口和配置限额，不以历史max_output_tokens错误自动认定源码过大，也不静默截断、换模型或扩大窗口。超限先报告具体分项；在首次冻结前可按独立业务问题拆范围并重算预算，不能执行中拆出无限任务。
 
+#### 已有结论复核的程序定位规则
+
+[程序定位已有依据详细设计](program-located-existing-claim-review.md)细化已有定义／关系复核：优先复用已认证位置或在本任务来源内恢复旧原句，完整出处见证留程序侧，模型不重新填写同一批文件／行号。新显式`existing-claims-with-program-located-evidence`契约限定问题、当前值和作用范围，READ与盲CHECK看同一材料；它只保存有限意见回执，不自动升级整记录或业务采用。
+
+该方法已有[六组真实实验](../../reviews/procurement-program-located-review-experiment-20261111.md)，其四类有限接线、17项直接检查及隔离正式发布/独立重开已经通过，见[交付](../../reviews/program-located-existing-claim-production-delivery-20261111.md)。这不覆盖后继新协议：原错端点盲核对失败、程序直接端点表示及定义交付分离方法验证各有原件，不相互覆盖。旧新提案及CORRECT仍核真实提案/后像，不因盲复核改变，业务值/原答/准入保持。
+
+**第二层材料准备的后继生产约束。** [定义交付、程序回取与业务未知](definition-delivery-and-business-unknowns-design.md)是新输入/回答及准备顺序的唯一规范：从首版结果和有效决定取本题准确引用，已有获准同版本定义先由程序局部回取，再构造实际交付索引/真实缺口菜单；模型不回填位置/状态，只选菜单并判断业务。业务未知不自动变补文或采用前置，材料在场不强制语义支持。新协议/快路已完成四类生产接线、四次真实Luna限定正反例及正式发布/新JVM重开，复核意见NOT_APPLIED，未纠正原错误；读取、恢复按显式选择重算，不改旧Schema/提示或以研究桥接冒称发布。生产接点和验收见该文第13节；此文不另建一套规则。
+
 ### 15.6 正式调用交接：一套执行器、两种历史格式严格分派
 
 新增语义阶段使用明确taskKind：`ONTOLOGY_SCOPED_READ / ONTOLOGY_SCOPED_CORRECTION / ONTOLOGY_SCOPED_CHECK`。由`OntologyBusinessRefiner`增加有限新协议入口，复用原`BoundedModelJobExecutor`、Provider binding、call/raw捕获、journal和预算原语；不伪造BUILD/PATCH以穿过旧校验，也不调用实验ThinModelCall。
@@ -885,3 +1140,144 @@ v29实测的旧Reader约3.71GB累计FileRead/1.49GB峰值RSS是遗留，不由�
 独立核源码发现规则新答的更新方法引文45—54行不支持该判断，原CHECK也接受了它。完整源码已含正确判断，故未补新源码；以准确问题沿原目标第2轮再READ/CHECK，Luna自行选择新增1—102、更新1—103的完整必要单元，两者均覆盖真实校验，最后正式采用、新JVM及实际点击通过。原错引和旧CHECK保留。当时的累计视图同时显示了旧 45–54 行和后继 1–103 行。后继零启动迁移已认证两次采用并将指定旧引文移入历史，其他引文及业务字段保持，首批十次启动仍按旧运行记录。[正式交付](../../reviews/evidence-ontology-zero-start-history-migration-delivery-20261106.md)
 
 旧封存handoff没有对象/关系逐记录原始身份；对象o65只能作为只读完整上下文，不能从同次原答的o5猜对应、补造稳定额度。属性、规则、量、指标、维度按具体原始位置与已登记历史认证后可进入有限修订。对象编辑缺口、其他真实类型语义样本、全局判同、完整生命周期/算法、单位换算及旧来源链性能分别保留，不能把工程接通当成已审业务结论。NEST仍是有据展示建议，未经支持的图形变换不自动应用。
+
+### 已保存纠正重核的运行身份与零派发恢复
+
+正式反例证明：实时新CHECK分支把联合阅读source的配置当成当前运行配置发布。r9真实run-request为275f5e8f…，保存binding/privateInputRef/evidenceConfigurationRef及receipt却是联合阅读615845be…。新JVM按真实当前配置认证时，在Reader精确upstream比较拒绝。producer一致，不是Schema或模型错答。必须保留该拒绝，不改旧receipt／旧摘要。
+
+新发布统一复用openPreparedNativeReviews及当前run真实modelExecutionConfigurationRef；Reader的精确来源集合、五文件及输出核验保持。现有真实失败与私有原cause构成直接RED；补小型“base配置与current配置不同”的正式发布／独立重开反例，不能只测Context。
+
+已发生的两个CHECK不重发。按最后合法r8为父，有限声明仍指原CORRECT，并可另外绑定准确的已保存CHECK：实际owner、task、指纹、outcome/raw/response摘要及真实owner配置。Runtime先从原run-request认证该配置并冻结；Context必须重建完全相同的CHECK input/map/request/fingerprint，再核真实raw、终态、模型身份、同源材料及共享预算start。旧声明仍按旧严格规则，增加的运输证明不得进入原任务key seed或模型输入。不借坏r9发布记录作有效父。
+
+恢复的新report.tasks、modelStarts、newModelStarts、startAttempts仅统计本run实际启动；纯复用时为空／0，原R9 CHECK的owner和原启动证明保存在有限rows及taskEvidenceOwners，不能把其key登记成新run产生。重新认证共享start仍必须执行，不因本次0启动跳过。实际核过的旧CHECK配置进入新的upstream集合；原CORRECT和CHECK不改身份、不重置原3＋1或共享800。
+
+一次零调用累计发布恢复原r9已审业务值（仓库接受、明细旧拒绝），再由新JVM完整核验。新正常父通过后，才对原明细提案使用schema-scoped策略新CHECK一次。新策略不能回写旧CHECK，旧拒绝继续保留。候选、原答、错误发布和失败诊断均留存。
+
+最少仍在Runtime／Composition及直接测试内实现；不放宽Reader、不新增本体发布格式、不修改采集、首轮Schema、模板或旧配置。若无可认证原CHECK或同请求不成立则拒绝复用，不调用Provider替代零派发恢复。
+
+### 经授权的有限新增审阅责任与端点上下文
+
+本节对应call_d09a17e47d8d48e58912a76204aaedbb：仅采购两端点和退货来源选择的一个既有出库头候选；业务名称／ID只在本次数据清单，不进入Java规则。真实来源、当前定义和必要调用链已经存在，不重新采集、不改首轮Schema、不自动SAME。
+
+**当前断点。** selectedRecordRefs选scope而不是逐记录可写集；context-only记录没有MEMBER_REVIEW owner；旧currentRecords又要求prior member。仅扩大currentRecordTargets既不合法也不完整，continueUnreviewedScopes则会放大全量。真实补救须在已有阅读／采用框架内，明确建立这三个记录的初始审阅责任。
+
+**输入和授权。** 新私有计划可绑定`additionalMemberReviews`的file＋SHA，内容为语义schema名、当前父运行、sourceBasis、操作者授权引用及准确additionalRecordRefs。它仅授权这几个已存在的原生记录，不含业务定义、后像、名称对应或接受标记。新子计划selectedRecordRefs为原集合与获准准确记录的并集；原配置／原selected不修改。currentRecordTargets仍是本次有限角色集合。更后继的运行继承已认证范围，不重复建立权限。
+
+**逐代范围。** 祖先收集改为核父计划与其直接子计划的选择，而不是把所有祖先直接与最终集合比对。相等／原允许的收窄仍走原规则；扩大必须恰等于该子计划绑定声明中的差集，且声明父运行准确。前向重建时再次在同一Handoff里核记录、来源可读性与准确typed地址，不接受仅匹配Hash的外部verified标记。这样只扩一次的范围不会迫使修改历史，也不会给所有祖先普遍放宽。
+
+完整集合规则为child.selected = parent.selected ∪ additionalRecordRefs，新增集合不得与旧集合重叠；不能只比较正差集而允许删旧添新。新代VerifiedNativeReviews.correctionSeeds必须同步为该selected并集，operationTargets再按本次实际角色收窄，不能仍沿旧四目标。最终primary／auxiliary／unassigned确定后重新计算unselected集合，不简单合并旧excluded数组。
+
+**有限owner生成。** 全部父scope及其每个primary／auxiliary owner责任完整继承；真实父夹具原94项不能缩成selected中的4项。全局Planner只为新增准确记录取原生owner并窄化；再与父scope按准确scopeRef合并职责，同地址只保留一个goal。最终scope累计职责为父责任与新增责任并集，本次READ问题／权限另行收窄为获准三项与原退货，不把未读任务从完成分母移走。其他定义保留为只读context，完整定义、knownIssues、taskContexts和必要SOURCE保持。与已有scope同地址时，在新代合并职责，不复制scope或对象；旧goal仍继承，只有本次目标产生新READ问题。未选primary、readable/context、reading order和owner唯一性同步核验。Member权限仅MEMBER_REVIEW、fields为空，不放入OBJECT_BOUNDARY等额外产物。已有member的重新核对绑定准确前像／旧审阅见证；新member不伪造prior。
+
+继续复用原Loop的READ/CHECK和原采用器：新记录可追加，准确旧member可替换。新member的问题才进入普通CORRECT；三新目标原历史为0，不借第四槽。每目标本批最多一对CORRECT/CHECK；全文／条件／唯一性等新业务疑点不由程序选择后像。不能因旧引文有错就预先接受整条对象。
+
+**跨scope材料对应。** Handoff在现有authenticateCapturedUses旁复用同一capture／receipt核验，提供有限的SOURCE_SELECTION物理身份：原始选择点、pageContext、页面源码SHA、instanceKey、有序实参及完整用途。局部K编号不互换。程序只能证明两份材料来自同一物理选择点，不能证明两个实体相同。`nativeEndpointContext`绑定file＋SHA，声明`ontology-native-source-selection-context-bindings`、准确sourceBasisKey和有限targetRef／candidateRef对；两者均须在已认证selected中，类别分别为relations／entities。只有具名桥接声明中的准确关系／候选会获得额外只读context；原SOURCE、alias、taskContexts、originalAnchor和当前完整定义按各自命名空间交接。READ时未审候选只作CANDIDATE_CONTEXT_ONLY上下文，不授予写位；实际PATCH时，新菜单选项还须匹配effectiveMembership的准确revisionSha256，方可进入端点选择。跨任务完整source沿既有aliases→unitRefs→sourceRefs消费者传递，不能只在group中保留而在CORRECT／CHECK过滤掉。旧closed-schema配方的原过滤保持；新精确bridge的sourceMap或新私有计划`nativeContextSourceProjection=included-task-aliases`才启用CLOSED的完整included-task来源。该显式选择进入goals摘要，新请求不能冒充旧指纹；不追溯修改旧回答。显示同页或名称相同不构成许可。已采用退货类型及五个owner绑定原样保留。
+
+**最少位置。** Runtime负责新声明、逐代选择和现有执行接线；Composition负责有限owner／上下文、旧当前值及分项采用；Handoff负责原capture中的物理选择点认证。Material的MEMBER_REVIEW Schema和Loop普通三轮无需新协议。若模块实测证明还缺消费者，先记录准确断点再设计，不能临时展开全量。
+
+**影响与验证。** 不增源码采集，不扩大第一轮包，不恢复历史大树。新增上下文仅三个已存在的准确记录及必要出处，私有授权台账不发模型；真实字节需测，不能先承诺0增量。旧请求／旧选择、原3＋1／当前共享800、正确兄弟、源身份和公开安全检查保持。先用中性跨业务夹具改primary/context输入调用真实Material和采用消费者，证明没有prior的新member能读／核／采用，错地址／重复owner／非连续来源被拒；再真实有限执行。物理选择点不同、参数顺序或页面SHA不同、同名异义均不能得到桥接证明。
+
+当前剩余真实角色上界：三新记录READ/CHECK6，必要CORRECT/CHECK6，原退货重核取得准确字段2，两原关系CORRECT/CHECK4，共18；detail新CHECK1另计，总19。范围准备资格不等于执行成功；失败／缺源／超支持字段继续如实保留。预算不足不自动新开段，不承诺一次就能effective。
+
+
+### 有限新成员实际运行后的合同缺口：先核当前记录，再授权纠正
+
+**实物与根因。** 正式ee8eeb7c…已完成8次真实Luna READ/CHECK并发布，执行／合同有效，不等于新成员通过。采购订单回答在同一问位交付ISSUE、NEEDS_SOURCE、KEEP三项；退货关系同一问位有两项ISSUE和一项NEEDS_SOURCE。实际READ提示要求恰一份MEMBER_REVIEW，输出Schema却未限制items，采用器按唯一成员规则整条隔离，连部分CHECK已接受的准确诊断也未保留。`nativeRepairMembers`真实模块探针重现：订单未成为纠正成员，退货只剩程序引文问题。此因果限于这批已定位的生产／消费合同断点，不扩称全部初始业务错答的原因。
+
+普通MEMBER CHECK仅评审实际提案，不提供完整当前definition的整记录`recordReview`。不能从订单field=null的说明中解析出uniqueness权限，也不能从退货仅定位/to的段落补造/from权限。371c的/definition/evidence/1属于真实包装路径，不是原definition内部地址；只允许在原请求、当前SHA及叶值一致时有限规范化，不使用自然语言推断字段。入库CHECK关于“接口声明连续即可关闭引文”的说法不足：实际quote在前、contextBefore却在后；页面类型引用还指向Java单元。程序七个精确连续引用诊断继续保持，不能用CHECK错答覆盖。
+
+**最薄机制。** 在现有Material／Context／Runtime中增加显式保存MEMBER READ→新当前整记录CHECK的有限分支，复用原Store、Provider和预算，不造no-op PATCH、不新增阅读器。先独立认证旧READ的真实owner／配置、完整request、raw、response、原来源及实际共享起点；原proposal、atoms、原CHECK保持。再由当前合法父认证目标完整definition及typed／normalized依赖未漂移。当前before SHA与原LOCAL锚分别保留，不能混用；return当前3b9a…不等于LOCAL45b4…。旧READ没有后来新增的替换witness，不能补写回原map。
+
+**只读当前投影。** 新CHECK由程序从准确input.records[].value.definition投影currentRecord/valueSha256、真实引用／角色回读、精确机械诊断、assertionContract与declaredUnknowns。源码只一份；当前定义小副本与完整性字段单独计量。新CHECK仍评原proposal，另核当前整记录；不填写业务后像。复用既有whole／actual-use纯能力，区分“诊断载荷及定位合法”和“当前整记录可采用”。before含真实错误时recordReview应REJECT并给准确remainingIssues；该REJECT阻止采用，不能反过来抹掉其合法诊断。合法未知进入retainedLimits，NEEDS_SOURCE不变错误权限或NO_LINK。
+
+**认证、存储与纠正。** 新诊断必须绑定准确before、CHECK raw及实际owner；剩余问题只用实际原定义内部存在的最小路径。有限accepted-subclaim回执可保存已经独立接受的准确诊断，但不能将多原子合称whole接受、从旧文字补字段、接纳被拒绝原子或把范围未知改成事实。错误独立分项继续隔离，正确兄弟及原历史保持。合法whole诊断沿原纠正Loop授权；真实CORRECT及新独立whole CHECK通过后才采用。正式Reader须重新认证原READ、新CHECK及before／after链，不能只信保存状态。
+
+**后继重复门。** 只有新显式规则、同一旧READ/CHECK/raw/before批次造成的成员多项问题，才可在准确当前后像取得完整独立whole ACCEPT后解除资格阻断。旧三项候选与raw不删；跨批次重复、身份歧义及无whole接受继续拒绝。现行membership在completeNativeRevision后仍无条件覆盖duplicate，是已核需接通的消费者，不能只修诊断输出。
+
+**条件性身份recipe。** 仅当新准确whole诊断指出/instanceLocator/uniqueness，才扩现有有限Policy，值域严格沿首Schema KNOWN_UNIQUE／NOT_UNIQUE／NOT_ESTABLISHED，锁kind／fields／scope及正确兄弟。程序不选择状态，也不把缺数据库约束自动写为NOT_UNIQUE。首轮Schema、采集、全局判同与生命周期证明不变。
+
+**先推演再派发。** 用实际旧READ的隔离副本调用Material，确认现行拒绝非PATCH currentRecord；对中性合法／闭合错误测试新投影、Schema、诊断与资格分离、before漂移、包装路径歧义、重复解除边界，再核保存／发布／新进程消费者。当前原800已占用789，尚有11；两个必要资格whole CHECK加三owner与两关系各一对纠正最低12，尚未计新适用性门或失败。先核能否复用真实合法提案和实际影响，不能为压预算乱合组；额外授权及合法预算交接须在真实派发前明确，不改旧limits或重置3／3＋1。本节为待模块推演的详细方案，不是业务修复通过。
+
+
+#### 当前成员整记录合同的具体接口与开销
+
+新显式私有选择为`nativeMemberReviewContract=current-record-with-separate-diagnostics`。正常新READ在每个固定question的位置只允许一个MEMBER_REVIEW summary；新CHECK分别返回原子核对和`recordReviews`准确目标映射。旧READ fork始终按旧真实Schema认证原proposal，即使其中有多项；不把新唯一约束反加给旧答。该合同支持同一scope多个固定question，不以当前一个问位夹具写死。
+
+模型输入的`currentRecords`按准确recordRef固定映射，只为本次主审目标生成，包含recordRef、valueSha256、指向既有`records[i].value.definition`的definitionPointer，以及必要实际引用回读／适用性、assertionContract和declaredUnknowns；不再重复发送相同definition正文。程序内部持有准确完整值用于校验，模型不得提交前像。来源正文、用途、实参及源编号仍只有原有表示，不带授权台账。每个`recordReviews[recordRef]`绑定const身份与SHA、decision、knownIssueDispositions、remainingIssues、evidence、semanticChecks及retainedLimits；问题字段路径从实际definition生成有限菜单，不加/value或/definition包装。每条诊断先核载荷／来源／定位合法，再独立判断是否可作为纠正权限；MISSING_SOURCE和明确未知另存，不充当错误后像。
+
+Material复用现有afterimage描述纯函数，但MEMBER分支直接描述当前before，不构造NATIVE_REPAIR或空PATCH。CORRECT旧currentRecord／recordReview合同和字节不变。保存MEMBER READ的新CHECK分支由Composition签发有限准备载体；Runtime只解析准确私有声明并交接。声明绑定旧READ owner／任务／配置及request／raw／response摘要、当前目标和期望before；源认证用原实际budget，派发授权用当前准确budget。Publisher和Reader继续消费已有正式五文件及程序前向重建；不新建执行框架。
+
+验收先用中性完整对象的真实新READ／独立CHECK作为合法正例，以及已验证物理闭合、引用合法但业务组成错误的隔离控制例新READ／CHECK作负例；不得用实际订单的错引阻断冒充业务语义负例。控制例不发布、不成为客户后像。真实订单／退货的当前whole CHECK另用于取得必要实际诊断。机制失败先Sol，不派连带CORRECT。新CHECK输出不反向改旧READ、旧CHECK或当前业务definition。normal新READ也须有实际出站证据，不能只证明saved分支。
+
+已通过原问位选择测试不代表此新合同通过。新合同必须先零模型验证：多问位唯一summary、旧多项proposal原件认证、definitionPointer和beforeSHA、精确typed依赖、错误包装路径、OPEN引用const、合法未知、whole REJECT仍保留合法诊断、错误来源及旧字节。随后真实角色、采用、正式发布、新JVM重开再次核对。不依赖HTML判定。
+
+开销门：不增任何采集／首轮Schema／全局任务；材料仅重用已存四份新READ及必要source。新增描述不复制definition或source，逐字段计量；预计只增目标描述、有限字段菜单和whole响应Schema，不能预先把比例写成实测。完整可见请求相对同份旧CHECK增长超过5%先定位必要性／重复，不截断业务。Java仅当前目标和必要typed上下文有界投影，不缓存祖先／全局树、不加堆；同输入记录墙钟／峰值RSS，仍4GiB。公开业务值在真实合法CORRECT采用前必须零变化。
+
+#### 已批准的剩余额度与历史／派发预算分离
+
+用户call_b4c68d8d9a024b86ad1ca93aca4c2c1d已批准本次必要根因门和原限定闭包最多20可用启动；旧800的剩余11不能再叠加。沿现有`bindAuthorizedReadingCampaign`创建单一后继授权段，保留旧limits／事件／失败，并由现有seal阻止原段新预占。授权在现在发生，不伪造历史。尚未创建后继段或调用模型。
+
+历史来源budget与当前dispatch budget分开：旧READ／CORRECT及原三轮按其当时真实cohort认证，不能把source.binding.cohortId改成child。正常新派发只扣child20。现有global stable anchor不含cohort，普通3轮仍全局不变。原第四槽descriptor／allowance保持oldcohort和原授权；若由child派发，必须通过已有授权链、全局stable锁和准确原历史，不能只放宽cohort等号。唯一slot仍原stable目录，不产生第五轮。Store继任专用接点必须区分历史ledger与实际新reservation，Reader据真实run冻结与起点核当前charge，不改旧收据。锁顺序和双JVM原／新段竞争用直接反例证明，再创建真实授权。
+
+当前结果已经来自child而原追加授权仍属于old时，Runtime仍传当前真实parent budget，不回溯重建祖先。Composition先核当前goals、精确原锚和批准目标，以原授权cohort、原始授权／gate字节SHA及原来源回执构造同一descriptor；仅通过Store既有`reopenOntologySupplementalCorrectionAllowance(descriptor)`恢复**已经登记**的token。逐目标核token与当前dispatch的直接授权继任关系，并要求当前Context binding确为该dispatch。Store token仅增加只读不可变`originalBudget()`供继续完整验证原approval、mechanism gate、原三轮及原800上限。所有目标必须同一原预算；缺注册、错误SHA、错Store、非直接child或Context不对应均拒绝。本分支只reopen，跳过原anchor／allowance登记；旧同cohort路径保持。原descriptor、source.binding和第四槽身份不改，新启动仍只计实际child。无需新声明、祖先树、预算框架或额外模型调用。直接反例与实际关系准备分别验收，不能以预算接通声称业务纠正通过。
+
+预计必要生产职责：Material（当前成员投影／Schema／诊断校验）、Composition（旧READ认证、新CHECK和诊断／采用）、Runtime（有限计划及预算交接）；条件性Policy（身份确定性有限值域）；继任预算确需在现有Store／Refiner接点分开旧授权与新计账。后两者不是新增预算框架，必须先核现有授权链和slot锁的真实行为，不能临时改limits放行。
+
+#### 当前整记录核对的机械事实与补文权限
+
+**分项失败边界。** 正式四问位核对的原答已捕获，但订单核对把1—14行的单元引用成16—18行，暴露新whole消费器未复用原atomic的局部隔离边界。引文范围、必要非空及操作授权仍严格核验；失败不能中断其他目标，也不能把该whole的模型诊断升级为纠正权限。保存该准确目标的wholeAccepted=false、有限结构原因和未采用诊断，其他目标继续按自身证据判断；独立认证的程序引用问题不因模型错引丢失。semanticChecks同样只影响该目标资格。协议、身份、前像或Schema漂移仍是硬拒绝，不将此边界扩大成任意异常吞并。恢复只认证已经保存的真实CHECK，不改raw、不重发、不制造初始报告；具体保存恢复接口须先以真实模块验证，现有消费者缺口分别记录。
+
+新MEMBER整记录核对复用repair的准确typed引用谓词：即使对象没有formula或关系端点，parentEntity等内部引用仍须唯一解析。与当前定义SHA及准确原问题匹配的未改变错引用不能由模型标为RESOLVED；source quote亦同。whole拒绝与准确diagnostic有效性分别保存。每项semanticChecks的evidence按question、target和operation重新核补文授权，不能因whole另引合法来源而放过局部越权材料。新操作生成CORRECT时清除MEMBER操作marker，旧核对凭据独立保留。
+
+当前whole资格按同一准确目标的最新已认证回执判断；相同SHA后来的REJECT／未决阻断先前ACCEPT，不能以任意历史ACCEPT放行。准确新diagnostic须实际走到原Policy／CORRECT准备，不能仅证明数组里出现了问题；有限新reason只在前向认证产生的成员中使用，原source anchor／SHA／字段权限仍核。旧READ使用冻结历史budget认证，新CHECK用真实child派发，模块验证必须覆盖跨段而非仅同段。
+
+#### 已捕获整批、未保存报告的有限恢复
+
+沿现有`savedReviewRun`另建零启动发布运行，不转换原FAILED，不补写旧报告。仅源计划为准确当前成员`READ_CHECK_ONLY`、原始计划逐值相同、无纠正决定且全部预期READ/CHECK完整时，Loop以无Provider的completed-only入口重新派生其正常报告。入口不能实例化Provider或预占预算；每项核start、raw、原答、完整实际request/sourceMap、结束状态及原child账本，缺任一就拒绝，不能回退派发。旧READ继续按原owner／800段核验，四份新CHECK按原458…owner／20段核验。Runtime仅窄开放此current+saved组合；Reader重复同一确定性认证。后继current父链遇该保存包装时使用原saved认证入口，保持真实evidenceRunId和配置，不把新发布run冒充模型owner。只调整Material、Loop、Runtime与Composition已有消费职责的有限分支，无新存储格式、模型合同或执行框架。与分项失败保护一起先做直接反例，再实际零调用发布／独立重开。
+
+发布owner与证据owner在Composition现有current交接处分别认证。`VerifiedCatalogRead`由完整Reader核上游／五文件后私有签发，consume仍绑定实际Reader、run、output及目录SHA且只能用一次；随后完整derivedView、原nativeReviewBinding加准确当前privateInputRef、sourceBasis逐值比较。由此可接受原证据的准确重新发布，不再要求发布run/config等于原回答run/config。原binding和所有taskEvidenceOwners保持证据owner，current proof继续绑定准确发布run、目录与privateInputRef；原evidenceRun/config仍保存在被完整核验的原binding及上游中，不重复增加proof字段。旧正常路径proof字节不变，不接受外部自造“已核”标记。此处是已证实的旧身份混同接点，必须有合法保存包装的后继正例和错误binding/config反例，再用正式Reader核实。
+
+#### 本次共同合同的真实验证与有限问位选择
+
+**G1尚缺的正式普通新阅读接线。** 实际源码只有保存MEMBER READ的fork会设置新marker；普通正式新READ仍走旧Schema，不能把直接PreparedRead控制例当成该入口已通过。只增加私有`nativeMemberReviewContract=current-record-with-separate-diagnostics`选择：Runtime在新初始准备、当前新READ及独立Reader重建传同一选择；缺省和旧重载为null，旧冻结保持。Composition共用一次准备器，从正式第一层或当前已认证值取得before，补齐原reference／citation谓词及真实provenance的namespaceReadable。Material新READ仅允许一条MEMBER_REVIEW，原savedNativeProposal仍按旧多提案合同认证；CORRECT不继承marker。
+
+正式采用分两条准确路径。before无旧member时，先核nativeRef和before SHA（初始为handoff/origins，当前新增为已认证parent），沿原投影保存本次真实单MEMBER行，完整raw／proposal／CHECK来源保持；以本次刚形成的准确批次保存`memberBatch`，不制造prior。before已有member时，必须具备真实current父认证及`nativeMemberWholePriorBatch`，不能退回首次路径洗掉旧重复。两种批次共用有限匹配谓词，但批次真实性与接受资格分开：before直接生效仍须KEEP、atomic ACCEPT、whole通过；合法ISSUE／whole REJECT可提供精确诊断，后续completeNativeRevision且before SHA匹配的独立CORRECT/CHECK能够关闭原问题。坏evidence继续unresolved，不授新权。`currentWholeReviewClosesMemberBatch`与`nativeRepairMembers`共同消费，不增加第三层。
+
+该接线限定Material、Composition、Runtime已有职责；不动证据采集、首轮Schema、Loop调度或发布格式。新私有选择进入goals／冻结及请求指纹，旧读写行为不变。先用初始正例、before漂移、旧重复无prior、ISSUE诊断进入原Policy的实际模块反例；再用非本系统COUNT(*)已有完整调用链，走正式首轮capture、新READ/CHECK、SOURCE_EXPRESSION纠正、独立CHECK、Publisher与fresh Reader。中性测试Provider只验证工程，不冒充新Luna；已完成的真实正反控制不因此重发。实际模型输入增量、来源与旧请求守恒另核；无重复definition／source正文，无新大树缓存。
+
+最小机制门使用两次新READ及两次独立CHECK。错误控制例仅由既有G2准确policy、前像和有据引文替换程序生成数量×数量，不进入客户采用；正例复用中性完整对象源码。冻结前必须走连续引文和完整引用谓词，并在隔离Store验证完整调用合同；模拟结果不能冒充真实门。真实门的标签只供筛选，须另核模型是否准确指出数量替代单价，不能凭任意拒绝放行；附带说明判断不自动成为客户改权。
+
+后继统一使用同一whole合同核原G5四个问位：原三个依赖及原关系，不为旧wrapper字段单写业务修复。它们均已有真实READ，增加四次独立当前CHECK、不新增READ、不扩大业务范围。原两问位准备82d0a…保留为QUEUED／未执行的历史准备，不能冒称已消费；另冻四问位计划，仍扣同一个20槽后继。角色上界为机制4、whole4、条件owner纠正核对6、条件原关系纠正核对4，共18，余2仅作失败余量，不重置稳定目标历史。准确预读决定足够时少调用；缺文或额外根因另据实际差集处理。
+
+#### 引文字面事实与业务支持的职责边界（待直接验证）
+
+真实d02…输入反查已经排除程序行号漂移：订单CORRECT的d222 L208确为名称，CHECK读同SHA正文仍误称另一字段；出库CORRECT的60ad L304确为闭括号，旧quote实际在L467。两者不能合写成坐标漂移，也没有对照证明包大小是原因。新算法限定现有Material/Policy的引用修复，采集、首轮Schema和原Policy wire不变；以新的私有`citation-grounded-actual-use`选择冻结，不改变旧strategy请求。
+
+Policy增加一个内部纯计算接点：核当前前像及允许citation叶，用原citation认证逐单元SHA/范围，只在已许可且实发正文枚举旧quote的全部连续位置，仅允许原CRLF归一。Material为每个位置生成包含它的有限范围Schema（start介于unitStart与匹配起点，end介于匹配终点与unitEnd），保留合法宽引文和重复位置。零匹配沿用原合同，不造候选，不把缩进差异当源码不存在。CHECK准备和共同消费重算同一谓词，不只检查模型Schema。
+
+CHECK继续由程序合成唯一currentRecord，不增加第二份源码或后像。原问题与currentCitationDiagnostics/前像准确绑定的旧引文连续性由程序重算knownIssueDispositions常量。仅全changes为获准citation叶的atom，把atomic层改为程序机械校验结果；该常量不作业务采用。whole `recordReview`、结构semanticChecks及未知限制仍由独立Luna核对。已认证citation字面子树不再作为模型错误位置；支持不足须落到实际meaning/职责/动作/条件等主张。REJECT必须有至少一项合法语义问题；不得改写旧误拒为ACCEPT。缺见证、混合业务PATCH不自动关闭问题或扩大修改权限。
+
+验证先固定真实c20a/C4/0ab/9665摘要；证明正确坐标/后像守恒、旧误拒在新合同拒绝、304在Provider前拒绝、1—6宽引文及零匹配仍可用、来源漂移拒绝、合法业务REJECT仍不采用。再用最小真实Luna正反控制验证新职责，才继续出库及原采购/退货目标。新策略不修改旧ledger、三轮及额外许可；所需追加启动单独绑定准确授权，不因模型误拒自动重发。
+
+G1正式首层capture纵切发现同一配置接线的更早前置：handoff已有businessUses时，旧goal builder在Runtime随后设置readingRepresentation之前就eager验证，错误按旧三字段context拒绝。有限重载把准确readingRepresentation在builder首次验证前传入；原三参重载默认null。Runtime初始/continue/additional与Composition重建同样透传，最终goalJSON与原后置设置结果相同，不放宽context字段、不过滤用途、不改采集。实际neutral日志`initial-source-preparation-probe.log`为直接失败证据，修复后复验同一正式首层产物；不得靠去掉businessUses通过。
+
+独立源码复查边界：当前引文策略不保证消灭所有模型误拒。citation字面子树已从新问题菜单移除，但含语义字段的父容器仍可定位，模型可能把错误字面理由误挂其上；甚至收窄到叶，仍可能在meaning给出错误业务理由。该只读反例尚非本次新Luna实际行为，且不会导致错误采用。先观察已冻结真实正例，不在每个可能的误拒上继续扩Schema、版本或模型调用；若真实门失败，回Sol按实际raw诊断。不能把该边界写成“任何字面误拒均已被程序彻底禁止”。重复quote扫描属于本地额外工作，不是新增历史恢复；尚未单独量化CPU收益。
+
+#### 引文事实合同的传输验收边界
+
+结构见证、真实业务正反例和传输成功分别验收。新CHECK在Provider无回答时，不视为语义拒绝，不触发业务PATCH。两次同指纹失败后，先零模型比较实际合同，再用一次完整旧合同控制定位新旧差集，不逐字段改Schema试发。已确认本地`maxOutputBytes`不是远端`max_output_tokens`；缺远端实际限制或请求ID时，不作输入超长的因果断言。控制回答不进入正式采用，原答与失败原件保持。
+
+完整旧C4传输控制实际取得新Luna回答，机械引文问题均标RESOLVED，但以业务支持不足拒绝`/behavior/0/evidence/0`。实发材料已有前端保存按钮／mixin／info与rows组装、Controller保存、Service头写入及明细写入；当前所选type/subType两行只证明分类，不单独证明保存结果。故此例不是源码材料缺失，不应新增采集或重做READ；连续引用按各代码单元分别成立，不能要求同一片段同时包含前后端。修改分支的完整实现未核到，不顺带宣称完整覆盖更新。
+
+此实际输入和原答也证实职责保护不能扩大：字面连续性已核，不等于引用足以支持业务主张；禁止整个evidence叶作为问题位置、强制atomic层业务ACCEPT会阻断真实的支持不足诊断。下一设计必须允许同一引文槽报告业务支持不足，同时保留程序负责坐标／连续性，不让模型自由否定已认证字面事实。该职责缺陷有证据；它是否造成远端incomplete仍未证明，不能混为一个因果结论。
+
+#### 引文位置与业务支持分离的有限修正
+
+新私有策略`citation-location-and-business-support`保留旧策略的准确读法。只接现有Material、Loop、Composition及Runtime策略选择，不改采集、首轮Schema、Store/Provider、公共发布格式和模板。
+
+- 输入：准确前像、现有许可citationUnits及本次真实PATCH。程序生成连续位置事实；不生成业务后像。CORRECT仍只能选择原许可连续范围，但旧quote存在不代表必须沿用其业务出处，不再强迫新依据包含旧文字。
+- 模型输出：atomic和whole分别核PATCH支持与整条记录；不强制atomic ACCEPT，不要求复述程序已经计算的引文问题状态；既有reference／summary的冻结const规则保持，本次不宣称移出了所有机械检查。原evidence槽可定位业务支持不足、主张矛盾或范围未证；不开放模型重新判坐标／连续性的错误类别。业务REJECT不自动产生“缺源码”结论。
+- 程序消费：`parseScopedLive`和原答认证继续返回原始模型值，与raw逐值相等。新增有限派生消费视图，仅在raw认证后将准确机械问题状态合入recordReview；不改变模型的atomic／whole decision、reason、业务问题及证据。采用回执区分程序引文状态与模型判断，独立重开重新计算，不信保存标志。
+- 权限：业务支持不足只能沿既有许可位置重新选择依据，不扩大source／字段／轮次。正确位置不代表充分支持，缺少完整业务证据仍保候选。旧引用自身如有错误仍留历史。
+
+先用中性直接反例验证旧quote与更充分新依据可位于同一原授权菜单不同位置；同一引文槽真实支持不足可拒绝且保留；伪造程序引文状态、越界、错source、错前像均拒绝。再调用实际保存消费者，确认raw不变、派生机械状态可闭合，但业务REJECT仍不能采用；旧请求指纹及字节不变。通过后才做最小真实Luna正反例和原范围业务闭环。上下文新增只有少量职责说明，正文／范围不增长；不新增历史读取或大树常驻，实际字节和正式内存仍实测。

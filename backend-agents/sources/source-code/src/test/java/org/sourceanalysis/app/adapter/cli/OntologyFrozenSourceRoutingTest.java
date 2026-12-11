@@ -15,14 +15,32 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.sourceanalysis.app.analysis.knowledge.OntologyPublicationSupport;
+import org.sourceanalysis.app.analysis.knowledge.OntologyVerifiedScopedSelection;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyEvidenceCorpus;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyMaterialInput;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyProfile;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyTaskPlanner;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseKind;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseMaterials;
+import org.sourceanalysis.app.analysis.interpretation.ontology.UseTaskManifest;
+import org.sourceanalysis.app.artifact.AnalysisRunId;
 import org.sourceanalysis.app.artifact.ArtifactId;
 import org.sourceanalysis.app.artifact.ArtifactReference;
 import org.sourceanalysis.app.artifact.CanonicalJsonCodec;
+import org.sourceanalysis.app.artifact.ModulePublicationReference;
+import org.sourceanalysis.app.artifact.RunStoreBootstrap;
 import org.sourceanalysis.app.artifact.Sha256Digest;
+import org.sourceanalysis.app.runtime.AnalysisRunLifecycleState;
+import org.sourceanalysis.app.runtime.AnalysisRunOutput;
+import org.sourceanalysis.app.runtime.AnalysisRunRequest;
+import org.sourceanalysis.app.runtime.OntologyRunInputs;
+import org.sourceanalysis.app.runtime.OntologyRunOutput;
+import org.sourceanalysis.app.runtime.SelectedSourceBasis;
 
 /** Metadata identity and streaming checks, not complete frozen-contract/source authorization. */
 class OntologyFrozenSourceRoutingTest {
@@ -35,6 +53,17 @@ class OntologyFrozenSourceRoutingTest {
           Sha256Digest.parse("b".repeat(64)));
   @TempDir Path temporaryDirectory;
   private int fixtureNumber;
+
+  @Test void retainsTheExactModelProtocolAndValidationRuleForIndependentSchemaAuthentication() throws Exception {
+    ObjectNode wire = separatedProjectionFixture();
+    String protocol = "urn:sourceanalysis:ontology-reference-selected-endpoints-with-quotes";
+    ((ObjectNode) wire.path("orchestration")).put("modelProtocol", protocol);
+    ((ObjectNode) wire.path("firstLayerRules")).put("validationPolicy", "ontology-use-validation-with-distinct-record-issues");
+    Fixture saved = saveCanonical(wire);
+    Object projection = OntologyFrozenSourceRouting.read(saved.journal(), saved.reference()).projection().orElseThrow();
+    assertThat(value(projection, "modelProtocol")).isEqualTo(protocol);
+    assertThat(value(projection, "validationPolicy")).isEqualTo("ontology-use-validation-with-distinct-record-issues");
+  }
 
   @Test
   void streamsLargeUnselectedTreesAndReturnsOnlySmallDefensiveMetadata() throws Exception {
@@ -263,6 +292,176 @@ class OntologyFrozenSourceRoutingTest {
             OntologyFrozenSourceRouting.read(savedLegacy.journal(), savedLegacy.reference())
                 .projection())
         .isEmpty();
+  }
+
+  @Test
+  void recognizesSharedBodySourceRulesWithOnlyRoutingMetadata() throws Exception {
+    ObjectNode wire = v30ProjectionFixture().put("schemaVersion",
+        "ontology-execution-scoped-use-readings-with-shared-source-bodies");
+    wire.putObject("firstLayerRules").put("materialProjection", "ontology-use-material-projection-v2")
+        .put("validationPolicy", "ontology-use-validation-v2");
+    ((ObjectNode) wire.path("useExecution")).putObject("useManifest")
+        .put("schemaVersion", "ontology-use-shared-manifest-reference")
+        .put("storageSha256", "e".repeat(64));
+    Fixture saved = saveCanonical(wire);
+    var result = OntologyFrozenSourceRouting.read(saved.journal(), saved.reference());
+    assertThat(result.projection()).isPresent();
+    assertThat(result.selectedMetadataBytes()).isLessThan(4096);
+    try (var files = Files.list(saved.file().getParent())) {
+      assertThat(files.count()).isEqualTo(1);
+    }
+  }
+
+  @Test
+  void recognizesAuthorizedCampaignSourceRulesWithoutOpeningTheBudgetJournal() throws Exception {
+    ObjectNode wire = v30ProjectionFixture().put("schemaVersion", "ontology-execution-source-bound-authorized-campaign");
+    wire.putObject("firstLayerRules").put("materialProjection", "ontology-use-material-projection-v2")
+        .put("validationPolicy", "ontology-use-validation-v2");
+    wire.putObject("readingCampaign").put("fixture", "metadata-only-not-dispatch-authority");
+    Fixture saved = saveCanonical(wire);
+    var result = OntologyFrozenSourceRouting.read(saved.journal(), saved.reference());
+    assertThat(result.schemaVersion()).isEqualTo("ontology-execution-source-bound-authorized-campaign");
+    assertThat(result.projection()).isPresent();
+    assertThat(result.selectedMetadataBytes()).isLessThan(4096);
+    var unsupported = wire.deepCopy().put("schemaVersion", "model-job-execution-config-v38");
+    assertRejected(saveCanonical(unsupported));
+  }
+
+  @Test
+  void separatedModelMetadataKeepsOldAndNewRulesInTheirOwnFormats() throws Exception {
+    String separated = "ontology-execution-scoped-use-readings-with-separated-model-evidence";
+    String shared = "ontology-execution-scoped-use-readings-with-shared-source-bodies";
+    String readingRule = "ontology-model-reading-with-shared-navigation";
+    ObjectNode wire = v30ProjectionFixture().put("schemaVersion", separated);
+    wire.putObject("firstLayerRules")
+        .put("materialProjection", "ontology-use-material-projection-v2")
+        .put("validationPolicy", "ontology-use-validation-v2");
+    ((ObjectNode) wire.path("modelEvidenceProjection")).put("ruleVersion", readingRule);
+    ((ObjectNode) wire.path("useExecution")).putObject("resourceDigests")
+        .put("compactReadingCommonSha256", compactReadingResourceSha256());
+    // Frozen configurations are persisted in canonical order; the routing-only scanner relies on it.
+    Fixture saved = saveCanonical(wire);
+    var metadata = OntologyFrozenSourceRouting.read(saved.journal(), saved.reference());
+    assertThat(metadata.schemaVersion()).isEqualTo(separated);
+    assertThat(metadata.projection().orElseThrow().rule().path("ruleVersion").asText())
+        .isEqualTo(readingRule);
+    assertThat(metadata.verifiedBytes()).isEqualTo(Files.size(saved.file()));
+
+    ObjectNode oldShared = wire.deepCopy().put("schemaVersion", shared);
+    ((ObjectNode) oldShared.path("useExecution")).remove("resourceDigests");
+    assertRejected(saveCanonical(oldShared));
+    ((ObjectNode) oldShared.path("modelEvidenceProjection"))
+        .put("ruleVersion", "ontology-model-evidence-projection-v1");
+    Fixture old = saveCanonical(oldShared);
+    assertThat(OntologyFrozenSourceRouting.read(old.journal(), old.reference())
+        .projection().orElseThrow().rule().path("ruleVersion").asText())
+        .isEqualTo("ontology-model-evidence-projection-v1");
+    assertRejected(saveCanonical(oldShared.put("schemaVersion", separated)));
+    ((ObjectNode) wire.path("modelEvidenceProjection")).put("ruleVersion", "unknown-rule");
+    assertRejected(saveCanonical(wire));
+  }
+
+  @Test
+  void separatedProjectionMetadataRequiresItsCompactReadingResourceDigest() throws Exception {
+    ObjectNode wire = separatedProjectionFixture();
+    Fixture valid = saveCanonical(wire);
+    assertThat(OntologyFrozenSourceRouting.read(valid.journal(), valid.reference()).projection()).isPresent();
+
+    // Each negative is independently persisted and content-addressed, so rejection must reach metadata validation.
+    for (Consumer<ObjectNode> mutation : List.<Consumer<ObjectNode>>of(
+        root -> ((ObjectNode) root.path("useExecution")).remove("resourceDigests"),
+        root -> ((ObjectNode) root.at("/useExecution/resourceDigests")).remove("compactReadingCommonSha256"),
+        root -> ((ObjectNode) root.at("/useExecution/resourceDigests")).putNull("compactReadingCommonSha256"),
+        root -> ((ObjectNode) root.at("/useExecution/resourceDigests")).put("compactReadingCommonSha256", 7),
+        root -> ((ObjectNode) root.at("/useExecution/resourceDigests")).put("compactReadingCommonSha256", "not-a-sha"))) {
+      ObjectNode invalid = wire.deepCopy();
+      mutation.accept(invalid);
+      assertRejected(saveCanonical(invalid));
+    }
+    Object projection = OntologyFrozenSourceRouting.read(valid.journal(), valid.reference()).projection().orElseThrow();
+    assertThat(value(projection, "compactReadingCommonSha256")).isEqualTo(compactReadingResourceSha256());
+  }
+
+  @Test
+  void independentProjectionCallbackRejectsAnIncorrectCurrentCompactResourceDigest() throws Exception {
+    verifyProjectionResourceThroughFinishedRun(compactReadingResourceSha256());
+    assertThatThrownBy(() -> verifyProjectionResourceThroughFinishedRun("0".repeat(64)))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /** Minimal persisted callback fixture, not full source/Provider authorization or frozen reprepare. */
+  private void verifyProjectionResourceThroughFinishedRun(String declaredDigest) throws Exception {
+    Class<?> fixtures = Class.forName(
+        "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseTestFixture");
+    Object fixture = invokeFixture(fixtures.getDeclaredMethod("p03Scoped"), null);
+    var corpus = (OntologyEvidenceCorpus) value(fixture, "corpus");
+    var materials = (OntologyUseMaterials) value(fixture, "materials");
+    Class<?> plannerTest = Class.forName(
+        "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseTaskPlannerTest");
+    var profile = (OntologyProfile) invokeFixture(plannerTest.getDeclaredMethod("profile"), null);
+    UseTaskManifest manifest = OntologyTaskPlanner.planUses(corpus, materials, profile);
+    List<String> refs = manifest.tasks().stream().map(UseTaskManifest.Task::taskRef).sorted().toList();
+    Class<?> inputFixture = Class.forName(
+        "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyT09T11Fixture");
+    var materialInput = (OntologyMaterialInput) invokeFixture(
+        inputFixture.getDeclaredMethod("materialInput"), null);
+    SelectedSourceBasis basis = materialInput.independentlySelectedBasis();
+    String receipt = "d".repeat(64);
+    ObjectNode wire = separatedProjectionFixture();
+    ((ObjectNode) wire.at("/useExecution/resourceDigests"))
+        .put("compactReadingCommonSha256", declaredDigest);
+    Method basisNode = OntologyConfiguredRuntime.class.getDeclaredMethod("sourceBasisNode", SelectedSourceBasis.class);
+    wire.set("sourceBasis", (ObjectNode) invokeFixture(basisNode, null, basis));
+    ObjectNode selected = (ObjectNode) wire.path("selectedScope");
+    refs.forEach(selected.putArray("taskRefs")::add);
+    ((ObjectNode) wire.at("/orchestration/identity"))
+        .put("sourceKey", manifest.sourceKey()).put("materialFingerprint", manifest.materialFingerprint())
+        .put("useManifestSha256", manifest.canonicalSha256()).put("scopeReceiptSha256", receipt);
+    Fixture saved = saveCanonical(wire);
+    // The frozen reference authenticates each complete document, including a syntactically valid wrong digest.
+    assertThat(digest(saved.file())).isEqualTo(saved.reference().sha256().value());
+    var inputs = new OntologyRunInputs(OntologyRunInputs.Operation.SINGLE, materialInput, null, null,
+        profile, manifest.oldManifestFingerprint(), Set.copyOf(refs), null, saved.reference(),
+        new OntologyRunInputs.ScopedSelection("FRONTEND_REGISTERED", receipt, OntologyUseKind.LOCAL, List.of()));
+    try (var store = RunStoreBootstrap.openForTest(Files.createDirectories(saved.journal().resolve("store")))) {
+      var queued = RunStoreBootstrap.queueAnalysisRun(store, AnalysisRunRequest.ontology(inputs, basis));
+      AnalysisRunId run = queued.runId();
+      var checkpoint = (ModulePublicationReference) invokeFixture(
+          inputFixture.getDeclaredMethod("singleCheckpoint", AnalysisRunId.class), null, run);
+      RunStoreBootstrap.transitionAnalysisRun(store, run, AnalysisRunLifecycleState.QUEUED, AnalysisRunLifecycleState.RUNNING);
+      RunStoreBootstrap.recordAnalysisRunOutput(store, run, AnalysisRunOutput.ontology(new OntologyRunOutput(
+          OntologyRunOutput.Kind.ONTOLOGY_SCOPED_SINGLE, checkpoint, null, materialInput.step05Reference(),
+          basis, manifest.oldManifestFingerprint(), true, true, true, "CANDIDATE_UNREVIEWED")));
+      RunStoreBootstrap.transitionAnalysisRun(store, run, AnalysisRunLifecycleState.RUNNING, AnalysisRunLifecycleState.FINISHED);
+      // Common prompt identity must be checked even when this reader stage has no saved outcome to expand.
+      OntologyConfiguredRuntime.scopedProjectionVerifier(store, saved.journal()).verify(checkpoint, basis,
+          manifest, new OntologyVerifiedScopedSelection(receipt, refs, List.of(), OntologyUseKind.LOCAL), List.of());
+    }
+  }
+
+  private static Object invokeFixture(Method method, Object target, Object... arguments) throws Exception {
+    method.setAccessible(true);
+    return method.invoke(target, arguments);
+  }
+
+  private ObjectNode separatedProjectionFixture() throws Exception {
+    ObjectNode wire = v30ProjectionFixture().put("schemaVersion",
+        "ontology-execution-scoped-use-readings-with-separated-model-evidence");
+    wire.putObject("firstLayerRules").put("materialProjection", "ontology-use-material-projection-v2")
+        .put("validationPolicy", "ontology-use-validation-v2");
+    ((ObjectNode) wire.path("modelEvidenceProjection"))
+        .put("ruleVersion", "ontology-model-reading-with-shared-navigation");
+    ((ObjectNode) wire.path("useExecution")).putObject("resourceDigests")
+        .put("compactReadingCommonSha256", compactReadingResourceSha256());
+    return wire;
+  }
+
+  private static String compactReadingResourceSha256() throws Exception {
+    try (InputStream input = OntologyFrozenSourceRoutingTest.class.getResourceAsStream(
+        "/prompts/evidence-ontology/compact-reading/common.zh.txt")) {
+      if (input == null) throw new AssertionError("compact reading resource is missing");
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input.readAllBytes()));
+    }
   }
 
   @Test

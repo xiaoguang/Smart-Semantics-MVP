@@ -25,6 +25,8 @@
 
 ## 阅读顺序与交付准则
 
+本轮 C2／C3 的当前生产设计见[已保存范围续接与累计发布](saved-scope-continuation.md)。正常档真实旧件、同名切片、完整目录优先及实际容量已在其中区分。既有公开读取和历史运行状态继续适用。
+
 1. [材料投影](material-projection.md)：保证模型实际看见完整方法与XML条件，短ref和技术原件各自有明确职责。
 2. [大材料阅读](large-material-reading.md)：全范围导航分页、补读和独立slice；没有无限“摘要再摘要”。
 3. [接入与版本](integration-contracts.md)：明确新旧来源、M11和下游，不以M10伪装Step05。

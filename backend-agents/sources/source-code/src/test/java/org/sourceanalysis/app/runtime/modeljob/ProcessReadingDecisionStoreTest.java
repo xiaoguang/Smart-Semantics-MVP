@@ -133,6 +133,31 @@ class ProcessReadingDecisionStoreTest {
   }
 
   @Test
+  void exactNewProcessRolesAllowOnlyTheirOwnPrivatePhase() throws IOException {
+    AnalysisRunId run = runId('e');
+    String fingerprint = "e".repeat(64);
+    var roles = java.util.Map.of(
+        "process-global-assessment", "PROCESS_GLOBAL_ASSESSMENT",
+        "process-candidate-material", "PROCESS_CANDIDATE_MATERIAL",
+        "process-bounded-reading-check", "PROCESS_BOUNDED_READING_CHECK");
+    for (var role : roles.entrySet()) {
+      var stage = store(run, role.getKey());
+      ObjectNode decision = completeDecision(run, role.getKey(), "accepted", fingerprint)
+          .put("schemaVersion", "process-reading-decision-v2").put("producerVersion", "v4")
+          .put("taskKind", role.getValue());
+      stage.writeDecision("accepted", decision);
+      assertThat(stage.readCompletedDecision("accepted", fingerprint, QUOTA_SCOPE, IDENTITY))
+          .contains(decision);
+      ObjectNode invalid = decision.deepCopy().put("jobKey", "wrong-phase")
+          .put("taskKind", roles.values().stream().filter(value -> !value.equals(role.getValue()))
+              .findFirst().orElseThrow());
+      stage.writeDecision("wrong-phase", invalid);
+      assertThatThrownBy(() -> stage.readCompletedDecision("wrong-phase", fingerprint, QUOTA_SCOPE, IDENTITY))
+          .hasMessageContaining("MODEL_JOB_RESULT_INVALID");
+    }
+  }
+
+  @Test
   void reopensCompleteLegacyCatalogPairWithoutNewDecisionFingerprintAndRejectsIncompleteOrCorrupt()
       throws IOException {
     AnalysisRunId run = runId('d');

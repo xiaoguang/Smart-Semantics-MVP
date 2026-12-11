@@ -98,6 +98,11 @@ public final class VerifiedJavaProject {
     return classpath.stream().map(ApprovedClasspathEntry::path).toList();
   }
 
+  /** Ordered content identities captured by this project, without reopening the JARs. */
+  public List<String> orderedClasspathSha256() {
+    return classpath.stream().map(ApprovedClasspathEntry::sha256).toList();
+  }
+
   public String sourceLevel() {
     return sourceLevel;
   }

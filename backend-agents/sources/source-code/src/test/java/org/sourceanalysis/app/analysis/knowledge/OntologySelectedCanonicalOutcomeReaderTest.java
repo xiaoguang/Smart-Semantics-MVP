@@ -48,6 +48,40 @@ class OntologySelectedCanonicalOutcomeReaderTest {
   }
 
   @Test
+  void acceptsExplicitLocalHeaderAndPreservesContractInvalidResponse() throws Exception {
+    try (Fixture f = install(false, d -> d.results.get(0).withObject("/context").put("readingKind", "LOCAL"))) {
+      var selected = outcomes(open(f, Set.of("local-a", "local-c")));
+      assertThat(selected.keySet()).containsExactlyInAnyOrder("local-a", "local-c");
+      assertThat(selected.get("local-a").contractComplete()).isFalse();
+      assertThat(selected.get("local-a").response()).isPresent();
+    }
+  }
+
+  @Test
+  void rejectsNonLocalOrMalformedReadingKindInLocalHeader() throws Exception {
+    for (String kind : List.of("REFERENCE", "COMPUTATION", "BUSINESS_BINDING", "", "local")) {
+      try (Fixture f = install(false, d -> d.results.get(0).withObject("/context").put("readingKind", kind))) {
+        assertThatThrownBy(() -> open(f, Set.of("local-a"))).isInstanceOf(IllegalArgumentException.class);
+      }
+    }
+    for (boolean bool : List.of(false, true)) {
+      try (Fixture f = install(false, d -> d.results.get(0).withObject("/context").put("readingKind", bool))) {
+        assertThatThrownBy(() -> open(f, Set.of("local-a"))).isInstanceOf(IllegalArgumentException.class);
+      }
+    }
+  }
+
+  @Test
+  void rejectsPrerequisitesInLocalHeader() throws Exception {
+    try (Fixture f = install(false, d -> {
+      d.results.get(0).withObject("/context").put("readingKind", "LOCAL");
+      d.results.get(0).withObject("/context").putArray("prerequisiteRuns").add("analysis-run:" + "1".repeat(64));
+    })) {
+      assertThatThrownBy(() -> open(f, Set.of("local-a"))).isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
   @SuppressWarnings("unchecked")
   void bindsPairOutcomeToItsSeparateSourceMapAndCountsAllFourPayloadPasses() throws Exception {
     try (Fixture f = install(true, d -> {})) {
@@ -97,6 +131,49 @@ class OntologySelectedCanonicalOutcomeReaderTest {
   }
 
   @Test
+  void readsIndependentComputationHeadersActuallyWrittenByPublisher() throws Exception {
+    for (boolean explicit : List.of(false, true)) {
+      try (Fixture f = install(true, d -> standaloneComputation(d, explicit))) {
+        assertThat(outcomes(open(f, Set.of("reference-a"))).get("reference-a").kind().name())
+            .isEqualTo("COMPUTATION");
+      }
+    }
+  }
+
+  @Test
+  void rejectsReferenceRowsInIndependentComputationHeaderAndAsymmetricStageHeaders() throws Exception {
+    try (Fixture f = install(true, d -> {
+      d.results.get(0).withObject("/context").remove(List.of("stageKinds", "stageProfile"));
+      d.maps.get(0).withObject("/context").remove(List.of("stageKinds", "stageProfile", "stageTaskRefsSha256"));
+    })) {
+      assertThatThrownBy(() -> open(f, Set.of("reference-a"))).isInstanceOf(IllegalArgumentException.class);
+    }
+    try (Fixture f = install(true, d -> d.results.get(0).withObject("/context")
+        .remove(List.of("stageKinds", "stageProfile")))) {
+      assertThatThrownBy(() -> open(f, Set.of("reference-a"))).isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  private static void standaloneComputation(Data d, boolean explicit) {
+    for (ObjectNode header : List.of(d.results.get(0), d.maps.get(0))) {
+      ObjectNode context = header.withObject("/context");
+      context.remove(List.of("stageKinds", "stageProfile", "stageTaskRefsSha256"));
+      if (explicit) context.put("readingKind", "COMPUTATION");
+    }
+    for (int i = 1; i < d.results.size(); i++) {
+      ObjectNode row = d.results.get(i), outcome = row.withObject("/outcome");
+      outcome.put("kind", "COMPUTATION");
+      ObjectNode response = outcome.withObject("/response");
+      response.put("kind", "COMPUTATION");
+      ObjectNode schema = outcome.withObject("/outputSchema");
+      schema.put("$id", "urn:sourceanalysis:ontology-computation-response-v1");
+      schema.withObject("/properties/kind").put("const", "COMPUTATION");
+      outcome.put("responseFingerprint", hash(response));
+      row.put("outcomeSha256", hash(outcome));
+    }
+  }
+
+  @Test
   void readsSelectedPairBesideNativeBlockedAndPreparedProviderFailedRows() throws Exception {
     try (Fixture f =
         install(
@@ -131,6 +208,33 @@ class OntologySelectedCanonicalOutcomeReaderTest {
         assertThatThrownBy(() -> open(f, Set.of("reference-a")))
             .isInstanceOf(IllegalArgumentException.class);
       }
+    }
+  }
+
+  @Test void nativeHistoryKeepsAuthenticatedFailedDispositionsWithoutInventingSourceMaps() throws Exception {
+    for (boolean pair : List.of(false, true)) {
+      try (Fixture f = install(pair, d -> failedOutcome(d, 2, "BLOCKED_BY_DEPENDENCY", true))) {
+        String ref = pair ? "reference-b" : "local-b";
+        var method = OntologySelectedCanonicalOutcomeReader.class.getMethod("openWithFailedDispositions",
+            CanonicalModuleArtifactStore.class, ModulePublicationReference.class, Set.class, String.class, String.class);
+        Object result = method.invoke(null, f.guard, f.reference, Set.of(ref), SOURCE, SCOPE);
+        var failed = outcomes(result).get(ref);
+        assertThat(failed.response()).isEmpty();
+        assertThat(failed.sourceMap()).isNull();
+        assertThat(failed.contractComplete()).isFalse();
+        assertThat(OntologyNativeReadingHandoff.selectRecords((OntologySelectedCanonicalOutcomeReader.VerifiedSelection)result)
+            .path("tasks").get(0).path("disposition").asText()).isEqualTo("NO_PARSED_RESPONSE");
+        assertThatThrownBy(() -> open(f, Set.of(ref))).isInstanceOf(IllegalArgumentException.class);
+      }
+    }
+  }
+
+  @Test void nativeHistoryRejectsAClaimedSuccessWithoutSourceOrAnswer() throws Exception {
+    try (Fixture f = install(true, d -> failedOutcome(d, 2, "SUCCEEDED", true))) {
+      var method = OntologySelectedCanonicalOutcomeReader.class.getMethod("openWithFailedDispositions",
+          CanonicalModuleArtifactStore.class, ModulePublicationReference.class, Set.class, String.class, String.class);
+      assertThatThrownBy(() -> method.invoke(null, f.guard, f.reference, Set.of("reference-b"), SOURCE, SCOPE))
+          .hasCauseInstanceOf(IllegalArgumentException.class);
     }
   }
 
@@ -358,8 +462,8 @@ class OntologySelectedCanonicalOutcomeReaderTest {
               "ontology-use-source-map-v2",
               d.maps));
     } else {
-      ObjectNode manifest = object().put("schemaVersion", "ontology-use-task-manifest-v2");
-      manifest.putArray("tasks");
+      ObjectNode manifest = d.manifest == null ? object().put("schemaVersion", "ontology-use-task-manifest-v2") : d.manifest.deepCopy();
+      if (d.manifest == null) manifest.putArray("tasks");
       payloads.add(
           OntologyPublicationSupport.standalonePayload(
               store,
@@ -409,6 +513,7 @@ class OntologySelectedCanonicalOutcomeReaderTest {
   private static final class Data {
     final String type;
     final List<ObjectNode> results = new ArrayList<>(), maps = new ArrayList<>();
+    ObjectNode manifest;
 
     Data(boolean pair) {
       type =

@@ -149,10 +149,10 @@ public final class ActivityExplanationCheckpointPublisher {
     Objects.requireNonNull(materials, "Step05 materials");
     packetCompletion = List.copyOf(Objects.requireNonNull(packetCompletion, "packet completion"));
     if (materialCheckpoint.address().analysisStepKey() != AnalysisStepKey.BUSINESS_FLOWS
-        || !materialCheckpoint
-            .address()
-            .runId()
-            .equals(materials.header().sourceInventory().publication().address().runId())) {
+        || (!materialCheckpoint.address().runId()
+                .equals(materials.header().sourceInventory().publication().address().runId())
+            && !new org.sourceanalysis.app.analysis.material.publish.CodeReadingMaterialReader(steps)
+                .reopen(materialCheckpoint).equals(materials))) {
       throw new IllegalArgumentException("ACTIVITY_STEP05_SOURCE_MISMATCH");
     }
     ReopenedAnalysisStepPublication source = steps.reopen(materialCheckpoint);

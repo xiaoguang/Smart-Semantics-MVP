@@ -90,7 +90,8 @@ public final class OntologyUsePrerequisites {
           || !supplied.response().canonicalJson().equals(actual.response().canonicalJson())
           || !OntologyUseJobOutcome.sameCanonical(supplied.diagnostics(), actual.diagnostics())
           || !new HashSet<>(supplied.validReferences()).equals(new HashSet<>(actual.validReferences()))
-          || !Set.of("urn:sourceanalysis:ontology-reference-response-v2", "urn:sourceanalysis:ontology-reference-response-v3").contains(actual.response().schemaVersion())
+          || !("urn:sourceanalysis:ontology-reference-response-v2".equals(actual.response().schemaVersion())
+              || OntologyUseResponse.hasProgramResolvedEndpoints(actual.response().schemaVersion()))
           || !outcome.responseFingerprint().equals(OntologyUseJobOutcome.sha(actual.response().canonicalJson().copyToByteArray()))) {
         throw new IllegalArgumentException("REFERENCE_ENDPOINT_PROOF_INVALID: outcome snapshot mismatch");
       }
@@ -107,8 +108,8 @@ public final class OntologyUsePrerequisites {
       String sourceMapSha = OntologyUseJobOutcome.sha(new CanonicalJsonCodec().encodeCanonical(sourceMap).copyToByteArray());
       ReferenceEndpointProof proof = new ReferenceEndpointProof(sourceMap.path("sourceKey").asText(),
           outcome.inputFingerprint(), outcome.responseFingerprint(), sourceMapSha, entities, endpoints,
-          "urn:sourceanalysis:ontology-reference-response-v3".equals(actual.response().schemaVersion())
-              ? OntologyUseResponse.resolveReferenceV3(actual.response(), sourceMap) : null, sourceMap);
+          OntologyUseResponse.hasProgramResolvedEndpoints(actual.response().schemaVersion())
+              ? OntologyUseResponse.resolveReferenceEndpoints(actual.response(), sourceMap) : null, sourceMap);
       if (proofs.putIfAbsent(outcome.taskRef(), proof) != null) {
         throw new IllegalArgumentException("REFERENCE_ENDPOINT_PROOF_INVALID: duplicate outcome");
       }
@@ -148,14 +149,15 @@ public final class OntologyUsePrerequisites {
         Set<JsonNode> suppliedRefs = new HashSet<>();
         supplied.validReferences().forEach(reference -> suppliedRefs.add(reference.toJson()));
         validation.remove(List.of("structureValid", "contractComplete", "semanticReviewState",
-            "validReferenceCatalog", "admission"));
+            "validReferenceCatalog", "admission", OntologyUseValidationReport.RECORD_DIAGNOSTIC_OWNERS));
         if (supplied.kind() != OntologyUseKind.REFERENCE
             || !outcome.taskRef().equals(response.taskRef())
             || response.kind() != OntologyUseKind.REFERENCE
             || !supplied.response().canonicalJson().equals(response.canonicalJson())
             || !OntologyUseJobOutcome.sameCanonical(supplied.diagnostics(), validation)
             || !suppliedRefs.equals(actualRefs)
-            || !Set.of("urn:sourceanalysis:ontology-reference-response-v2", "urn:sourceanalysis:ontology-reference-response-v3").contains(response.schemaVersion())
+            || !("urn:sourceanalysis:ontology-reference-response-v2".equals(response.schemaVersion())
+                || OntologyUseResponse.hasProgramResolvedEndpoints(response.schemaVersion()))
             || schema == null || !response.schemaVersion().equals(schema.path("$id").asText())
             || !outcome.taskRef().equals(schema.path("properties").path("taskRef").path("const").asText())
             || !outcome.kind().name().equals(schema.path("properties").path("kind").path("const").asText())
@@ -176,8 +178,8 @@ public final class OntologyUsePrerequisites {
             new CanonicalJsonCodec().encodeCanonical(sourceMap).copyToByteArray());
         ReferenceEndpointProof proof = new ReferenceEndpointProof(sourceMap.path("sourceKey").asText(),
             outcome.inputFingerprint(), outcome.responseFingerprint(), sourceMapSha, entities, endpoints,
-            "urn:sourceanalysis:ontology-reference-response-v3".equals(response.schemaVersion())
-                ? OntologyUseResponse.resolveReferenceV3(response, sourceMap) : null, sourceMap);
+            OntologyUseResponse.hasProgramResolvedEndpoints(response.schemaVersion())
+                ? OntologyUseResponse.resolveReferenceEndpoints(response, sourceMap) : null, sourceMap);
         if (proofs.putIfAbsent(outcome.taskRef(), proof) != null) {
           throw new IllegalArgumentException("duplicate outcome");
         }
@@ -220,6 +222,8 @@ public final class OntologyUsePrerequisites {
       ObjectNode entry = values.addObject();
       entry.put("taskRef", snapshot.taskRef());
       entry.put("kind", snapshot.kind().name());
+      if (OntologyUseWireContract.isReadingDrivenSchema(snapshot.response().schemaVersion()))
+        entry.put("schemaVersion", snapshot.response().schemaVersion());
       entry.set("response", snapshot.response().toJson());
       entry.set("diagnostics", snapshot.diagnostics());
       ArrayNode references = entry.putArray("validReferences");
@@ -255,6 +259,44 @@ public final class OntologyUsePrerequisites {
     return List.copyOf(records);
   }
 
+  /** Enumerates records under the parsed response's exact frozen contract. */
+  public static List<OntologyRecordRef> completeRecordDirectory(OntologyUseResponse response) {
+    Objects.requireNonNull(response, "response");
+    return completeRecordDirectory(
+        response.taskRef(), response.kind(), response.toJson(), response.schemaVersion());
+  }
+
+  /** An explicit ordinary identity never changes the historical three-argument directory. */
+  public static List<OntologyRecordRef> completeRecordDirectory(
+      String taskRef, OntologyUseKind kind, ObjectNode response, String schemaVersion) {
+    if (!OntologyUseWireContract.isReadingDrivenSchema(schemaVersion))
+      return completeRecordDirectory(taskRef, kind, response);
+    if (!OntologyUseWireContract.readingDrivenSchemaId(kind).equals(schemaVersion))
+      throw new IllegalArgumentException("ordinary response schema does not match its kind");
+    Objects.requireNonNull(response, "response");
+    requireResponseIdentity(taskRef, kind, response);
+    List<OntologyRecordRef> records = new ArrayList<>();
+    if (kind == OntologyUseKind.BUSINESS_BINDING) {
+      ObjectNode bindings = requiredObject(response, "bindingResults", "/bindingResults");
+      bindings.fields().forEachRemaining(entry -> {
+        String base = pointer("bindingResults", entry.getKey());
+        ObjectNode binding = requiredObject(entry.getValue(), base);
+        requiredObject(binding, "bindingRef", append(base, "bindingRef"));
+        collectReadingDrivenOntology(records, taskRef,
+            requiredObject(binding, "ontology", append(base, "ontology")), append(base, "ontology"));
+      });
+    } else collectReadingDrivenOntology(records, taskRef,
+        requiredObject(response, "ontology", "/ontology"), "/ontology");
+    records.sort(Comparator.comparing(OntologyRecordRef::category).thenComparing(OntologyRecordRef::path));
+    return List.copyOf(records);
+  }
+
+  private static void collectReadingDrivenOntology(
+      List<OntologyRecordRef> records, String taskRef, ObjectNode ontology, String base) {
+    for (String category : LOCAL_CATEGORIES)
+      addArrayRecords(records, taskRef, ontology, category, append(base, category), category);
+  }
+
   private static void validateSnapshot(Snapshot snapshot) {
     if (!snapshot.taskRef().equals(snapshot.response().taskRef())) {
       throw new IllegalArgumentException("prerequisite taskRef does not match its response");
@@ -264,7 +306,7 @@ public final class OntologyUsePrerequisites {
     }
     Set<OntologyRecordRef> actual =
         new HashSet<>(
-            completeRecordDirectory(snapshot.taskRef(), snapshot.kind(), snapshot.response().toJson()));
+            completeRecordDirectory(snapshot.response()));
     Set<OntologyRecordRef> exposed = new HashSet<>();
     for (OntologyRecordRef reference : snapshot.validReferences()) {
       if (!snapshot.taskRef().equals(reference.taskRef())) {
@@ -644,6 +686,7 @@ public final class OntologyUsePrerequisites {
       Objects.requireNonNull(diagnostics, "diagnostics");
       Objects.requireNonNull(validReferences, "validReferences");
       diagnostics = diagnostics.deepCopy();
+      diagnostics.remove(OntologyUseValidationReport.RECORD_DIAGNOSTIC_OWNERS);
       validReferences = List.copyOf(new ArrayList<>(validReferences));
     }
 

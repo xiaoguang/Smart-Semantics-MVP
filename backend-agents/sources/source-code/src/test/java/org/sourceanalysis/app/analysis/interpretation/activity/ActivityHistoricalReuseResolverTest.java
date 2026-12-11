@@ -44,6 +44,158 @@ import org.sourceanalysis.app.runtime.modeljob.PrivateModelJobResultStore;
 class ActivityHistoricalReuseResolverTest {
 
   @Test
+  void cumulativeActivitiesOnlyCloseAnExactCurrentSliceNotAnOlderSameName(
+      @TempDir Path temporary) throws Exception {
+    CodeReadingMaterialSet materials = ActivityLargePacketFormalEntryTest.largeStep05Material();
+    var packet = materials.packets().get(0);
+    Path journal = Files.createDirectory(temporary.resolve("journal"));
+    AnalysisRunId oldRun = AnalysisRunId.parse("analysis-run:" + "7".repeat(64));
+    AnalysisRunId currentRun = AnalysisRunId.parse("analysis-run:" + "8".repeat(64));
+    var original = seedCompleteScopedPacket(journal, oldRun, materials);
+    var historical =
+        publishAndReopenHistoricalV3(
+            Files.createDirectory(temporary.resolve("historical-m11")), oldRun, original);
+    var resolver = new ActivityHistoricalReuseResolver(journal);
+    var baseline = resolver.resolve(materials, historical, oldRun);
+    var archived = new PrivateModelJobResultStore(journal, oldRun, "activity");
+    var oldPlan = archived.readActivityReadingPlan(scopedAggregate(archived).path("jobKey").asText())
+        .orElseThrow();
+
+    var provider = new ActivityLargePacketFormalEntryTest.FormalLargePacketProvider();
+    var codec = new CanonicalJsonCodec();
+    StructuredModelProvider revised =
+        request -> {
+          var answer = provider.generate(request);
+          var value = (ObjectNode) codec.parseStrictJson(answer.responseJson());
+          for (JsonNode slice : value.path("slices")) {
+            if ("slice-m2".equals(slice.path("sliceKey").asText())) {
+              ((ObjectNode) slice).put("scope", "validate and write scope");
+              ((ArrayNode) slice.path("requiredUnitKeys")).add("M3");
+            }
+          }
+          if ("ACTIVITY_REVIEW".equals(request.taskKind())
+              && codec.parseCanonical(request.untrustedInputJson())
+                  .at("/interpretationScope/sliceKey").asText().equals("slice-m2")) {
+            ((ObjectNode) value.path("activities").get(0)).put("name", "new same-name slice");
+          }
+          return new StructuredModelResponse(codec.encodeCanonical(value), answer.runtimeIdentity());
+        };
+    var current =
+        ActivityLargePacketFormalEntryTest.configuredFormalExplainer(journal, currentRun, revised)
+            .explain(new ExplainCodeReadingMaterialsRequest(
+                materials, new ActivityExplanationProfile(26_000, 8_000, 4, 32, 2_000), 1));
+    var currentPublication =
+        publishAndReopenHistoricalV3(
+            Files.createDirectory(temporary.resolve("current-m11")), currentRun, current);
+    var savedCurrent = new PrivateModelJobResultStore(journal, currentRun, "activity");
+    var currentPlan = savedCurrent.readActivityReadingPlan(
+        scopedAggregate(savedCurrent).path("jobKey").asText()).orElseThrow();
+
+    var oldSlices = archived.listReviewedResults().stream()
+        .filter(record -> "model-job-reviewed-result-v4".equals(record.path("schemaVersion").asText()))
+        .toList();
+    String oldM2Job = resultForSlice(oldSlices, "slice-m2")
+        .path("jobKey").asText();
+    var older = resolver.certifySlice(packet, oldPlan, "slice-m2", oldRun, oldM2Job, historical);
+    String unchangedM3Job = resultForSlice(oldSlices, "slice-m3")
+        .path("jobKey").asText();
+    var unchanged = resolver.certifySlice(
+        packet, oldPlan, "slice-m3", oldRun, unchangedM3Job, historical);
+    assertThatThrownBy(
+        () -> resolver.certifySlice(packet, currentPlan, "slice-m2", oldRun, oldM2Job, historical))
+        .hasMessage("ACTIVITY_HISTORICAL_REUSE_PROVENANCE_INVALID");
+
+    var partial = resolver.aggregate(
+        materials, baseline, Map.of(packet.packetId(), currentPlan), List.of(older, unchanged));
+    assertThat(partial.reviewedActivities()).containsExactlyElementsOf(baseline.reviewedActivities());
+    assertThat(partial.coverage()).singleElement().satisfies(value -> {
+      assertThat(value.disposition()).isEqualTo("ANALYZED_WITH_GAPS");
+      assertThat(value.requiredScopeIncomplete()).isTrue();
+    });
+    assertThat(partial.packetCompletion().orElseThrow()).singleElement().satisfies(value -> {
+      assertThat(value.completedSliceKeys()).containsExactly("slice-m3");
+      assertThat(value.incompleteScopes()).singleElement()
+          .extracting(ActivityPacketCompletion.IncompleteScope::sliceKey).isEqualTo("slice-m2");
+    });
+
+    String newM2Job = resultForSlice(savedCurrent.listReviewedResults().stream()
+        .filter(record -> "model-job-reviewed-result-v4".equals(record.path("schemaVersion").asText()))
+        .toList(), "slice-m2")
+        .path("jobKey").asText();
+    var newer = resolver.certifySlice(
+        packet, currentPlan, "slice-m2", currentRun, newM2Job, currentPublication);
+    var complete = resolver.aggregate(
+        materials, baseline, Map.of(packet.packetId(), currentPlan), List.of(older, unchanged, newer));
+    assertThat(complete.reviewedActivities()).hasSize(3)
+        .containsAll(baseline.reviewedActivities());
+    assertThat(complete.packetCompletion().orElseThrow()).singleElement().satisfies(value -> {
+      assertThat(value.completion()).isEqualTo(ActivityPacketCompletion.Completion.COMPLETE);
+      assertThat(value.completedSliceKeys()).containsExactly("slice-m2", "slice-m3");
+    });
+
+    String capacityReason = "INPUT_CAPACITY_EXCEEDED:slice-m2:19000/17000";
+    var capacityPlan = currentPlan.deepCopy().put("requiredScopeIncomplete", true);
+    capacityPlan.putArray("currentOpenScopeIssues").add(capacityReason);
+    var exactPaid = resolver.aggregate(materials, baseline,
+        Map.of(packet.packetId(), capacityPlan), List.of(newer, unchanged), true);
+    assertThat(exactPaid.packetCompletion()).isEqualTo(complete.packetCompletion());
+    assertThat(exactPaid.reviewedActivities()).containsExactlyElementsOf(complete.reviewedActivities());
+    var legacyCapacity = resolver.aggregate(materials, baseline,
+        Map.of(packet.packetId(), capacityPlan), List.of(newer, unchanged));
+    assertThat(legacyCapacity.packetCompletion().orElseThrow()).singleElement().satisfies(value -> {
+      assertThat(value.completedSliceKeys()).containsExactly("slice-m3");
+      assertThat(value.incompleteScopes()).singleElement()
+          .extracting(ActivityPacketCompletion.IncompleteScope::reasonCode).isEqualTo(capacityReason);
+    });
+    var differentlyScoped = resolver.aggregate(materials, baseline,
+        Map.of(packet.packetId(), capacityPlan), List.of(older, unchanged), true);
+    assertThat(differentlyScoped.packetCompletion().orElseThrow()).singleElement().satisfies(value -> {
+      assertThat(value.completedSliceKeys()).containsExactly("slice-m3");
+      assertThat(value.incompleteScopes()).singleElement()
+          .extracting(ActivityPacketCompletion.IncompleteScope::reasonCode).isEqualTo(capacityReason);
+    });
+    var scopeStillOpen = capacityPlan.deepCopy();
+    String scopeReason = "READING_INCOMPLETE:slice-m2";
+    scopeStillOpen.putArray("currentOpenScopeIssues").add(scopeReason);
+    var notDischarged = resolver.aggregate(materials, baseline,
+        Map.of(packet.packetId(), scopeStillOpen), List.of(newer, unchanged), true);
+    assertThat(notDischarged.packetCompletion().orElseThrow()).singleElement().satisfies(value -> {
+      assertThat(value.completedSliceKeys()).containsExactly("slice-m3");
+      assertThat(value.incompleteScopes()).singleElement()
+          .extracting(ActivityPacketCompletion.IncompleteScope::reasonCode).isEqualTo(scopeReason);
+    });
+
+    String siblingId = packet.packetId() + "-sibling";
+    var sibling = new CodeReadingMaterialSet.Packet(
+        siblingId, packet.entries(), packet.methods(), packet.calls(), packet.persistence(),
+        packet.sourceReferences(), packet.unselectedUnits(), packet.limitations(),
+        packet.selfContainedUtf8Bytes(), packet.frontendSelection());
+    var sourceEntry = materials.coverage().get(0);
+    var sharedMaterials = new CodeReadingMaterialSet(
+        materials.header(), List.of(packet, sibling),
+        List.of(new CodeReadingMaterialSet.EntryCoverage(sourceEntry.entryId(),
+            List.of(packet.packetId(), siblingId), sourceEntry.status(), sourceEntry.limitations())),
+        materials.frontendCoverage());
+    var incompleteSibling = new ActivityPacketCompletion(
+        siblingId, List.of(sourceEntry.entryId()), ActivityPacketCompletion.Completion.INCOMPLETE,
+        List.of(), List.of(),
+        List.of(new ActivityPacketCompletion.IncompleteScope(
+            null, List.of(sourceEntry.entryId()), "READING_NOT_FINISHED")));
+    var sharedBaseline = new ActivityExplanationResult(
+        baseline.reviewedActivities(), baseline.coverage(), baseline.unexplainedActivityEntries(),
+        List.of(baseline.packetCompletion().orElseThrow().get(0), incompleteSibling),
+        baseline.checkpoint());
+    var shared = resolver.aggregate(sharedMaterials, sharedBaseline,
+        Map.of(packet.packetId(), currentPlan), List.of(older, unchanged, newer));
+    assertThat(shared.coverage()).singleElement().satisfies(value -> {
+      assertThat(value.disposition()).isEqualTo("ANALYZED_WITH_GAPS");
+      assertThat(value.requiredScopeIncomplete()).isTrue();
+    });
+    assertThat(shared.packetCompletion().orElseThrow())
+        .containsExactly(complete.packetCompletion().orElseThrow().get(0), incompleteSibling);
+  }
+
+  @Test
   void v2HistoricalAuditKeepsCapacityBlockedFinalScopeIncomplete() {
     assertThat(
             ActivityHistoricalReuseResolver.requireUnavailableFinalScopesExplained(

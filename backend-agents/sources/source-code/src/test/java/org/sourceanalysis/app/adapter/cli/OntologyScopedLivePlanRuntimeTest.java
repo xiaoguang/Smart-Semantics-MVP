@@ -23,12 +23,221 @@ class OntologyScopedLivePlanRuntimeTest {
   private static final String PLAN =
       "org.sourceanalysis.app.adapter.cli.OntologyConfiguredRuntime$SeparatedBusinessPlan";
 
+  @Test void frozenBudgetMetadataCopiesOnlyBoundedFieldsAndIsDefensive() throws Exception {
+    var root = new CountingFrozenRoot();
+    root.put("schemaVersion", "ontology-execution-source-bound-authorized-campaign");
+    root.putObject("sourceBasis").put("snapshotId", "snapshot:fixture")
+        .putObject("nested").put("scope", "original");
+    ObjectNode orchestration = root.putObject("orchestration");
+    ObjectNode budget = orchestration.putObject("budget");
+    budget.put("maxStarts", 10).put("maxConcurrency", 2).put("quotaScope", "fixture-quota")
+        .put("cohortId", "a".repeat(64)).put("sourceBasisSha256", "b".repeat(64))
+        .put("cohortMaxConcurrency", 3);
+    budget.putArray("completeGeneratedEntryIds").add("entry:a").add("entry:b");
+    orchestration.putObject("scope").putObject("receipt").putArray("entryIds")
+        .add("entry:a").add("entry:b");
+    orchestration.putObject("unrelated").put("largeDocument", "must stay out of the budget view");
+    root.putObject("normalizedConfig").putObject("paths")
+        .put("journalDirectory", "/fixture/authenticated-journal").put("runStore", "/not-needed");
+    ObjectNode refinement = root.putObject("refinementExecution");
+    ObjectNode verifiedScope = refinement.putObject("verifiedScope");
+    verifiedScope.put("cohortId", "c".repeat(64)).put("sourceBasisSha256", "b".repeat(64))
+        .put("quotaScope", "fixture-quota").put("maxStarts", 10).put("maxConcurrency", 2)
+        .put("cohortMaxConcurrency", 3);
+    verifiedScope.putArray("completeGeneratedEntryIds").add("entry:a");
+    verifiedScope.putArray("finalTaskRefs").add("unrelated-large-task-list");
+    verifiedScope.putArray("stageTaskRefs").add("unrelated-stage-list");
+    refinement.putObject("budgetSourceConfigurationRef").put("artifactId", "configuration:fixture")
+        .put("sha256", "d".repeat(64));
+    refinement.putArray("largeHistory").add("must stay out of the budget view");
+    root.putObject("useExecution").putArray("largeTaskManifest").add("not budget metadata");
+
+    Object frozen = frozenForTest(root);
+    Class<?> frozenClass = frozen.getClass();
+    Method metadataMethod = OntologyConfiguredRuntime.class
+        .getDeclaredMethod("frozenBudgetMetadata", frozenClass);
+    metadataMethod.setAccessible(true);
+    ObjectNode metadata = (ObjectNode) invoke(metadataMethod, null, frozen);
+    assertThat(root.rootCopies).isZero();
+    ObjectNode expected = JsonNodeFactory.instance.objectNode();
+    expected.set("schemaVersion", root.get("schemaVersion").deepCopy());
+    expected.set("sourceBasis", root.get("sourceBasis").deepCopy());
+    ObjectNode expectedOrchestration = expected.putObject("orchestration");
+    expectedOrchestration.set("budget", budget.deepCopy());
+    expectedOrchestration.putObject("scope").putObject("receipt")
+        .set("entryIds", orchestration.at("/scope/receipt/entryIds").deepCopy());
+    expected.putObject("normalizedConfig").putObject("paths")
+        .set("journalDirectory", root.at("/normalizedConfig/paths/journalDirectory").deepCopy());
+    ObjectNode expectedRefinement = expected.putObject("refinementExecution");
+    ObjectNode expectedScope = expectedRefinement.putObject("verifiedScope");
+    expectedScope.put("cohortId", "c".repeat(64)).put("sourceBasisSha256", "b".repeat(64))
+        .put("quotaScope", "fixture-quota").put("maxStarts", 10).put("maxConcurrency", 2)
+        .put("cohortMaxConcurrency", 3);
+    expectedScope.putArray("completeGeneratedEntryIds").add("entry:a");
+    expectedRefinement.set("budgetSourceConfigurationRef", refinement.get("budgetSourceConfigurationRef").deepCopy());
+    assertThat(metadata).isEqualTo(expected);
+
+    ((ObjectNode) metadata.at("/orchestration/budget")).put("maxStarts", 1);
+    ((ArrayNode) metadata.at("/orchestration/scope/receipt/entryIds")).removeAll();
+    ((ObjectNode) metadata.at("/sourceBasis/nested")).put("scope", "mutated");
+    ((ObjectNode) metadata.at("/refinementExecution/verifiedScope")).put("cohortId", "changed");
+    assertThat(invoke(metadataMethod, null, frozen)).isEqualTo(expected);
+    assertThat(root.rootCopies).isZero();
+    Method document = frozenClass.getDeclaredMethod("document");
+    document.setAccessible(true);
+    ObjectNode detached = (ObjectNode) invoke(document, frozen);
+    assertThat(root.rootCopies).isEqualTo(1);
+    ((ObjectNode) detached.at("/orchestration/budget")).put("maxStarts", 0);
+    assertThat(root.at("/orchestration/budget/maxStarts").asInt()).isEqualTo(10);
+    assertThat(invoke(metadataMethod, null, frozen)).isEqualTo(expected);
+    assertThat(root.rootCopies).isEqualTo(1);
+  }
+
+  @Test void frozenBudgetMetadataPreservesMissingNullAndMalformedAncestors() throws Exception {
+    Class<?> frozenClass = Class.forName(OntologyConfiguredRuntime.class.getName() + "$FrozenConfiguration");
+    Method method = OntologyConfiguredRuntime.class.getDeclaredMethod("frozenBudgetMetadata", frozenClass);
+    method.setAccessible(true);
+    var absent = new CountingFrozenRoot();
+    absent.put("schemaVersion", "fixture");
+    absent.put("ignored", "not a budget field");
+    ObjectNode expectedAbsent = JsonNodeFactory.instance.objectNode().put("schemaVersion", "fixture");
+    assertThat(invoke(method, null, frozenForTest(absent))).isEqualTo(expectedAbsent);
+    assertThat(absent.rootCopies).isZero();
+
+    var malformed = new CountingFrozenRoot();
+    malformed.put("schemaVersion", "fixture");
+    malformed.putNull("sourceBasis");
+    malformed.putNull("orchestration");
+    malformed.put("normalizedConfig", "not-an-object");
+    malformed.putNull("refinementExecution");
+    ObjectNode expectedMalformed = JsonNodeFactory.instance.objectNode().put("schemaVersion", "fixture")
+        .putNull("sourceBasis").putNull("orchestration").put("normalizedConfig", "not-an-object")
+        .putNull("refinementExecution");
+    assertThat(invoke(method, null, frozenForTest(malformed))).isEqualTo(expectedMalformed);
+    assertThat(malformed.rootCopies).isZero();
+
+    var nested = new CountingFrozenRoot();
+    nested.put("schemaVersion", "fixture");
+    nested.putObject("orchestration").putNull("budget").putObject("scope").putNull("receipt");
+    nested.putObject("normalizedConfig").put("paths", "not-an-object");
+    nested.putObject("refinementExecution").putNull("verifiedScope")
+        .put("budgetSourceConfigurationRef", "not-an-object");
+    ObjectNode expectedNested = JsonNodeFactory.instance.objectNode().put("schemaVersion", "fixture");
+    expectedNested.putObject("orchestration").putNull("budget").putObject("scope").putNull("receipt");
+    expectedNested.putObject("normalizedConfig").put("paths", "not-an-object");
+    expectedNested.putObject("refinementExecution").putNull("verifiedScope")
+        .put("budgetSourceConfigurationRef", "not-an-object");
+    assertThat(invoke(method, null, frozenForTest(nested))).isEqualTo(expectedNested);
+    assertThat(nested.rootCopies).isZero();
+  }
+
+  private static Object frozenForTest(ObjectNode root) throws Exception {
+    Class<?> kindClass = Class.forName(OntologyConfiguredRuntime.class.getName() + "$FrozenConfigurationKind");
+    Class<?> frozenClass = Class.forName(OntologyConfiguredRuntime.class.getName() + "$FrozenConfiguration");
+    Object kind = java.util.Arrays.stream(kindClass.getEnumConstants())
+        .filter(value -> "USE_TASK_READING".equals(value.toString())).findFirst().orElseThrow();
+    var constructor = frozenClass.getDeclaredConstructor(kindClass, ObjectNode.class);
+    constructor.setAccessible(true);
+    return constructor.newInstance(kind, root);
+  }
+
+  private static final class CountingFrozenRoot extends ObjectNode {
+    int rootCopies;
+    CountingFrozenRoot() { super(JsonNodeFactory.instance); }
+    @Override public ObjectNode deepCopy() {
+      rootCopies++;
+      ObjectNode detached = JsonNodeFactory.instance.objectNode();
+      fields().forEachRemaining(field -> detached.set(field.getKey(), field.getValue().deepCopy()));
+      return detached;
+    }
+  }
+
+  @Test void nativeFirstReadingPlanUsesRealLocalAndJointParentsWithoutSealedArchive() throws Exception {
+    var first = new ModulePublicationReference(new AnalysisStepModuleAddress(
+        AnalysisRunId.parse("analysis-run:" + "1".repeat(64)), AnalysisStepKey.FLOW_INTERPRETATION,
+        12, "ontology-single-recognizer"), ModuleArtifactRoot.parse("module-root:" + "1".repeat(64)),
+        ModuleReceiptId.parse("module-receipt:" + "1".repeat(64)), Sha256Digest.parse("1".repeat(64)));
+    var joint = ref("2");
+    ObjectNode plan = JsonNodeFactory.instance.objectNode()
+        .put("schemaVersion", "ontology-plan-read-review-adopt-native")
+        .put("profile", "DERIVE_REVIEWED_BUSINESS_VIEW");
+    plan.set("firstReadingCheckpoint", OntologyPublicationSupport.metadataNode(first));
+    plan.set("jointReadingCheckpoint", OntologyPublicationSupport.metadataNode(joint));
+    plan.putObject("readingBudget").put("maxNewStarts", 1200).put("maxConcurrency", 6);
+    plan.putArray("tasks");
+    Object parsed = load(plan);
+    Method nativePlan = parsed.getClass().getDeclaredMethod("nativeFirstReading"); nativePlan.setAccessible(true);
+    assertThat(nativePlan.invoke(parsed)).isEqualTo(true);
+    Method schema = OntologyConfiguredRuntime.class.getDeclaredMethod("separatedBusinessSchema", parsed.getClass());
+    schema.setAccessible(true);
+    assertThat(invoke(schema, null, parsed)).isEqualTo("ontology-execution-read-review-adopt-native");
+    Method persisted = OntologyConfiguredRuntime.class.getDeclaredMethod("usesPersistedSeparatedSource", parsed.getClass());
+    persisted.setAccessible(true);
+    assertThat(invoke(persisted, null, parsed)).isEqualTo(true);
+    Method input = parsed.getClass().getDeclaredMethod("inputCheckpoint"); input.setAccessible(true);
+    assertThat(input.invoke(parsed)).isEqualTo(joint);
+    var campaign = plan.putObject("readingCampaign");
+    var prior = campaign.putObject("priorBudget").put("cohortId", "b".repeat(64))
+        .put("sourceBasisSha256", "c".repeat(64)).put("maxStarts", 407).put("maxConcurrency", 6);
+    prior.putArray("entryIds").add("entry:one");
+    var grant = campaign.putObject("authorization").put("schemaVersion", "ontology-authorized-reading-campaign")
+        .put("authorizationId", "d".repeat(64)).put("journalRootSha256", "e".repeat(64))
+        .put("sourceBasisSha256", "c".repeat(64)).put("priorCohortId", "b".repeat(64))
+        .put("priorSnapshotSha256", "f".repeat(64)).put("maxNewStarts", 1200).put("maxConcurrency", 6);
+    grant.putArray("entryIds").add("entry:one");
+    assertThat(load(plan)).isNotNull();
+    grant.put("maxNewStarts", 0);
+    assertThatThrownBy(() -> load(plan)).isInstanceOf(IllegalArgumentException.class);
+    grant.put("maxNewStarts", 1200);
+    plan.set("firstReadingCheckpoint", OntologyPublicationSupport.metadataNode(joint));
+    assertThatThrownBy(() -> load(plan)).isInstanceOf(IllegalArgumentException.class);
+    plan.set("firstReadingCheckpoint", OntologyPublicationSupport.metadataNode(first));
+    plan.putObject("inventedAcceptance").put("verified", true);
+    assertThatThrownBy(() -> load(plan)).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test void cumulativeNativePlanRequiresTwoOwnersAndSealsDispatch() throws Exception {
+    var first = new ModulePublicationReference(new AnalysisStepModuleAddress(
+        AnalysisRunId.parse("analysis-run:" + "1".repeat(64)), AnalysisStepKey.FLOW_INTERPRETATION,
+        12, "ontology-single-recognizer"), ModuleArtifactRoot.parse("module-root:" + "1".repeat(64)),
+        ModuleReceiptId.parse("module-receipt:" + "1".repeat(64)), Sha256Digest.parse("1".repeat(64)));
+    ObjectNode plan = JsonNodeFactory.instance.objectNode()
+        .put("schemaVersion", "ontology-plan-issue-guided-native-review")
+        .put("profile", "DERIVE_REVIEWED_BUSINESS_VIEW")
+        .put("serviceTier", "default")
+        .put("cumulativeBusinessParentRun", "analysis-run:" + "3".repeat(64))
+        .put("nativeReviewSourceRun", "analysis-run:" + "4".repeat(64));
+    plan.set("firstReadingCheckpoint", OntologyPublicationSupport.metadataNode(first));
+    plan.set("jointReadingCheckpoint", OntologyPublicationSupport.metadataNode(ref("2")));
+    plan.putObject("readingBudget").put("maxNewStarts", 0).put("maxConcurrency", 1);
+    plan.putArray("tasks");
+    plan.putArray("selectedRecordRefs").add("native-record:" + "a".repeat(64));
+
+    Object parsed = load(plan);
+    Method cumulative = parsed.getClass().getDeclaredMethod("cumulativeNative"); cumulative.setAccessible(true);
+    Method inputRun = parsed.getClass().getDeclaredMethod("inputSourceRun"); inputRun.setAccessible(true);
+    assertThat(invoke(cumulative, parsed)).isEqualTo(true);
+    assertThat(invoke(inputRun, parsed)).isEqualTo(AnalysisRunId.parse("analysis-run:" + "4".repeat(64)));
+
+    ObjectNode missingParent = plan.deepCopy(); missingParent.remove("cumulativeBusinessParentRun");
+    ObjectNode missingSource = plan.deepCopy(); missingSource.remove("nativeReviewSourceRun");
+    ObjectNode invalidBudget = plan.deepCopy(); ((ObjectNode) invalidBudget.path("readingBudget")).put("maxNewStarts", 1);
+    ObjectNode invalidConcurrency = plan.deepCopy(); ((ObjectNode) invalidConcurrency.path("readingBudget")).put("maxConcurrency", 2);
+    ObjectNode sourceMode = plan.deepCopy(); sourceMode.put("nativeSourceSelectionMode", "affected-joint-stage");
+    ObjectNode oldSaved = plan.deepCopy(); oldSaved.put("savedReviewRun", "analysis-run:" + "5".repeat(64));
+    ObjectNode extraCampaign = plan.deepCopy(); extraCampaign.putObject("readingCampaign");
+    ObjectNode noSelection = plan.deepCopy(); noSelection.putArray("selectedRecordRefs");
+    for (ObjectNode invalid : java.util.List.of(missingParent, missingSource, invalidBudget, invalidConcurrency,
+        sourceMode, oldSaved, extraCampaign, noSelection))
+      assertThatThrownBy(() -> load(invalid)).isInstanceOf(IllegalArgumentException.class);
+  }
+
   @Test void frozenKindsDescribeTheActualReadingOrDerivationRole() throws Exception {
     Class<?> kind = Class.forName(OntologyConfiguredRuntime.class.getName() + "$FrozenConfigurationKind");
     assertThat(kind.getEnumConstants()).extracting(Object::toString)
         .contains("USE_TASK_READING", "AFFECTED_SCOPED_TASK_READING", "CURRENT_RECORD_CORRECTION",
             "REVIEWED_COMPOSITIONS", "SAVED_SCOPED_RELATIONS",
-            "SCOPED_LIVE_CITATION_REPLACEMENT", "ADOPTED_CITATION_HISTORY_MIGRATION")
+            "SCOPED_LIVE_CITATION_REPLACEMENT", "ADOPTED_CITATION_HISTORY_MIGRATION", "NATIVE_FIRST_READING_REVIEW")
         .doesNotContain("V8", "V12", "V35");
   }
 

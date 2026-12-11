@@ -1,20 +1,24 @@
 # 源码分析：阶段调用、结果交接与语义命名
 
-状态：**设计和生产实施计划已获用户批准，实施中；下文目标尚不等于代码已接通。** 依据[复审](../reviews/evidence-ontology-three-phase-reaudit-20261025.md)及其CLI／命名专项实物，执行进度见[实施计划](../plans/evidence-ontology-production-remediation-implementation.md)。本文拥有跨阶段 CLI 交接和 Skill 编排，目标命名规则见[语义命名设计](semantic-naming-design.md)；具体分析、来源、模型合同、存储仍由各模块拥有，不新建阶段引擎、任务池、解析器或存储框架。
+状态：**当前新本体分析使用普通scoped首层与`READ_CHECK_ONLY`二层；旧纠正、采用和迁移只保留历史查询与准确重开，新派发已关闭。** 当前命令见[Skill本体参考](../../skills/source-analysis/references/ontology-analysis.md)，固定模板出口及本批验收见[导出设计](evidence-ontology/ordinary-reading-export.md)与[CLI接线清理台账](../reviews/source-to-final-cli-reachability-and-cleanup-20261117.md)。本文拥有跨阶段 CLI 交接和 Skill 编排，命名规则见[语义命名设计](semantic-naming-design.md)；具体分析、来源、模型合同、存储仍由各模块拥有，不新建阶段引擎、任务池、解析器或存储框架。
 
-## 目标与当前差距
+## 当前链路与历史记录
 
-本体父计划的当前剩余接点以[正式构建与CLI收口设计](evidence-ontology/production-closeout-design.md)及[原计划checklist](../plans/evidence-ontology-current-thin-production-implementation.md#剩余五步执行checklist)为准：v16/v28的零任务v2摘要已有有限实现；v17/v29当前纠正已调用、采用和独立重开。带准确计划的显式refinement inspect支持v3摘要，区分本次纠正、继承状态及可查询的安全失败原因。普通inspect仍可能走旧v1；其中COMPUTATION或继承的CONTRACT_INVALID不足以判断本次PATCH是否失败。各版本的能力发现与实际查询尚需分别核对。
+当前链路是源码准备→含可选前端的代码采集→持久化材料→入口证据→普通scoped LOCAL→同范围非LOCAL CATALOG→普通`ontology-reading-driven-claim-review`的`READ_CHECK_ONLY`→`artifact` JSON／Markdown／HTML。首层使用普通响应及基本检查策略；二层保存同源独立阅读意见，保持`adoption=NOT_APPLIED`，不自动CORRECT或采用。当前合同由[阅读驱动结果设计](evidence-ontology/reading-driven-output-design.md)拥有，指定页面适配、正式导出及剩余验收由上述导出设计和清理台账拥有；旧父计划不再作为当前新纠正／迁移的执行清单。
+
+历史收口记录保留：[正式构建与CLI收口设计](evidence-ontology/production-closeout-design.md)及[旧计划checklist](../plans/evidence-ontology-current-thin-production-implementation.md#剩余五步执行checklist)记录了v16/v28零任务v2摘要、v17/v29纠正调用、采用和独立重开。准确计划的显式refinement inspect仍可按保存合同区分历史本次纠正、继承状态及安全失败原因；摘要版本或继承的CONTRACT_INVALID不足以判断一次历史PATCH是否失败。这些只读记录不授权新start、CHECK／CORRECT、采用、迁移或纠正续跑；旧专用模式的新start／dispatch返回`LEGACY_READING_MODE_READ_ONLY`。FAILED且未发布的scoped首层保存恢复及显式中断收口是当前独立操作，准确边界见Skill；保存恢复排除refinement。
 
 目标是：用户选择业务目标后，Skill能调用真实阶段，读取有范围、有结果、有问题定位的输出，解释给用户，再将准确结果交给下一阶段。**能启动命令、能观察结果、能正确交接是三项验收。** 不把某个Java helper可调用写成已经有独立CLI。
 
-当前正式main已提供无配置的`--help`／`--version`／`capabilities`，能力目录只把已验收的可执行路由列为命令；`--format json`已为现有技术及本体`start/execute-step/inspect`提供有限任务摘要，原文本与artifact原文读取保留。技术材料可显式生成并读取已核`entry-evidence-v2`产物。页面范围的本体LOCAL Step06 v4与无依赖COMPUTATION Step07 v4已通过真实执行、发布、新进程Reader；独立C不用伪造Step06。跨run真实LOCAL发布→后继CATALOG的排队、冻结、前检及请求／发布范围交叉核验已有限通过。REFERENCE的真实L-v4前置→R-v2派发→Step07-v4发布→fresh Reader正控、容量阻断发布及逐R可用前置核验反例均通过。BUSINESS_BINDING的真实L/R/C前置→B-v2派发→Step07-v4发布→fresh Reader正控及私有冻结前置、公开绑定归属反例已通过；同LOCAL两定义别名错位的Reader修复有直接正反例，跨LOCAL的额外推断被现有角色地址与来源门拒绝。默认多kind CATALOG也已从真实LOCAL前置完成C/R/B派发、保存和fresh Reader，模型调用走新启动的正常速度。旧C四原文键、R/B整件及已发布Step07逐任务键均通过直接兼容检查；LOCAL逐任务与QUEUED/RUNNING/FAILED无产物状态查询已在真实发布及保存请求上取得2/2直接GREEN。能力目录的R/B、前置与任务键两项直接检查通过；同一脚本夹具的无配置能力发现→真实LOCAL运行→带前置默认CATALOG→排队任务查询→正式发布重开已通过1/1，属于有限零业务模型链。`readRequests`仍只有响应Schema、没有调度消费者；FAILED异常的全链可观察性也未因此完成。
+当前正式main已提供无配置的`--help`／`--version`／`capabilities`，能力目录只把已验收的可执行路由列为命令；`--format json`已为现有技术及本体`start/execute-step/inspect`提供有限任务摘要，原文本与artifact原文读取保留。技术材料可显式生成并读取已核`entry-evidence-v2`产物。
 
-以下是设计目标，不是新增命令已存在的声明。生产重命名、CLI／Schema／Skill修改均在计划获准后进行。
+历史版本接线验收（原版本与当时状态保留，不表示其新派发仍可用）：页面范围的本体LOCAL Step06 v4与无依赖COMPUTATION Step07 v4已通过真实执行、发布、新进程Reader；独立C不用伪造Step06。跨run真实LOCAL发布→后继CATALOG的排队、冻结、前检及请求／发布范围交叉核验已有限通过。REFERENCE的真实L-v4前置→R-v2派发→Step07-v4发布→fresh Reader正控、容量阻断发布及逐R可用前置核验反例均通过。BUSINESS_BINDING的真实L/R/C前置→B-v2派发→Step07-v4发布→fresh Reader正控及私有冻结前置、公开绑定归属反例已通过；同LOCAL两定义别名错位的Reader修复有直接正反例，跨LOCAL的额外推断被现有角色地址与来源门拒绝。默认多kind CATALOG也已从真实LOCAL前置完成C/R/B派发、保存和fresh Reader，模型调用走新启动的正常速度。旧C四原文键、R/B整件及已发布Step07逐任务键均通过直接兼容检查；LOCAL逐任务与QUEUED/RUNNING/FAILED无产物状态查询已在真实发布及保存请求上取得2/2直接GREEN。能力目录的R/B、前置与任务键两项直接检查通过；同一脚本夹具的无配置能力发现→真实LOCAL运行→带前置默认CATALOG→排队任务查询→正式发布重开已通过1/1，属于有限零业务模型链。`readRequests`仍只有响应Schema、没有调度消费者；FAILED异常的全链可观察性也未因此完成。
+
+下文保留已实现的交接合同、历史版本验收及未实现目标；历史版本通过不代表其新派发仍开放，未实现项也不自动成为本轮开发任务。
 
 ## 阶段按实际职责命名
 
-八个 AnalysisStepKey 用于持久化定位。本表表达操作职责和阅读阶段。显示名结合真实意图、目标、已核任务种类和推导规则。活动解释和局部本体识别各自报告，共用发布格式的实时审阅与零启动迁移也分别报告。
+八个 AnalysisStepKey 用于持久化定位。本表表达当前操作职责和历史读取边界。显示名结合真实意图、目标、已核任务种类和推导规则。活动解释、普通本体阅读及历史实时审阅／零启动迁移分别报告，不因共用发布格式而混同。
 
 | 语义阶段 | 当前实际入口／边界 | 输入与输出 | 下游与待修 |
 |---|---|---|---|
@@ -22,16 +26,17 @@
 | 代码与入口采集 | `collect-code`，当前含可选前端 | 准备来源、官方编译输出／JDK／固定工具→入口、导航、前端索引、就绪报告 | 持久化分析；不能把尚未实施的独立`collect-frontend`当现有命令 |
 | 持久化材料分析 | `analyze-persistence --code-run` | 准确代码采集结果＋同源XML→持久化索引及局限 | 阅读材料组装，不重新启动JDT／Node |
 | 阅读材料／入口证据组装 | `assemble-materials --persistence-run`保留阅读包；可显式选择入口证据产品 | 准确上游及已保存正文→当前阅读包或入口证据产物 | 新产物按实际profile与上游来源核验；旧Activity路径仍按原合同 |
-| 局部业务识别 | `ontology-single`的页面范围局部识别已实际运行并发布 | 具体用途完整证据→实体、属性、动作、规则、量等局部候选 | 已有有限 JSON 摘要及已发布结果读取；FINISHED不等于语义审定 |
-| 引用与业务交接核对 | 已有材料准备、请求、派发、发布和独立 Reader。已验证指定范围和两项反例 | 准确局部结果、固定候选及源码→对应、关系、条件和归属 | 已发布R任务与整件结果的直接读取已核；能力目录已按实际命令列出R和前置语法 |
-| 计算逻辑解释 | 无依赖COMPUTATION可显式选择或在实际仅C的默认CATALOG运行 | 完整相关方法／SQL／实参及依赖→计算、条件、调用候选 | 计算发布及四个原文键可新进程查询；默认CATALOG若含未就绪R/B不能截断为C |
-| 业务场景绑定 | 以真实局部识别、引用核对和计算结果作为前置，完成限定发布、独立重开和两项来源反例 | 具体实体、真实引用核对与计算结果→场景量、规则、状态、指标 | 默认混合C/R/B已真实派发、发布、fresh重开，已发布任务键经Reader／Agent／CLI直接核验；能力目录已列B与默认混合路由 |
-| 本体整理与具名纠正 | `ontology-refinement`，已独立 | 准确基线、同源证据、计划及策略 → 审阅、纠正、原答采用、零启动引文迁移、隔离和问题处置 | 正式发布及业务图；通用readRequests补读调度尚未接通 |
-| 结果读取与业务图导出 | `inspect`、`artifact`，已支持有限`--format json`摘要 | 准确run及实际结果引用→摘要、完整受限artifact、HTML | 跨用途任务的四个原文键及已发布逐任务键已验；LOCAL逐任务和无结果状态已按真实已保存run取得2/2直接验证；本体图走`ONTOLOGY_VIEW_HTML`，历史report才用`render` |
+| 局部业务识别 | 普通`ontology-single --scope frontend-registered`；使用普通响应及基本检查策略 | 具体用途完整证据→模型原生本体记录、来源及未知 | 已有有限 JSON 摘要及已发布结果读取；FINISHED不等于语义审定 |
+| 引用与业务交接阅读 | 普通scoped `ontology-catalog`选择REFERENCE或默认混合，使用实际保存前置 | 准确局部结果及源码→模型报告的对应、关系、条件和归属 | 保模型原值、真实引用与来源；历史R-v2接线及反例见下文记录，不作新答案语义门 |
+| 计算逻辑解释 | 普通scoped CATALOG选择COMPUTATION或默认混合，依赖由实际任务确定 | 完整相关方法／SQL／实参及依赖→模型报告的计算、条件、调用记录 | 无依赖C不伪造LOCAL前置；默认CATALOG若含未就绪R/B不能截断为C，历史键仍按保存版本读取 |
+| 业务场景绑定 | 普通scoped CATALOG选择BUSINESS_BINDING或默认混合，消费实际L/R/C依赖 | 具体用途、真实引用与计算材料→模型报告的本体、规则、状态及指标 | 和其他首层用途共用普通响应／基本检查，保存原答与未知；历史来源反例和发布记录分别保留 |
+| 本体二轮只读精读 | 普通`ontology-refinement`，合同为`ontology-reading-driven-claim-review`＋`READ_CHECK_ONLY` | 准确首层checkpoint、原生记录及同源证据→两份独立意见、分歧、未知／缺答 | 原值及完整意见保存发布，`NOT_APPLIED`；无自动纠正／采用，readRequests无调度消费者 |
+| 历史具名纠正、采用与迁移 | 仅`inspect`／`artifact`及准确保存重开；旧专用新start／dispatch关闭 | 原冻结计划、原答、策略及来源→已保存的历史处置和显示 | 原历史身份与认证闭包保留；零启动配方也不绕过当前新start门 |
+| 结果读取与业务图导出 | `inspect`、`artifact`，已支持有限`--format json`摘要 | 准确run及实际结果引用→摘要、完整受限artifact、HTML | 当前`ONTOLOGY_VIEW_HTML`由原Reader调用`OntologyReviewedCompositionPresentation.readingDrivenHtml`并机械适配指定两层固定模板；正式导出验收见台账。历史键按各自保存合同读取，历史report才用`render` |
 
 Activity解释和业务流程发现保留原默认分支及真实入口；其内部DRAFT／REVIEW等不自动加入本体任务。Step08只保留历史报告读取／渲染，不恢复新报告生成。其余Source Agent及HTTP目前的占位不写成全链已实现。
 
-## CLI调用与交接的最薄目标
+## CLI调用与交接边界
 
 ### 发现真实能力
 
@@ -49,7 +54,7 @@ Activity解释和业务流程发现保留原默认分支及真实入口；其内
 
 ### 本体阅读的阶段选择
 
-保持唯一`start/execute-step`及现有五个Agent方法。本体`start`的parser接受`--reading-kind LOCAL|REFERENCE|COMPUTATION|BUSINESS_BINDING`；页面范围LOCAL与独立COMPUTATION、真实LOCAL前置后的REFERENCE，以及真实L/R/C前置后的BUSINESS_BINDING均已通过实际执行、v4发布与fresh Reader。B私有前置与公开归属的两项来源身份保护有直接正反例；同LOCAL两定义别名错位已被Reader拒绝。四个kind的语义和枚举值不变，也不新增L/R/C/B命令。
+保持唯一`start/execute-step`及现有五个Agent方法。当前首层使用普通scoped请求和`ontology-reading-driven-basic-validation`，`--reading-kind LOCAL|REFERENCE|COMPUTATION|BUSINESS_BINDING`仍选择实际阅读用途；二层使用准确首层checkpoint和普通只读计划，不进入历史纠正／采用／迁移。四个kind的语义和枚举值不变，也不新增L/R/C/B命令。下列原五入口／99／395及v4、v5的具体接线、失败与验收保留为历史记录；其“本次／当前／后续”均指原记录的当时状态，不是当前新派发或继续旧计划的指令。
 
 选择合同必须冻结：准确manifest／来源、原选区、kind、该kind任务地址、实际前置引用、依赖策略、模型配置、预算。范围取原选区与kind的交集，不能从全局manifest再展开到2314；395只是现有数据分母，不是框架常数。
 
@@ -127,13 +132,13 @@ Skill读取真实capabilities和用户的终点／范围，检查准确前置，
 
 双向审计整改将普通本体摘要的 `stage` 与真实读取 kind 对齐。混合运行使用已经冻结的阶段集合，整件查询键按保存的 producer 和发布库存推导。历史 plan-v19／v20／v21 可显式交给 `inspect` 核准确计划；`capabilities` 可发现本体受限菜单。技术证据容量失败使用独立 `inspect` 读取已保存的实际值、单位和上限。可执行命令见[Skill 本体参考](../../skills/source-analysis/references/ontology-analysis.md)，各验证边界见[双向审计整改回执](../reviews/evidence-ontology-bidirectional-audit-remediation-delivery-20261105.md)。
 
-模型提出readRequests时，仅是问题提案。正式CLI已有`artifact --key ONTOLOGY_REFINEMENT_SOURCE_MENU --task-ref <准确任务>`及plan-v4受限补文选择，实际命令见[Skill本体参考](../../skills/source-analysis/references/ontology-analysis.md)。这条外部菜单路径可供具名准备使用。readRequests仍无自动调度消费者；Skill只能选择已允许的引用。
+模型提出readRequests时，仅是问题提案，当前没有自动调度消费者。正式CLI的`artifact --key ONTOLOGY_REFINEMENT_SOURCE_MENU --task-ref <准确任务>`只查询准确已发布任务的受限菜单；它不授权新plan-v4、补读、CHECK／CORRECT或纠正续跑。准确查询和当前普通两轮命令见[Skill本体参考](../../skills/source-analysis/references/ontology-analysis.md)。
 
-现有plan-v4选择经Reader补正文，核位置、SHA与范围，再绑定准备材料及来源。局部阅读按获准范围消费真实请求。自动消费模型提案仍需独立定义派发条件、停止条件和预算约束。任意路径、越界来源和缺物理定位继续拒绝。
+历史plan-v4选择经Reader补正文、核位置／SHA／范围并绑定材料与来源；这些准确保存事实继续按旧合同重开。自动消费模型提案没有当前入口，本轮不新增调度器或派发条件。任意路径、越界来源和缺物理定位继续拒绝。
 
-已有recordCorrectionPolicy只对已登记目标、预先冻结的recipe做最多三次稳定记录物理启动。它可作为正式具名纠正的执行器；不扩大成任意目标发现／无限补问，不换策略获得第四次。新补文不能追认旧引文；正确兄弟保持，未知任务不重发。现有395范围不因Skill编排重跑。
+历史recordCorrectionPolicy只对已登记目标和预先冻结recipe限定最多三次稳定记录物理启动；该历史控制不再作为Skill可启动的当前具名纠正路线。原预算、原处置和原引文身份保留，未知STARTED不重发，不换策略取得第四次。现有395范围不因Skill编排重跑。
 
-本体图从正式artifact读取，点击属性／明细／关系信息继续消费现有结构。`render`只重渲历史报告，不能教Skill用它生成本体图；也不能把技术证据边直接当业务发生或审核必经关系。
+当前普通本体图沿原`artifact --key ONTOLOGY_VIEW_HTML`出口读取，由`OntologyReviewedCompositionPresentation.readingDrivenHtml`消费Reader已核目录，使用`approved-business-view.html`与`approved-business-panorama.html`两层指定资源；数据机械映射和固定模板守恒由[导出设计](evidence-ontology/ordinary-reading-export.md)拥有，正式stdout及验收状态以[清理台账](../reviews/source-to-final-cli-reachability-and-cleanup-20261117.md)为准。历史HTML按原合同／模板读取。`render`只重渲历史报告，不能教Skill用它生成本体图；也不能把技术证据边直接当业务发生或审核必经关系。
 
 ## 命名修改的三种边界
 
@@ -159,11 +164,13 @@ Skill读取真实capabilities和用户的终点／范围，检查准确前置，
 - 用真实CLI→scripted Provider→发布→新进程Reader→artifact串联，核每步stdout JSON、准确文件键及问题位置；失败也可观察实际保存范围，来源损坏仍拒绝。退出0不等于语义正确。
 - 同一源码／原答下，Java职责重命名不改业务记录、来源、顺序、模型调用数。新Prompt／原因文字变化单列，原请求／原答不改；wire／路由不随Java类名暗变。
 - 默认Activity／Process、严格旧读、历史报告渲染与本体图读取分别验证。未把当前技术新材料接到旧Activity state前，Skill明确不宣称全链可达。
-- 编排不以摘要代原文、不隐藏问题、不新建框架；同源补文、模型补读、具名纠正、语义审定及正式准入各有实际消费者，缺消费者继续标未实现。
+- 编排不以摘要代原文、不隐藏问题、不新建框架；当前普通两轮不自动补读、纠正或采用，readRequests无调度消费者。历史具名纠正／准入的保存消费者不构成新派发能力；独立前端命令和HTTP业务入口仍未实现，Step08仅历史读取／渲染。
 
-本文完成的是设计与反向审计基准，尚不是生产完成证明或可直接执行的计划。后续计划需逐项列真实文件／方法、配置与观察合同、Reader消费者、相关测试及工时；尤其分kind外部化、source/raw保护和兼容身份不能当作文案改名估算。
+本文区分当前路由、历史合同与未实现目标；不单凭设计文字宣布正式交付完成。当前指定模板导出和清理的实施／验收归属[已批准计划](../plans/approved-template-and-cli-cleanup.md)及清理台账，历史计划与旧测量保持原身份，不作为恢复旧业务运行的授权。
 
-### Scoped profile 的 Set 顺序回归合同
+### 历史Scoped profile的Set顺序回归合同（只读保留）
+
+以下保留原回归合同及当时的运行状态，涉及的v4→v5零任务refinement新start现已由普通阅读门关闭；旧测试／运行记录不构成当前可执行配方，也不改变保存profile、来源及摘要的准确核验。
 
 `OntologyConfiguredRuntime.sourceMenu` 和 `prepareScopedRefinement` 都须将冻结文件中的原始 `profile` 按封闭的 `OntologyProfile` 字段形状严格解码，再与已保存 `OntologyRunInputs.profile` 的 typed record 比较；不得把该 typed record 重新编码为 JSON 后作数组字节比较。`OntologyProfile` 的三个 Set 字段（`excludedMethodKeys`、`excludedPathFragments`、`specificMethodPathFragments`）因此按成员语义比较，运行时 `Set` 的迭代顺序不得使合法的 scoped catalog 或 v4→v5 refinement 被拒绝。未知字段或无法按该 record 解码的冻结 profile 仍拒绝。
 

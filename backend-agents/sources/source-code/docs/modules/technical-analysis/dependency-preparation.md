@@ -1,10 +1,10 @@
 # Maven 输出文件、Agent 操作与 Java 确定性交接
 
-状态：官方 `dependency:build-classpath` 已从固定源码导出 106 个可读 JAR，同源 `help:effective-pom` 也已导出。v2 文件交接已接入配置、正式 Agent、私有记录和排队复核；固定源码的正式运行已保存环境 READY 并进入 JDT 导航。全量调用准确性与 Vue→SQL 验收仍未通过，环境 READY 和 fixture 成功不能代替。Java 不运行 Maven、不下载、不求值父 POM。
+状态：历史上官方 `dependency:build-classpath` 已从固定源码导出106个可读JAR，同源有效POM也曾用于正式交接。当前真实重跑预检发现这两份临时目录输出已不存在，正式采集保存了可查询BLOCKED；不能把历史READY当成本次输入仍可用。[恢复与真实全链设计](../evidence-ontology/native-first-reading-live-handoff.md#三恢复同源maven交接先修运行输入不新写依赖模块)规定持久运行目录、同源核验及具名Maven执行边界。Java不运行Maven、不下载、不求值父POM。
 
 **当前生产交接：**用户或获授权的 Agent 取得 Maven 的 classpath 和有效 POM 文件，只把实际文件位置、所选模块和目标 JDK 位置交给 `collect-code`。Java 从原始输出提取支持范围内的设置，绑定 R0 并形成实际环境；不再要求 Agent 另写语义 JSON。历史 v1 结果可查询，当前collect-code接受配置v2；本次四操作目标的配置v3沿用同一Maven输出子结构，私有java-compilation-input-v2不变。版本以[运行合同](cli-and-runtime.md#5-版本与兼容)为准。
 
-框架能力发现仍有另一个程序缺口：当前ApplicationProfileDetector只看冻结原POM的有限直接依赖，不能充分利用已经READY的模块classpath。[通用薄整改设计](portability-remediation.md#5-传递依赖能力识别)拟检查已准入环境中的少量标准API锚，按模块保存能力证据，消除“间接引入却不能发现”的错误前置；不重新求解依赖，不增加客户starter白名单，也不把JAR出处伪造为POM引文。现有编译交接形状和完整性检查保持，本轮仅设计、尚未实现。
+框架能力发现已有显式`java.frameworkDiscovery: admitted-module-classpath`分支，从已准入模块classpath核有限标准API并保存能力证据；旧冻结配置仍按原POM规则。直接依赖与内部starter传递依赖的真实工具验收见[生产回执](../../reviews/technical-analysis-portability-production-acceptance.md)。它不重新求解Maven依赖，也不证明全部业务入口已采齐；同源编译文件交接和完整性检查继续保留。
 
 ## 1. 分工：不要让 Java 再做一遍 Maven 的事
 

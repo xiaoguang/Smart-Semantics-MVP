@@ -4,6 +4,8 @@ const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const parser = require('vue-eslint-parser')
+const eslintScope = require('eslint-scope')
+const visitorKeys = require('eslint-visitor-keys').KEYS
 
 const REQUEST_SCHEMA = 'frontend-syntax-request-v1'
 const RESPONSE_SCHEMA = 'frontend-syntax-v1'
@@ -35,10 +37,11 @@ function fileFallbackUnit(file) {
 }
 
 function parseFile(file) {
-  return parser.parseForESLint(file.sourceText, {
+  const parsed = parser.parseForESLint(file.sourceText, {
     sourceType: 'module',
     ecmaVersion: 'latest',
     filePath: file.path,
+    eslintScopeManager: true,
     ecmaFeatures: {
       jsx: true,
     },
@@ -46,7 +49,58 @@ function parseFile(file) {
       filter: true,
       interpolationAsNonHTML: false,
     },
-  }).ast
+  })
+  try {
+    const scopes = parsed.scopeManager ?? eslintScope.analyze(parsed.ast, {
+      sourceType: 'module', ecmaVersion: 2022, childVisitorKeys: visitorKeys,
+    })
+    file.references = new WeakMap()
+    for (const scope of scopes.scopes) {
+      for (const reference of scope.references) file.references.set(reference.identifier, reference)
+    }
+    file.moduleVariables = new Map(
+      (scopes.scopes.find((scope) => scope.type === 'module')?.variables ?? [])
+        .map((variable) => [variable.name, variable]),
+    )
+  } catch {
+    file.scopeUnavailable = true
+    file.references = new WeakMap()
+    file.moduleVariables = new Map()
+  }
+  return parsed.ast
+}
+
+function stableVariable(variable) {
+  return variable && variable.references.every((reference) => !reference.isWrite() || reference.init)
+}
+
+function importedBinding(file, identifier) {
+  if (identifier?.type !== 'Identifier') return null
+  const variable = file.references?.get(identifier)?.resolved
+  if (!stableVariable(variable) || variable.defs.length !== 1 || variable.defs[0].type !== 'ImportBinding') return null
+  return file.imports.get(variable.name) ?? null
+}
+
+function exportedLocalName(file, exportedName) {
+  for (const statement of file.ast.body) {
+    if (statement.type === 'ExportDefaultDeclaration' && exportedName === 'default') {
+      return statement.declaration.type === 'Identifier' ? statement.declaration.name : null
+    }
+    if (statement.type !== 'ExportNamedDeclaration') continue
+    const declaration = statement.declaration
+    if (declaration?.type === 'FunctionDeclaration' && declaration.id?.name === exportedName) return exportedName
+    if (declaration?.type === 'VariableDeclaration'
+      && declaration.declarations.some((entry) => entry.id.type === 'Identifier' && entry.id.name === exportedName)) return exportedName
+    const specifier = statement.specifiers?.find((entry) => (entry.exported.name ?? entry.exported.value) === exportedName)
+    if (specifier?.local?.type === 'Identifier') return specifier.local.name
+  }
+  return null
+}
+
+function plainConfiguration(object) {
+  return object?.type === 'ObjectExpression'
+    && object.properties.every((property) => property.type === 'Property' && !property.computed && property.kind === 'init')
+    && new Set(object.properties.map(propertyName)).size === object.properties.length
 }
 
 function walkAll(root, predicate, { skipNestedFunctions = false } = {}) {
@@ -192,14 +246,16 @@ function importsFor(file, aliases, filesByPath) {
           : specifier.type === 'ImportSpecifier'
             ? specifier.imported.name ?? specifier.imported.value
             : null
-      if (importedName) imports.set(specifier.local.name, { importedName, targetPath })
+      if (importedName) imports.set(specifier.local.name, { importedName, targetPath, sourceSpecifier: node.source.value })
     }
   }
   return imports
 }
 
 function localDeclaration(file, name) {
-  for (const statement of file.ast.body) {
+  for (const outer of file.ast.body) {
+    const statement = outer.type === 'ExportNamedDeclaration' ? outer.declaration : outer
+    if (!statement) continue
     if (statement.type === 'FunctionDeclaration' && statement.id?.name === name) return statement
     if (statement.type === 'VariableDeclaration') {
       const declarator = statement.declarations.find(
@@ -212,10 +268,12 @@ function localDeclaration(file, name) {
 }
 
 function localDeclarationStatement(file, name) {
-  for (const statement of file.ast.body) {
+  for (const outer of file.ast.body) {
+    const statement = outer.type === 'ExportNamedDeclaration' ? outer.declaration : outer
+    if (!statement) continue
     if (statement.type !== 'VariableDeclaration') continue
     if (statement.declarations.some((entry) => entry.id.type === 'Identifier' && entry.id.name === name)) {
-      return statement
+      return outer
     }
   }
   return null
@@ -292,19 +350,16 @@ function mixinMethodTarget(componentFile, methodName, filesByPath) {
 }
 
 function axiosBaseUrl(requestFile, exportedAxiosName) {
-  let localServiceName = null
-  for (const statement of requestFile.ast.body) {
-    if (statement.type !== 'ExportNamedDeclaration') continue
-    const specifier = statement.specifiers?.find(
-      (entry) => (entry.exported.name ?? entry.exported.value) === exportedAxiosName,
-    )
-    if (specifier) localServiceName = specifier.local.name
-  }
-  if (!localServiceName) return null
+  const localServiceName = exportedLocalName(requestFile, exportedAxiosName)
+  if (!localServiceName || !stableVariable(requestFile.moduleVariables.get(localServiceName))) return null
   const service = localDeclaration(requestFile, localServiceName)
   const serviceDeclaration = localDeclarationStatement(requestFile, localServiceName)
-  if (service?.type !== 'CallExpression' || memberPath(service.callee) !== 'axios.create') return null
+  if (service?.type !== 'CallExpression' || service.callee.type !== 'MemberExpression'
+    || service.callee.computed || service.callee.property.name !== 'create') return null
+  const factory = importedBinding(requestFile, service.callee.object)
+  if (factory?.sourceSpecifier !== 'axios' || factory.importedName !== 'default' || factory.targetPath) return null
   const configuration = service.arguments[0]
+  if (!plainConfiguration(configuration)) return null
   const baseURL = configuration && propertyNamed(configuration, 'baseURL')
   if (!baseURL) return null
   if (baseURL.value.type !== 'Identifier') {
@@ -316,6 +371,9 @@ function axiosBaseUrl(requestFile, exportedAxiosName) {
       sourceUnitKind: serviceDeclaration ? 'STATIC_DECLARATION' : 'FILE_FALLBACK',
     }
   }
+  const baseBinding = requestFile.references?.get(baseURL.value)?.resolved
+  if (baseBinding?.defs.length !== 1 || baseBinding.defs[0].type !== 'Variable'
+    || !stableVariable(baseBinding)) return null
   const declaration = localDeclaration(requestFile, baseURL.value.name)
   if (declaration?.type === 'LogicalExpression' && declaration.operator === '||') {
     const fallback = literalString(declaration.right)
@@ -338,25 +396,29 @@ function axiosBaseUrl(requestFile, exportedAxiosName) {
   }
 }
 
-function getActionPipeline(mixinFile, mixinMethod, filesByPath) {
+function resolveStaticRequestPipeline(mixinFile, mixinMethod, filesByPath) {
   const candidates = []
   for (const call of callsInFunction(mixinMethod)) {
-    if (call.callee.type !== 'Identifier' || call.callee.name !== 'getAction' || call.arguments.length < 1) continue
-    const imported = mixinFile.imports.get(call.callee.name)
-    if (!imported?.targetPath || imported.importedName !== 'getAction') continue
+    if (call.arguments.length < 1 || memberPath(call.arguments[0]) !== 'this.url.list') continue
+    const imported = importedBinding(mixinFile, call.callee)
+    if (!imported?.targetPath) continue
     const manageFile = filesByPath.get(imported.targetPath)
-    const getAction = manageFile && declaredExport(manageFile, imported.importedName)
-    if (!manageFile || !getAction?.params || getAction.params[0]?.type !== 'Identifier') continue
-    const urlParameter = getAction.params[0].name
-    for (const axiosCall of callsInFunction(getAction)) {
-      if (axiosCall.callee.type !== 'Identifier' || axiosCall.arguments[0]?.type !== 'ObjectExpression') continue
-      const axiosImport = manageFile.imports.get(axiosCall.callee.name)
-      if (!axiosImport?.targetPath || axiosImport.importedName !== 'axios') continue
+    const wrapperFunction = manageFile && declaredExport(manageFile, imported.importedName)
+    const localName = manageFile && exportedLocalName(manageFile, imported.importedName)
+    if (!manageFile || !wrapperFunction?.params || wrapperFunction.params[0]?.type !== 'Identifier'
+      || !localName || !stableVariable(manageFile.moduleVariables.get(localName))) continue
+    for (const axiosCall of callsInFunction(wrapperFunction)) {
+      const axiosImport = importedBinding(manageFile, axiosCall.callee)
+      if (!axiosImport?.targetPath) continue
       const configuration = axiosCall.arguments[0]
+      if (!plainConfiguration(configuration)) continue
       const url = propertyNamed(configuration, 'url')
       const method = propertyNamed(configuration, 'method')
       const httpMethod = literalString(method?.value)
-      if (url?.value?.type !== 'Identifier' || url.value.name !== urlParameter || !httpMethod) continue
+      if (url?.value?.type !== 'Identifier' || !httpMethod) continue
+      const boundUrl = manageFile.references?.get(url.value)?.resolved
+      if (boundUrl?.defs.length !== 1 || boundUrl.defs[0].type !== 'Parameter'
+          || boundUrl.defs[0].name !== wrapperFunction.params[0] || !stableVariable(boundUrl)) continue
       const requestFile = filesByPath.get(axiosImport.targetPath)
       if (!requestFile || !declaredExport(requestFile, axiosImport.importedName)) continue
       const base = axiosBaseUrl(requestFile, axiosImport.importedName)
@@ -364,9 +426,11 @@ function getActionPipeline(mixinFile, mixinMethod, filesByPath) {
       candidates.push({
         mixinFile,
         mixinMethod,
-        getActionCall: call,
+        wrapperCall: call,
         manageFile,
-        getAction,
+        wrapperFunction,
+        wrapperExportName: imported.importedName,
+        clientExportName: axiosImport.importedName,
         axiosCall,
         requestFile,
         base,
@@ -446,26 +510,26 @@ function requestObservation({ page, instanceKey, pageCall, pageMethodName, pageM
       ...loadSegment,
       segment(
         pipeline.mixinFile,
-        pipeline.getActionCall,
+        pipeline.wrapperCall,
         pipeline.mixinMethod,
         'FUNCTION',
         unitId(pipeline.mixinFile, pipeline.mixinMethodName),
-        unitId(pipeline.manageFile, 'getAction'),
+        unitId(pipeline.manageFile, pipeline.wrapperExportName),
       ),
       segment(
         pipeline.manageFile,
         pipeline.axiosCall,
-        pipeline.getAction,
+        pipeline.wrapperFunction,
         'FUNCTION',
-        unitId(pipeline.manageFile, 'getAction'),
-        unitId(pipeline.requestFile, 'axios'),
+        unitId(pipeline.manageFile, pipeline.wrapperExportName),
+        unitId(pipeline.requestFile, pipeline.clientExportName),
       ),
       segment(
         pipeline.requestFile,
         pipeline.base.call,
         pipeline.base.sourceUnit,
         pipeline.base.sourceUnitKind,
-        unitId(pipeline.requestFile, 'axios'),
+        unitId(pipeline.requestFile, pipeline.clientExportName),
         'axios',
       ),
     ],
@@ -486,15 +550,17 @@ function childRequestChains(page, children, filesByPath) {
         if (!callPath?.startsWith(prefix)) continue
         const childMethodName = callPath.slice(prefix.length)
         const childMethod = childMethods.get(childMethodName)
-        if (!childMethod) continue
+        if (!childMethod) { noteDiscovery(page, 'CHILD_METHOD_UNRESOLVED'); continue }
         for (const loadCall of callsInFunction(childMethod)) {
           const loadPath = memberPath(loadCall.callee)
           if (!loadPath?.startsWith('this.')) continue
           const loadMethodName = loadPath.slice('this.'.length)
+          if (loadCall.callee.object?.type !== 'ThisExpression' || childMethods.has(loadMethodName)) continue
           const mixinTarget = mixinMethodTarget(childUse.child, loadMethodName, filesByPath)
-          if (!mixinTarget || !staticDataListUrl(childOptions)) continue
-          const pipeline = getActionPipeline(mixinTarget.mixinFile, mixinTarget.method, filesByPath)
-          if (!pipeline) continue
+          if (!mixinTarget) { noteDiscovery(page, 'COMPONENT_METHOD_BINDING_UNRESOLVED'); continue }
+          if (!staticDataListUrl(childOptions)) { noteDiscovery(page, 'STATIC_REQUEST_URL_UNRESOLVED'); continue }
+          const pipeline = resolveStaticRequestPipeline(mixinTarget.mixinFile, mixinTarget.method, filesByPath)
+          if (!pipeline) { noteDiscovery(page, 'REQUEST_CHAIN_UNCONFIRMED'); continue }
           pipeline.mixinMethodName = mixinTarget.methodName
           observations.push(
             requestObservation({
@@ -529,10 +595,11 @@ function directPageRequestChains(page, filesByPath) {
       const methodPath = memberPath(pageCall.callee)
       if (!methodPath?.startsWith('this.')) continue
       const mixinMethodName = methodPath.slice('this.'.length)
+      if (pageCall.callee.object?.type !== 'ThisExpression' || methods.has(mixinMethodName)) continue
       const mixinTarget = mixinMethodTarget(page, mixinMethodName, filesByPath)
-      if (!mixinTarget) continue
-      const pipeline = getActionPipeline(mixinTarget.mixinFile, mixinTarget.method, filesByPath)
-      if (!pipeline) continue
+      if (!mixinTarget) { noteDiscovery(page, 'COMPONENT_METHOD_BINDING_UNRESOLVED'); continue }
+      const pipeline = resolveStaticRequestPipeline(mixinTarget.mixinFile, mixinTarget.method, filesByPath)
+      if (!pipeline) { noteDiscovery(page, 'REQUEST_CHAIN_UNCONFIRMED'); continue }
       pipeline.mixinMethodName = mixinTarget.methodName
       observations.push(
         requestObservation({
@@ -590,6 +657,11 @@ function validateRequest(request) {
   }
 }
 
+function noteDiscovery(file, code) {
+  file.discoveryNotices ??= new Set()
+  file.discoveryNotices.add(code)
+}
+
 function scan(request) {
   validateRequest(request)
   const selectedRoots = Array.isArray(request.selectedRoots) ? request.selectedRoots : []
@@ -626,15 +698,40 @@ function scan(request) {
     })
   }
   for (const file of files) {
-    if (file.ast) file.imports = importsFor(file, aliases, filesByPath)
+    if (file.ast) {
+      file.imports = importsFor(file, aliases, filesByPath)
+      for (const imported of file.imports.values()) {
+        const local = imported.sourceSpecifier.startsWith('.') || Object.keys(aliases)
+          .some((alias) => imported.sourceSpecifier.startsWith(alias.replace(/\/$/, '') + '/'))
+        if (local && !imported.targetPath) noteDiscovery(file, 'LOCAL_IMPORT_UNRESOLVED')
+      }
+    }
   }
-  for (const observation of finiteStaticChains(filesByPath)) {
-    records.push({
-      schemaVersion: RESPONSE_SCHEMA,
-      recordType: 'HTTP_REQUEST',
-      key: observation.requestId,
-      payload: observation,
-    })
+  const observations = finiteStaticChains(filesByPath)
+  const coveredFiles = new Set(observations.flatMap((observation) => [observation.pagePath,
+    ...observation.wrapperPath.map((wrapper) => wrapper.sourcePath)]))
+  for (const observation of observations) {
+    records.push({ schemaVersion: RESPONSE_SCHEMA, recordType: 'HTTP_REQUEST', key: observation.requestId, payload: observation })
+  }
+  for (const file of files) {
+    if (!file.ast) continue
+    if (file.scopeUnavailable) noteDiscovery(file, 'SCOPE_BINDING_UNAVAILABLE')
+    if (file.path.endsWith('.vue') && !coveredFiles.has(file.path)) noteDiscovery(file, 'NO_SUPPORTED_HTTP_CHAIN_FOUND')
+    const coveredCalls = new Set(observations.flatMap((observation) => observation.wrapperPath
+      .filter((wrapper) => wrapper.sourcePath === file.path).map((wrapper) => wrapper.sourceRange.startOffsetUtf16)))
+    for (const call of walkAll(file.ast, (node) => node.type === 'CallExpression')) {
+      const callee = call.callee
+      const globalFetch = callee.type === 'Identifier' && callee.name === 'fetch'
+        && !file.references?.get(callee)?.resolved
+      const factory = callee.type === 'MemberExpression' && !callee.computed ? importedBinding(file, callee.object) : null
+      if ((globalFetch || (factory?.sourceSpecifier === 'axios' && !factory.targetPath))
+          && !coveredCalls.has(call.range[0])) noteDiscovery(file, 'UNSUPPORTED_NETWORK_CALL')
+    }
+    if (walkAll(file.ast, (node) => node.type === 'ImportExpression').length)
+      noteDiscovery(file, 'DYNAMIC_IMPORT_UNSUPPORTED')
+    for (const code of [...(file.discoveryNotices ?? [])].sort()) {
+      diagnostics.push({ code, sourcePath: file.path, sourceHash: file.sourceHash, requestId: null })
+    }
   }
   for (const diagnostic of diagnostics) {
     records.push({

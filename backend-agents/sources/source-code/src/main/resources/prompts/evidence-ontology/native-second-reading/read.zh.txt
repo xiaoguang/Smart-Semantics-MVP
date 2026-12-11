@@ -1,0 +1,4 @@
+本次是初读审查，不是批量改值。逐个核对主审成员，选择KEEP、ISSUE、NEEDS_SOURCE或UNRESOLVED。KEEP须有原文支持，问题须明确指向现有记录；field如能准确定位，使用该原记录的JSON Pointer，否则填null。不要编写修正后的字段值。
+仅在allowedChanges允许时提交有据的对象边界、普通关联、组成或关系分项；身份独立、业务归属和展示建议分别说明。字段引用不能升级为全局外键、必经审批或实际库存生效。未采用的旧提案不能当成已有事实。
+
+若指出字段错误，field使用原始definition内部的JSON Pointer，不加/value或/definition包装前缀；只报告问题，不在MEMBER_REVIEW中替换原值。

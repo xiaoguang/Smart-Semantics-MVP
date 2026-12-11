@@ -395,6 +395,40 @@
                             </arguments>
                         </configuration>
                     </execution>
+                    <execution>
+                        <id>declare-formal-source-analysis-runtime</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>java</goal>
+                        </goals>
+                        <configuration>
+                            <mainClass>org.sourceanalysis.app.adapter.cli.SourceAnalysisRuntimeDeclaration</mainClass>
+                            <classpathScope>runtime</classpathScope>
+                            <arguments>
+                                <argument>${project.basedir}</argument>
+                                <argument>${project.build.directory}</argument>
+                                <argument>${project.build.finalName}.jar</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>formal-source-analysis-runtime-classpath</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>build-classpath</goal>
+                        </goals>
+                        <configuration>
+                            <includeScope>runtime</includeScope>
+                            <outputFile>${project.build.directory}/source-analysis-runtime-classpath.txt</outputFile>
+                            <regenerateFile>true</regenerateFile>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
             <plugin>

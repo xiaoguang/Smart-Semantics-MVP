@@ -313,6 +313,10 @@ public final class OntologyBusinessRefiner {
     for (OntologyRefinementInput.PreparedRead prepared : List.copyOf(preparedReads)) {
       ExactReuse exactReuse = exactReuses.get(prepared.request().taskId());
       RecordCorrectionAttempt correction = recordCorrectionAttempts.get(prepared.request().taskId());
+      if(correction!=null && correction.supplemental()!=null) {
+        if(readingBudget==null)throw new IllegalArgumentException("supplemental correction requires original shared budget");
+        store.verifyOntologySupplementalCorrectionBinding(correction.supplemental(),readingBudget);
+      }
       Execution execution =
           execution(
               scope,
@@ -393,16 +397,26 @@ public final class OntologyBusinessRefiner {
         case "CHECK" -> "ONTOLOGY_SCOPED_CHECK";
         default -> throw new IllegalArgumentException("unknown scoped live stage");
       };
-      if (!Set.of("scoped-live-v1", "scoped-live-v2").contains(live.path("protocolVersion").asText())
+      boolean sourceScope = OntologyRefinementMaterial.usesSourceScopeIndependentReading(sourceMap);
+      ObjectNode modelInput = prepared.input();
+      boolean inputIdentityMatches = sourceScope
+          ? modelInput.at("/scope/outputTaskRef").asText().equals(prepared.schema().at("/properties/taskRef/const").asText())
+              && modelInput.at("/scope/sourceTaskRef").equals(sourceMap.at("/preciseReadingAuthority/materialTaskRef"))
+              && modelInput.at("/scope/sourceRun").equals(sourceMap.at("/preciseReadingAuthority/sourceOwnerRunId"))
+              && !modelInput.has("taskRef") && !modelInput.has("scopeRef")
+          : request.taskId().equals(modelInput.path("taskRef").asText())
+              && text(live,"scopeRef").equals(modelInput.path("scopeRef").asText());
+      if (!Set.of("scoped-live-v1", "scoped-live-v2", "native-first-reading-review", "issue-guided-native-review", "issue-guided-native-repair").contains(live.path("protocolVersion").asText())
           || !request.taskId().equals(text(live, "taskKey"))
-          || !request.taskId().equals(prepared.input().path("taskRef").asText())
+          || !inputIdentityMatches
           || !kind.equals(request.taskKind())
-          || !text(live, "scopeRef").equals(prepared.input().path("scopeRef").asText())
           || "CHECK".equals(stage) && recordCorrectionAttempt != null)
         throw new IllegalArgumentException("scoped live request differs from frozen stage");
       validateTaskScope(scope, live);
       ObjectNode configuration = object(live.get("modelConfiguration"), "scoped model configuration");
-      validateScopedFastConfiguration(configuration);
+      // The scoped entry flag selects the protocol, not the request's frozen service tier.
+      if (configuration.path("fastMode").asBoolean(false)) validateScopedFastConfiguration(configuration);
+      else validateNormalConfiguration(configuration);
       verifyRecordCorrectionAttempt(sourceMap, recordCorrectionAttempt);
       return new Execution(request.taskId(), kind, prepared, live.deepCopy(),
           configuration.deepCopy(), fingerprint(request, live), sha256(request.taskId()),
@@ -709,7 +723,8 @@ public final class OntologyBusinessRefiner {
             sha256(CANONICAL.encodeCanonical(logicalIdentity).copyToByteArray()));
       } else if (readingBudget != null) {
         RecordCorrectionAttempt correction = execution.recordCorrectionAttempt();
-        store.reserveOntologyReadingRecordStart(readingBudget, correction.stableIdentity(),
+        if(correction.supplemental()!=null)store.reserveOntologySupplementalCorrectionStart(readingBudget,correction.supplemental(),physicalKey,execution.taskKey(),execution.fingerprint());
+        else store.reserveOntologyReadingRecordStart(readingBudget, correction.stableIdentity(),
             correction.round(), physicalKey, execution.taskKey(), execution.fingerprint());
       } else if (execution.recordCorrectionAttempt() == null) {
         store.reserveOntologyRefinementStart(
@@ -771,8 +786,13 @@ public final class OntologyBusinessRefiner {
           && (failure.requestStarted() || raw.status() == StructuredModelRawCapture.Status.COMPLETE)) {
         store.observeOntologyReadingStart(readingBudget, physicalKey);
       }
+      // A proven local capacity rejection has no active request. Keep its spent reservation,
+      // but do not let it permanently consume a concurrency permit. Generic UNKNOWN stays open.
+      boolean knownNotDispatched = "INPUT_CAPACITY_EXCEEDED".equals(failure.reasonCode())
+          && !failure.requestStarted() && raw.status() == StructuredModelRawCapture.Status.NOT_AVAILABLE;
       boolean terminal = readingBudget == null
-          ? !failure.requestStarted() || failure.requestEnded() : failure.requestEnded();
+          ? !failure.requestStarted() || failure.requestEnded()
+          : failure.requestEnded() || knownNotDispatched;
       OntologyRefinementInput.ReadingResult result =
           persist(
               budget,
@@ -1025,6 +1045,46 @@ public final class OntologyBusinessRefiner {
     return value;
   }
 
+  /** Mechanical input witness only. The caller must separately authenticate the historical
+   * implementation and its provided-materials route; this value grants no execution authority. */
+  public static ObjectNode legacyNativePreflightWitness(ObjectNode outcome, ObjectNode started) {
+    ObjectNode metadata = object(outcome.get("metadata"), "historical metadata"), saved = object(outcome.get("request"), "historical request");
+    ObjectNode task = object(metadata.get("frozenTask"), "historical task"), model = object(metadata.get("modelConfiguration"), "historical model");
+    String key = text(outcome, "taskKey");
+    if (!"ontology-refinement-request-v1".equals(text(saved,"schemaVersion"))
+        || !"ontology-refinement-started-v1".equals(text(started,"schemaVersion"))
+        || !"ONTOLOGY_SCOPED_READ".equals(text(outcome,"kind")) || !key.equals(text(saved,"taskId"))
+        || !key.equals(text(started,"taskKey")) || !key.equals(task.path("taskKey").asText())
+        || !outcome.path("kind").equals(started.path("kind")) || !outcome.path("kind").equals(saved.path("taskKind"))
+        || started.path("maxAttempts").asInt(-1) != 1 || !task.equals(metadata.at("/sourceMap/scopedReadingTask"))
+        || !model.equals(started.path("modelConfiguration")) || !model.equals(task.path("modelConfiguration"))
+        || !model.path("fastMode").asBoolean() || !"fast".equals(model.path("serviceTier").asText())
+        || !"gpt-5.6-luna".equals(model.path("model").asText()) || !"low".equals(model.path("reasoningEffort").asText())
+        || !metadata.path("requestStarted").isBoolean() || metadata.path("requestStarted").asBoolean()
+        || !metadata.path("requestEnded").isBoolean() || metadata.path("requestEnded").asBoolean()
+        || !metadata.path("structureValid").isBoolean() || metadata.path("structureValid").asBoolean()
+        || !"NOT_AVAILABLE".equals(metadata.path("rawCaptureStatus").asText())
+        || !"NOT_AVAILABLE".equals(outcome.at("/rawResponse/status").asText())
+        || !outcome.path("diagnostics").isArray() || outcome.path("diagnostics").size() != 1
+        || !"UNKNOWN".equals(outcome.at("/diagnostics/0/code").asText())
+        || !metadata.path("providerBindingKey").equals(started.path("providerBindingKey"))
+        || !metadata.path("quotaScope").equals(started.path("quotaScope")))
+      throw new IllegalArgumentException("NATIVE_HISTORICAL_PREFLIGHT_SHAPE_INVALID");
+    StructuredModelRequest request = new StructuredModelRequest(text(saved,"taskId"),text(saved,"taskKind"),text(saved,"systemInstructions"),
+        ImmutableBytes.copyOf(Base64.getDecoder().decode(text(saved,"inputBase64"))),
+        ImmutableBytes.copyOf(Base64.getDecoder().decode(text(saved,"schemaBase64"))),saved.path("maxOutputBytes").asInt(-1));
+    String expected = fingerprint(request,task);
+    int length = request.presentedPrompt().length();
+    if (!expected.equals(metadata.path("inputFingerprint").asText()) || !expected.equals(started.path("inputFingerprint").asText())
+        || saved.path("presentedUtf8Bytes").asLong(-1) != request.presentedUtf8Bytes() || length <= 1_048_576)
+      throw new IllegalArgumentException("NATIVE_HISTORICAL_PREFLIGHT_REQUEST_NOT_PROVEN");
+    return JsonNodeFactory.instance.objectNode().put("taskKey",key).put("inputFingerprint",expected)
+        .put("outcomeSha256",sha256(CANONICAL.encodeCanonical(outcome).copyToByteArray()))
+        .put("startedSha256",sha256(CANONICAL.encodeCanonical(started).copyToByteArray()))
+        .put("promptUtf16CodeUnits",length).put("limitUtf16CodeUnits",1_048_576)
+        .put("terminalKind","HISTORICAL_REJECTED_BEFORE_PROCESS_START");
+  }
+
   static String fingerprint(StructuredModelRequest request, ObjectNode frozenTask) {
     ObjectNode value = JsonNodeFactory.instance.objectNode();
     value.put("taskId", request.taskId());
@@ -1114,6 +1174,14 @@ public final class OntologyBusinessRefiner {
         || marker.size() != 2) {
       throw new IllegalArgumentException("record correction prepared request drift");
     }
+    if(correction.supplemental()!=null && (!OntologyRefinementMaterial.usesMechanicallyGroundedActualUseStrategy(sourceMap.path("nativeCurrentValidation").asText())
+        || !correction.supplemental().descriptor().equals(sourceMap.path("nativeSupplementalCorrectionAllowance"))
+        || !supplementalCorrectionScope(correction.supplemental()).equals(sourceMap.at("/scopedReadingTask/scopeRef").asText())))
+      throw new IllegalArgumentException("supplemental correction frozen binding differs");
+  }
+
+  static String supplementalCorrectionScope(PrivateModelJobResultStore.SupplementalCorrectionBinding binding) {
+    return "native-record-correction:"+binding.stableIdentity()+":"+sha256(CANONICAL.encodeCanonical(binding.descriptor()).copyToByteArray());
   }
 
   private static ObjectNode identity(ModelRuntimeIdentityV1 runtime) {
@@ -1179,9 +1247,13 @@ public final class OntologyBusinessRefiner {
       RecordCorrectionAttempt recordCorrectionAttempt) {}
 
   /** Stable identity and finite round attached privately to one correction PATCH request. */
-  public record RecordCorrectionAttempt(String stableIdentity, int round) {
+  public record RecordCorrectionAttempt(String stableIdentity, int round,
+      PrivateModelJobResultStore.SupplementalCorrectionBinding supplemental) {
+    public RecordCorrectionAttempt(String stableIdentity,int round) {this(stableIdentity,round,null);}
     public RecordCorrectionAttempt {
-      if (stableIdentity == null || !stableIdentity.matches("[0-9a-f]{64}") || round < 1 || round > 3) {
+      if (stableIdentity == null || !stableIdentity.matches("[0-9a-f]{64}") || round < 1
+          || supplemental==null && round>3
+          || supplemental!=null && (round!=4 || !stableIdentity.equals(supplemental.stableIdentity()))) {
         throw new IllegalArgumentException("record correction attempt is invalid");
       }
     }

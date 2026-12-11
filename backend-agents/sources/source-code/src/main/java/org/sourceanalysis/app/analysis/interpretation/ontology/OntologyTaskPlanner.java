@@ -24,15 +24,17 @@ public final class OntologyTaskPlanner {
   public static OntologyTaskManifest plan(OntologyEvidenceCorpus corpus, OntologyProfile profile) {
     Objects.requireNonNull(corpus, "corpus");
     Objects.requireNonNull(profile, "profile");
+    return corpus.technicalPlan(profile);
+  }
 
-    Map<String, JsonNode> entries = corpus.entries();
+  static OntologyTaskManifest computeFresh(OntologyEvidenceCorpus corpus, OntologyProfile profile) {
     TreeMap<String, EntryFeatures> byEntry = new TreeMap<>();
     TreeMap<String, String> exclusionReasons = new TreeMap<>();
     TreeSet<String> encounteredConfiguredKeys = new TreeSet<>();
-    for (Map.Entry<String, JsonNode> entry : entries.entrySet()) {
+    for (String entryId : corpus.entryIds()) {
       byEntry.put(
-          entry.getKey(),
-          collectFeatures(entry.getValue(), profile, exclusionReasons, encounteredConfiguredKeys));
+          entryId,
+          collectFeatures(corpus.entry(entryId), profile, exclusionReasons, encounteredConfiguredKeys));
     }
     for (String key : profile.excludedMethodKeys()) {
       if (!encounteredConfiguredKeys.contains(key)) {
@@ -150,6 +152,17 @@ public final class OntologyTaskPlanner {
     for (UseTaskManifest.Task task : manifest.tasks()) knownEntries.addAll(task.entryIds());
 
     List<OntologyUseScopeSelection.Gap> gaps = new ArrayList<>();
+    var discoveryNotices = materials.discoveryNotices();
+    if (discoveryNotices == null) {
+      gaps.add(new OntologyUseScopeSelection.Gap("TECHNICAL_DISCOVERY_SCOPE_UNRECORDED", "",
+          "Historical material did not record frontend discovery coverage"));
+    } else {
+      for (JsonNode notice : discoveryNotices) gaps.add(new OntologyUseScopeSelection.Gap(
+          "TECHNICAL_DISCOVERY_UNCONFIRMED", "", notice.toString()));
+      if ("DISABLED".equals(materials.discoveryScopeState())) gaps.add(new OntologyUseScopeSelection.Gap(
+          "TECHNICAL_FRONTEND_DISABLED", "", "Frontend discovery was explicitly disabled"));
+    }
+
     TreeSet<String> pageRefs = new TreeSet<>();
     if (inventory == null) {
       gaps.add(

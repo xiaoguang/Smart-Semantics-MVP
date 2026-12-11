@@ -345,18 +345,28 @@ public final class OntologyCheckpointReader {
     // Parse the catalog once: its native manifest can be large and must not be deep-copied.
     VerifiedCanonicalPayload catalogPayload = required(files, OntologyCatalogPublisher.CATALOG_FILE);
     checkPayload(catalogPayload, OntologyCatalogPublisher.CATALOG_TYPE, "ontology-use-catalog-v2");
-    JsonNode catalogParsed = OntologyPublicationSupport.json().parseCanonical(catalogPayload.canonicalUtf8());
-    if (!(catalogParsed instanceof ObjectNode catalog)
-        || !catalogPayload.descriptor().artifactId().value().equals(text(catalog, "artifactId"))
-        || !OntologyCatalogPublisher.CATALOG_TYPE.equals(text(catalog, "artifactType"))) throw invalidUse();
-    catalog.remove("artifactId"); catalog.remove("artifactType");
-    requireFields(catalog, Set.of("schemaVersion", "sourceKey", "manifestSha256", "nativeManifestV1",
+    boolean sharedManifest = OntologyUsePublicationContract.isSharedCatalogSchema(catalogPayload.descriptor().schemaVersion());
+    OntologyPublicationSupport.SharedUseCarrier sharedCarrier = sharedManifest
+        ? OntologyPublicationSupport.sharedUseCatalog(catalogPayload) : null;
+    ObjectNode catalog;
+    if (sharedManifest) catalog = sharedCarrier.header();
+    else {
+      JsonNode catalogParsed = OntologyPublicationSupport.json().parseCanonical(catalogPayload.canonicalUtf8());
+      if (!(catalogParsed instanceof ObjectNode object)
+          || !catalogPayload.descriptor().artifactId().value().equals(text(object, "artifactId"))
+          || !OntologyCatalogPublisher.CATALOG_TYPE.equals(text(object, "artifactType"))) throw invalidUse();
+      catalog = object;
+      catalog.remove("artifactId"); catalog.remove("artifactType");
+    }
+    Set<String> catalogFields = new LinkedHashSet<>(Set.of("schemaVersion", "sourceKey", "manifestSha256",
         "firstCheckpoint", "prerequisiteRuns", "operation", "readingKind", "scopeReceiptSha256",
         "selectedScopeSha256", "publicationState", "candidateRecords", "programMetrics", "proposalRefs", "isolatedFailures"));
+    if (!sharedManifest) catalogFields.add("nativeManifestV1");
+    requireFields(catalog, catalogFields);
     if (!OntologyUsePublicationContract.matchesSchema("ontology-use-catalog-v2", text(catalog, "schemaVersion"))) throw invalidUse();
-    ObjectNode nativeManifest = object(catalog, "nativeManifestV1");
-    UseTaskManifest manifest = UseTaskManifest.reopen(nativeManifest);
-    if (!manifest.canonicalSha256().equals(OntologyCheckpointPublisher.hash(nativeManifest))
+    UseTaskManifest manifest = sharedManifest ? sharedCarrier.manifest()
+        : UseTaskManifest.reopen(object(catalog, "nativeManifestV1"));
+    if ((!sharedManifest && !manifest.canonicalSha256().equals(OntologyCheckpointPublisher.hash(object(catalog, "nativeManifestV1"))))
         || !manifest.canonicalSha256().equals(text(catalog, "manifestSha256"))
         || !manifest.sourceKey().equals(text(catalog, "sourceKey"))
         || !manifest.sourceKey().equals(OntologyPublicationSupport.sourceKeyFor(sourceBasis))) throw invalidUse();
@@ -462,6 +472,12 @@ public final class OntologyCheckpointReader {
           || !OntologyPublicationSupport.json().encodeCanonical(outcome.toJson()).equals(
               OntologyPublicationSupport.json().encodeCanonical(outcomeJson))
           || ((map == null) != (outcome.status() == org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome.Status.BLOCKED_BY_DEPENDENCY))) throw invalidUse();
+      if (outcome.response().isPresent()
+          && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseWireContract
+              .readingDrivenSchemaId(OntologyUseKind.COMPUTATION).equals(outcome.response().get().schemaVersion()))
+        org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseRequestAssembler.verifyReadingDrivenAuthority(
+            manifest, outcome.taskRef(), map,
+            org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.none(), null);
       outcomes.add(outcome);
     }
     ObjectNode expected = OntologyCheckpointPublisher.scopedCoverage(evidence, sourceBasis, controls,
@@ -496,13 +512,12 @@ public final class OntologyCheckpointReader {
     scopeBinding.put("stageKind", "COMPUTATION"); scopeBinding.putArray("prerequisiteRuns");
     ObjectNode decision = object(admission, "decision");
     requireFields(decision, Set.of("contractVersion", "responseSetSha256", "state", "reviewBasis", "admittedRecordRefs", "admittedProgramIds"));
-    com.fasterxml.jackson.databind.node.ArrayNode compact = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
-    outcomes.forEach(value -> compact.add(value.toJson()));
     if (!OntologyUsePublicationContract.matchesSchema("ontology-use-admission-v2", text(admission, "schemaVersion"))
-        || !OntologyCheckpointPublisher.hash(catalog).equals(text(admission, "catalogSha256"))
+        || !(sharedManifest ? OntologyPublicationSupport.sharedUseCatalogSha256(catalog, manifest)
+            : OntologyCheckpointPublisher.hash(catalog)).equals(text(admission, "catalogSha256"))
         || !OntologyCheckpointPublisher.hash(scopeBinding).equals(text(admission, "scopeSha256"))
         || !OntologyUsePublicationContract.matchesSchema("ontology-use-catalog-v2", text(decision, "contractVersion"))
-        || !OntologyPublicationSupport.sha256Hex(OntologyPublicationSupport.json().encodeCanonical(compact).copyToByteArray()).equals(text(decision, "responseSetSha256"))
+        || !responseSetSha256(outcomes).equals(text(decision, "responseSetSha256"))
         || !"WITHHELD".equals(text(decision, "state")) || !"UNREVIEWED".equals(text(decision, "reviewBasis"))
         || !emptyArray(decision, "admittedRecordRefs") || !emptyArray(decision, "admittedProgramIds")) throw invalidUse();
     var verifiedSelection = new OntologyVerifiedScopedSelection(text(scope, "scopeReceiptSha256"), finalRefs, stage, kind);
@@ -520,7 +535,6 @@ public final class OntologyCheckpointReader {
         || address.moduleNumber() != 6 || !"ontology-catalog-publisher".equals(address.moduleKey())) throw invalidUse();
     ReopenedModulePublication reopened = modules.reopen(checkpoint);
     ModuleReceipt moduleReceipt = reopened.receipt();
-    boolean affectedVersion = "v9".equals(moduleReceipt.moduleVersion());
     if (!checkpoint.equals(reopened.reference())
         || !OntologyUsePublicationContract.isScopedProducer(moduleReceipt.moduleVersion())
         || (moduleReceipt.status() != ModuleCompletionStatus.SUCCEEDED
@@ -533,24 +547,37 @@ public final class OntologyCheckpointReader {
     if (!files.keySet().equals(Set.of(OntologyCatalogPublisher.CATALOG_FILE,
         OntologyCatalogPublisher.PAIR_RESULTS_FILE, OntologyCatalogPublisher.COVERAGE_FILE,
         OntologyCatalogPublisher.SOURCE_MAP_FILE, OntologyCatalogPublisher.ADMISSION_FILE))) throw invalidUse();
+    boolean sourceSelectionVersion = isSourceSelectionReceipt(moduleReceipt);
+    boolean affectedVersion = "v9".equals(moduleReceipt.moduleVersion()) || sourceSelectionVersion;
     // Parse the catalog once: its native manifest can be large and must not be deep-copied.
     VerifiedCanonicalPayload catalogPayload = required(files, OntologyCatalogPublisher.CATALOG_FILE);
     checkPayload(catalogPayload, OntologyCatalogPublisher.CATALOG_TYPE, "ontology-use-catalog-v2");
-    JsonNode catalogParsed = OntologyPublicationSupport.json().parseCanonical(catalogPayload.canonicalUtf8());
-    if (!(catalogParsed instanceof ObjectNode catalog)
-        || !catalogPayload.descriptor().artifactId().value().equals(text(catalog, "artifactId"))
-        || !OntologyCatalogPublisher.CATALOG_TYPE.equals(text(catalog, "artifactType"))) throw invalidUse();
-    catalog.remove("artifactId"); catalog.remove("artifactType");
+    boolean sharedManifest = OntologyUsePublicationContract.isSharedCatalogSchema(catalogPayload.descriptor().schemaVersion());
+    if (sourceSelectionVersion && (!OntologyUsePublicationContract.SHARED_MATERIALS_CATALOG_SCHEMA
+        .equals(catalogPayload.descriptor().schemaVersion()) || projectionVerifier == null)) throw invalidUse();
+    OntologyPublicationSupport.SharedUseCarrier sharedCarrier = sharedManifest
+        ? OntologyPublicationSupport.sharedUseCatalog(catalogPayload) : null;
+    ObjectNode catalog;
+    if (sharedManifest) catalog = sharedCarrier.header();
+    else {
+      JsonNode catalogParsed = OntologyPublicationSupport.json().parseCanonical(catalogPayload.canonicalUtf8());
+      if (!(catalogParsed instanceof ObjectNode object)
+          || !catalogPayload.descriptor().artifactId().value().equals(text(object, "artifactId"))
+          || !OntologyCatalogPublisher.CATALOG_TYPE.equals(text(object, "artifactType"))) throw invalidUse();
+      catalog = object;
+      catalog.remove("artifactId"); catalog.remove("artifactType");
+    }
     boolean mixed = catalog.has("readingKind") && catalog.get("readingKind").isNull();
-    Set<String> catalogFields = new LinkedHashSet<>(Set.of("schemaVersion", "sourceKey", "manifestSha256", "nativeManifestV1",
+    Set<String> catalogFields = new LinkedHashSet<>(Set.of("schemaVersion", "sourceKey", "manifestSha256",
         "firstCheckpoint", "prerequisiteRuns", "operation", "readingKind", "scopeReceiptSha256",
         "selectedScopeSha256", "publicationState", "candidateRecords", "programMetrics", "proposalRefs", "isolatedFailures"));
+    if (!sharedManifest) catalogFields.add("nativeManifestV1");
     if (mixed) catalogFields.addAll(Set.of("stageProfile", "stageKinds"));
     requireFields(catalog, catalogFields);
     if (!OntologyUsePublicationContract.matchesSchema("ontology-use-catalog-v2", text(catalog, "schemaVersion"))) throw invalidUse();
-    ObjectNode nativeManifest = object(catalog, "nativeManifestV1");
-    UseTaskManifest manifest = UseTaskManifest.reopen(nativeManifest);
-    if (!manifest.canonicalSha256().equals(OntologyCheckpointPublisher.hash(nativeManifest))
+    UseTaskManifest manifest = sharedManifest ? sharedCarrier.manifest()
+        : UseTaskManifest.reopen(object(catalog, "nativeManifestV1"));
+    if ((!sharedManifest && !manifest.canonicalSha256().equals(OntologyCheckpointPublisher.hash(object(catalog, "nativeManifestV1"))))
         || !manifest.canonicalSha256().equals(text(catalog, "manifestSha256"))
         || !manifest.sourceKey().equals(text(catalog, "sourceKey"))
         || !manifest.sourceKey().equals(OntologyPublicationSupport.sourceKeyFor(sourceBasis))) throw invalidUse();
@@ -578,6 +605,16 @@ public final class OntologyCheckpointReader {
         || !("REFERENCE".equals(kindNode.textValue()) || "BUSINESS_BINDING".equals(kindNode.textValue())))) throw invalidUse();
     OntologyUseKind kind = mixed ? null : OntologyUseKind.valueOf(kindNode.textValue());
     List<String> stageKinds = stage.stream().map(ref -> manifest.task(ref).kind().name()).distinct().sorted().toList();
+    if (sourceSelectionVersion) {
+      if (!mixed || stage.size() != 2 || !stageKinds.equals(List.of("BUSINESS_BINDING", "REFERENCE")))
+        throw invalidUse();
+      String reference = stage.stream().filter(ref -> manifest.task(ref).kind() == OntologyUseKind.REFERENCE)
+          .findFirst().orElseThrow(OntologyCheckpointReader::invalidUse);
+      String business = stage.stream().filter(ref -> manifest.task(ref).kind() == OntologyUseKind.BUSINESS_BINDING)
+          .findFirst().orElseThrow(OntologyCheckpointReader::invalidUse);
+      if (!"SOURCE_SELECTION".equals(manifest.task(reference).recipeMetadata().path("kindVariant").asText())
+          || !manifest.task(business).dependencyTaskRefs().contains(reference)) throw invalidUse();
+    }
     if (mixed) {
       if (!affectedVersion && !stageKinds.contains("REFERENCE") && !stageKinds.contains("BUSINESS_BINDING")) throw invalidUse();
       requireMixedProfile(catalog, stageKinds);
@@ -695,6 +732,7 @@ public final class OntologyCheckpointReader {
     VerifiedCanonicalPayload mapPayload = required(files, OntologyCatalogPublisher.SOURCE_MAP_FILE);
     String resultSchema = resultPayload.descriptor().schemaVersion();
     boolean resolutionVersion = OntologyUsePublicationContract.matchesSchema("ontology-use-round-result-v3", resultSchema);
+    if (sourceSelectionVersion && !resolutionVersion) throw invalidUse();
     if (resolutionVersion && (!affectedVersion || sourceReader == null
         || stage.stream().noneMatch(ref -> manifest.task(ref).kind() == OntologyUseKind.REFERENCE)
         || sourceBasis.kind() != SelectedSourceBasis.Kind.PREPARED_V1 || sourceBasis.preparedSource() == null)) throw invalidUse();
@@ -750,15 +788,37 @@ public final class OntologyCheckpointReader {
           : mapHash == null || !mapHash.isTextual() || !OntologyCheckpointPublisher.hash(map).equals(mapHash.textValue())) throw invalidUse();
       OntologyUsePublishedOutcome outcome = OntologyUsePublishedOutcome.reopen(outcomeJson, map);
       OntologyUseKind rowKind = manifest.task(stage.get(i)).kind();
+      boolean readingDrivenRecords = readingDrivenOutcome(outcome);
+      boolean readingDrivenReference = rowKind == OntologyUseKind.REFERENCE && readingDrivenRecords;
+      boolean selectedEndpoints = outcome.response().isPresent()
+          && org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol()
+              .equals(outcome.response().get().schemaVersion());
+      // This child schema must be authenticated against its run/frozen contract before return.
+      if ((selectedEndpoints && (resolutionVersion || projectionVerifier == null))
+          || (readingDrivenReference && resolutionVersion)) throw invalidUse();
       if (!stage.get(i).equals(outcome.taskRef()) || outcome.kind() != rowKind
           || !OntologyPublicationSupport.json().encodeCanonical(outcome.toJson()).equals(
               OntologyPublicationSupport.json().encodeCanonical(outcomeJson))
           || (map != null && !manifest.sourceKey().equals(text(map, "sourceKey")))
-          || (outcome.response().isPresent() && (!(rowKind == OntologyUseKind.COMPUTATION ? "urn:sourceanalysis:ontology-computation-response-v1"
-              : rowKind == OntologyUseKind.REFERENCE ? (resolutionVersion ? "urn:sourceanalysis:ontology-reference-response-v3" : "urn:sourceanalysis:ontology-reference-response-v2")
-              : "urn:sourceanalysis:ontology-business-binding-response-v2").equals(outcome.response().get().schemaVersion())
+          || (outcome.response().isPresent() && ((!readingDrivenRecords && !(rowKind == OntologyUseKind.COMPUTATION ? "urn:sourceanalysis:ontology-computation-response-v1"
+              : rowKind == OntologyUseKind.REFERENCE ? (selectedEndpoints
+                  ? org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol()
+                  : resolutionVersion ? "urn:sourceanalysis:ontology-reference-response-v3" : "urn:sourceanalysis:ontology-reference-response-v2")
+              : "urn:sourceanalysis:ontology-business-binding-response-v2").equals(outcome.response().get().schemaVersion()))
               || !outcome.response().get().schemaVersion().equals(outcome.outputSchema().path("$id").asText())))
           || ((map == null) != (outcome.status() == org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome.Status.BLOCKED_BY_DEPENDENCY))) throw invalidUse();
+      if (readingDrivenRecords && rowKind != OntologyUseKind.BUSINESS_BINDING) {
+        var actualSnapshots = businessDirectory == null ? usableLocalSnapshots : businessDirectory.snapshots();
+        List<org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.Snapshot> dependencies = new ArrayList<>();
+        for (String ref : manifest.task(outcome.taskRef()).dependencyTaskRefs()) {
+          var dependency = actualSnapshots.get(ref);
+          if (dependency == null) throw invalidUse();
+          dependencies.add(dependency);
+        }
+        org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseRequestAssembler.verifyReadingDrivenAuthority(
+            manifest, outcome.taskRef(), map,
+            org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.of(dependencies), null);
+      }
       if (resolutionVersion) {
         if (rowKind == OntologyUseKind.REFERENCE && map != null) {
           if (!map.has("referencePriorCorroboration")) throw invalidUse();
@@ -791,7 +851,7 @@ public final class OntologyCheckpointReader {
       if (uniqueDependencies.size() != dependencies.size()) throw invalidUse();
       boolean missing = false;
       if (businessDirectory != null) {
-        missing = businessPrerequisites(manifest, outcome.taskRef(), businessDirectory) == null;
+        missing = businessPrerequisites(manifest, outcome.taskRef(), businessDirectory, readingDrivenRecords) == null;
       } else for (String ref : dependencies) {
         if (manifest.task(ref).kind() != OntologyUseKind.LOCAL) throw invalidUse();
         if (!usableLocalRefs.contains(ref)) missing = true;
@@ -802,24 +862,28 @@ public final class OntologyCheckpointReader {
             OntologyUsePublishedOutcome.from(org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome.blocked(
                 outcome.taskRef(), kind, "ontologyEntryPair", reason)).toJson()));
         if (!runtimeForm && affectedVersion && !missing) runtimeForm = matchesCapacityReceipt(outcome);
-        if (!runtimeForm && affectedVersion && !missing && kind == OntologyUseKind.BUSINESS_BINDING) {
+        if (!runtimeForm && !missing && kind == OntologyUseKind.BUSINESS_BINDING) {
           verifyEmptyBusinessBinding(manifest, outcome, businessDirectory);
           runtimeForm = true;
         }
         if (!runtimeForm) throw invalidUse();
       } else {
         if (missing) throw invalidUse();
-        if (businessDirectory != null) verifyBusinessOrigin(manifest, outcome.taskRef(), map, businessDirectory);
+        if (businessDirectory != null)
+          verifyBusinessOrigin(manifest, outcome.taskRef(), map, businessDirectory, readingDrivenRecords);
       }
       outcomes.add(outcome);
     }
-    if (mixed) verifyMixedOutcomes(manifest, finalRefs, outcomes, businessDirectory, affectedVersion);
+    if (mixed) verifyMixedOutcomes(manifest, finalRefs, outcomes, businessDirectory,
+        affectedVersion ? stage : List.of(), affectedVersion);
     ObjectNode expected = OntologyCheckpointPublisher.scopedCoverage(evidence, sourceBasis, controls,
         manifest, outcomes, receipt, restrictions, finalRefs, stage, kind);
     expected.put("schemaVersion", OntologyUsePublicationContract.schemaForProducer(
         moduleReceipt.moduleVersion(), "ontology-use-coverage-v2"));
     if (affectedVersion) {
-      expected.put("schemaVersion", "ontology-use-coverage-v3");
+      expected.put("schemaVersion", sourceSelectionVersion
+          ? OntologyUsePublicationContract.sourceSelectionSchema("ontology-use-coverage-v3")
+          : "ontology-use-coverage-v3");
       stage.forEach(expected.with("selectedScope").putArray("affectedTaskRefs")::add);
     }
     expected.put("operation", "CATALOG");
@@ -850,13 +914,12 @@ public final class OntologyCheckpointReader {
     scopeBinding.set("prerequisiteRuns", priorWire.deepCopy());
     ObjectNode decision = object(admission, "decision");
     requireFields(decision, Set.of("contractVersion", "responseSetSha256", "state", "reviewBasis", "admittedRecordRefs", "admittedProgramIds"));
-    com.fasterxml.jackson.databind.node.ArrayNode compact = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
-    outcomes.forEach(value -> compact.add(value.toJson()));
     if (!OntologyUsePublicationContract.matchesSchema("ontology-use-admission-v2", text(admission, "schemaVersion"))
-        || !OntologyCheckpointPublisher.hash(catalog).equals(text(admission, "catalogSha256"))
+        || !(sharedManifest ? OntologyPublicationSupport.sharedUseCatalogSha256(catalog, manifest)
+            : OntologyCheckpointPublisher.hash(catalog)).equals(text(admission, "catalogSha256"))
         || !OntologyCheckpointPublisher.hash(scopeBinding).equals(text(admission, "scopeSha256"))
         || !OntologyUsePublicationContract.matchesSchema("ontology-use-catalog-v2", text(decision, "contractVersion"))
-        || !OntologyPublicationSupport.sha256Hex(OntologyPublicationSupport.json().encodeCanonical(compact).copyToByteArray()).equals(text(decision, "responseSetSha256"))
+        || !responseSetSha256(outcomes).equals(text(decision, "responseSetSha256"))
         || !"WITHHELD".equals(text(decision, "state")) || !"UNREVIEWED".equals(text(decision, "reviewBasis"))
         || !emptyArray(decision, "admittedRecordRefs") || !emptyArray(decision, "admittedProgramIds")) throw invalidUse();
     var verifiedSelection = new OntologyVerifiedScopedSelection(text(scope, "scopeReceiptSha256"), finalRefs, stage, kind);
@@ -877,12 +940,22 @@ public final class OntologyCheckpointReader {
         || !stageKinds.equals(stringArray(node, "stageKinds"))) throw invalidUse();
   }
 
+  private static boolean readingDrivenOutcome(OntologyUsePublishedOutcome outcome) {
+    ObjectNode schema = outcome.outputSchema();
+    return schema != null
+        && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseWireContract
+            .readingDrivenSchemaId(outcome.kind()).equals(schema.path("$id").asText())
+        && (outcome.response().isEmpty()
+            || schema.path("$id").asText().equals(outcome.response().get().schemaVersion()));
+  }
+
   private static void verifyMixedOutcomes(UseTaskManifest manifest, List<String> finalRefs,
       List<OntologyUsePublishedOutcome> outcomes, BusinessPriorDirectory priors,
-      boolean affectedVersion) {
-    Map<String, OntologyUsePublishedOutcome> authenticated = new LinkedHashMap<>(priors.outcomes());
+      List<String> affectedTaskRefs, boolean affectedVersion) {
+    Map<String, OntologyUsePublishedOutcome> authenticated =
+        org.sourceanalysis.app.runtime.OntologyRunInputs.ScopedSelection.effectivePrior(priors.outcomes(), affectedTaskRefs);
     Map<String, org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.Snapshot> usable =
-        new LinkedHashMap<>(priors.snapshots());
+        org.sourceanalysis.app.runtime.OntologyRunInputs.ScopedSelection.effectivePrior(priors.snapshots(), affectedTaskRefs);
     // Rows are ordered by task ref, not by dependency level.
     for (boolean businessPass : List.of(false, true)) for (var outcome : outcomes) {
       OntologyUseKind kind = outcome.kind();
@@ -900,21 +973,24 @@ public final class OntologyCheckpointReader {
         if (!usable.containsKey(ref)) missing = true;
       }
       BusinessPriorDirectory directory = new BusinessPriorDirectory(priors.verified(), priors.receipts(), authenticated, usable);
-      if (kind == OntologyUseKind.BUSINESS_BINDING && businessPrerequisites(manifest, outcome.taskRef(), directory) == null) missing = true;
+      boolean readingDrivenRecords = readingDrivenOutcome(outcome);
+      if (kind == OntologyUseKind.BUSINESS_BINDING
+          && businessPrerequisites(manifest, outcome.taskRef(), directory, readingDrivenRecords) == null) missing = true;
       if (outcome.status() == org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome.Status.BLOCKED_BY_DEPENDENCY) {
         List<String> reasons = scopedCatalogBlockedReasons(manifest, manifest.task(outcome.taskRef()), missing);
         boolean runtimeForm = reasons.stream().anyMatch(reason -> sameCanonical(outcome.toJson(),
             OntologyUsePublishedOutcome.from(org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome.blocked(
                 outcome.taskRef(), kind, "ontologyEntryPair", reason)).toJson()));
         if (!runtimeForm && affectedVersion && !missing) runtimeForm = matchesCapacityReceipt(outcome);
-        if (!runtimeForm && affectedVersion && !missing && kind == OntologyUseKind.BUSINESS_BINDING) {
+        if (!runtimeForm && !missing && kind == OntologyUseKind.BUSINESS_BINDING) {
           verifyEmptyBusinessBinding(manifest, outcome, directory);
           runtimeForm = true;
         }
         if (!runtimeForm) throw invalidUse();
       } else {
         if (missing) throw invalidUse();
-        if (kind == OntologyUseKind.BUSINESS_BINDING) verifyBusinessOrigin(manifest, outcome.taskRef(), outcome.sourceMap(), directory);
+        if (kind == OntologyUseKind.BUSINESS_BINDING)
+          verifyBusinessOrigin(manifest, outcome.taskRef(), outcome.sourceMap(), directory, readingDrivenRecords);
       }
       if (authenticated.putIfAbsent(outcome.taskRef(), outcome) != null) throw invalidUse();
       if (kind != OntologyUseKind.BUSINESS_BINDING && outcome.structureValid() && outcome.response().isPresent()) {
@@ -949,28 +1025,29 @@ public final class OntologyCheckpointReader {
       return List.of(
           "MISSING_REQUIRED_SOURCE", "ONTOLOGY_USE_REQUEST_CAPACITY_EXCEEDED", "UNRESOLVED_USE_PAIR");
     }
-    ObjectNode recipe = task.recipe();
+    ObjectNode recipe = task.recipeMetadata();
     JsonNode candidates = recipe.get("candidates");
     if (task.kind() == OntologyUseKind.REFERENCE
         && "SOURCE_SELECTION".equals(recipe.path("kindVariant").asText())
         && candidates != null && candidates.isArray() && candidates.isEmpty()) {
-      if (hasUnresolvedSourceOwnerProof(task)) {
+      if (hasUnresolvedSourceOwnerProof(manifest, task)) {
         return List.of("MISSING_REQUIRED_SOURCE", "ONTOLOGY_USE_REQUEST_CAPACITY_EXCEEDED",
             "NO_LITERAL_CANDIDATE", "UNRESOLVED_SOURCE_OWNER");
       }
       return List.of("MISSING_REQUIRED_SOURCE", "ONTOLOGY_USE_REQUEST_CAPACITY_EXCEEDED",
           "NO_LITERAL_CANDIDATE");
     }
-    if (hasUnresolvedSourceOwnerProof(task)) {
+    if (hasUnresolvedSourceOwnerProof(manifest, task)) {
       return List.of("MISSING_REQUIRED_SOURCE", "ONTOLOGY_USE_REQUEST_CAPACITY_EXCEEDED",
           "UNRESOLVED_SOURCE_OWNER");
     }
     return List.of("MISSING_REQUIRED_SOURCE", "ONTOLOGY_USE_REQUEST_CAPACITY_EXCEEDED");
   }
 
-  private static boolean hasUnresolvedSourceOwnerProof(UseTaskManifest.Task task) {
+  private static boolean hasUnresolvedSourceOwnerProof(UseTaskManifest manifest, UseTaskManifest.Task task) {
+    if (OntologyUseRequestAssembler.isAuthenticAmbiguousSourceOwnerReference(manifest, task)) return true;
     if (task.kind() != OntologyUseKind.REFERENCE) return false;
-    ObjectNode recipe = task.recipe();
+    ObjectNode recipe = task.recipeMetadata();
     JsonNode owners = recipe.get("currentOwnerUseRefs");
     JsonNode gaps = recipe.get("gaps");
     if (!"SOURCE_SELECTION".equals(recipe.path("kindVariant").asText())
@@ -1033,13 +1110,19 @@ public final class OntologyCheckpointReader {
         ObjectNode coverage = OntologyPublicationSupport.standaloneDocument(
             required(rawFiles, OntologyCatalogPublisher.COVERAGE_FILE), OntologyCatalogPublisher.COVERAGE_FILE,
             OntologyCatalogPublisher.COVERAGE_TYPE,
-            "v9".equals(raw.receipt().moduleVersion()) ? "ontology-use-coverage-v3" : "ontology-use-coverage-v2");
+            "v9".equals(raw.receipt().moduleVersion()) || isSourceSelectionReceipt(raw.receipt())
+                ? "ontology-use-coverage-v3" : "ontology-use-coverage-v2");
         JsonNode reading = coverage.get("readingKind");
-        if (reading != null && reading.isTextual() && "REFERENCE".equals(reading.textValue())) {
+        boolean mixed = reading != null && reading.isNull()
+            && stringArray(object(coverage, "selectedScope"), "finalTaskRefs").stream()
+                .map(manifest::task)
+                .anyMatch(task -> task.kind() == OntologyUseKind.REFERENCE
+                    || task.kind() == OntologyUseKind.BUSINESS_BINDING);
+        if (mixed || (reading != null && reading.isTextual() && "REFERENCE".equals(reading.textValue()))) {
           var reference = reopenScopedCatalog(prior.checkpoint(), basis);
           actualManifest = reference.manifest(); actual = reference.publishedOutcomes();
           receipt = reference.verifiedCheckpointReceipt(); selection = reference.verifiedScopedSelection();
-          actualEvidence = reference.evidencePublication(); priorKind = OntologyUseKind.REFERENCE;
+          actualEvidence = reference.evidencePublication(); priorKind = mixed ? null : OntologyUseKind.REFERENCE;
         } else if (reading != null && (reading.isNull()
             || (reading.isTextual() && "COMPUTATION".equals(reading.textValue())))) {
           var computation = reopenScopedComputation(prior.checkpoint(), basis);
@@ -1052,6 +1135,7 @@ public final class OntologyCheckpointReader {
           || selection == null || !evidence.equals(actualEvidence)
           || !manifest.sourceKey().equals(actualManifest.sourceKey())
           || !manifest.canonicalSha256().equals(actualManifest.canonicalSha256())
+          || (priorKind == null && selection.readingKind() != null)
           || (priorKind == OntologyUseKind.REFERENCE && selection.readingKind() != priorKind)
           || (priorKind == OntologyUseKind.COMPUTATION && selection.readingKind() != null
               && selection.readingKind() != priorKind)) throw invalidUse();
@@ -1059,14 +1143,18 @@ public final class OntologyCheckpointReader {
       if (!refs.equals(selection.stageTaskRefs())
           || !OntologyCheckpointPublisher.selectionHash(refs).equals(prior.outcomeTaskRefsSha256())) throw invalidUse();
       for (var outcome : actual) {
-        if (outcome.kind() != priorKind || manifest.task(outcome.taskRef()).kind() != priorKind
+        if (outcome.kind() != manifest.task(outcome.taskRef()).kind()
+            || (priorKind == null ? outcome.kind() == OntologyUseKind.LOCAL : outcome.kind() != priorKind)
             || outcomes.putIfAbsent(outcome.taskRef(), outcome) != null) throw invalidUse();
         ObjectNode map = outcome.sourceMap();
         if (map != null && !manifest.sourceKey().equals(map.path("sourceKey").asText())) throw invalidUse();
-        if (outcome.response().isPresent() && priorKind == OntologyUseKind.COMPUTATION
-            && (!"urn:sourceanalysis:ontology-computation-response-v1".equals(outcome.response().get().schemaVersion())
-                || !"urn:sourceanalysis:ontology-computation-response-v1".equals(outcome.outputSchema().path("$id").asText()))) throw invalidUse();
-        if (outcome.structureValid() && outcome.response().isPresent()) {
+        if (outcome.response().isPresent() && outcome.kind() == OntologyUseKind.COMPUTATION
+            && (!("urn:sourceanalysis:ontology-computation-response-v1".equals(outcome.response().get().schemaVersion())
+                    || org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseWireContract
+                        .readingDrivenSchemaId(OntologyUseKind.COMPUTATION).equals(outcome.response().get().schemaVersion()))
+                || !outcome.response().get().schemaVersion().equals(outcome.outputSchema().path("$id").asText()))) throw invalidUse();
+        if (outcome.kind() != OntologyUseKind.BUSINESS_BINDING
+            && outcome.structureValid() && outcome.response().isPresent()) {
           try {
             ObjectNode validation = outcome.validation();
             JsonNode catalog = validation.get("validReferenceCatalog");
@@ -1080,7 +1168,7 @@ public final class OntologyCheckpointReader {
             }
             validation.remove(List.of("structureValid", "contractComplete", "semanticReviewState", "validReferenceCatalog", "admission"));
             var snapshot = new org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.Snapshot(
-                outcome.taskRef(), priorKind, outcome.response().get(), validation, refsList);
+                outcome.taskRef(), outcome.kind(), outcome.response().get(), validation, refsList);
             org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.of(List.of(snapshot));
             snapshots.put(outcome.taskRef(), snapshot);
           } catch (IllegalArgumentException unusable) {
@@ -1096,6 +1184,11 @@ public final class OntologyCheckpointReader {
 
   static org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites businessPrerequisites(
       UseTaskManifest manifest, String taskRef, BusinessPriorDirectory directory) {
+    return businessPrerequisites(manifest, taskRef, directory, false);
+  }
+
+  static org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites businessPrerequisites(
+      UseTaskManifest manifest, String taskRef, BusinessPriorDirectory directory, boolean readingDrivenRecords) {
     List<org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.Snapshot> snapshots = new ArrayList<>();
     List<OntologyUsePublishedOutcome> references = new ArrayList<>();
     Set<String> seen = new LinkedHashSet<>();
@@ -1112,6 +1205,8 @@ public final class OntologyCheckpointReader {
     }
     if (missing) return null;
     try {
+      if (readingDrivenRecords)
+        return org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.of(snapshots);
       return org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites
           .withPublishedReferenceEndpointProofs(snapshots, references);
     } catch (IllegalArgumentException unusable) {
@@ -1157,9 +1252,9 @@ public final class OntologyCheckpointReader {
     map.set("useFirstReferenceOrigins", object(receipt, "referenceOrigins").deepCopy());
     map.putObject("availableBindings");
     verifyBusinessOrigin(manifest, outcome.taskRef(), map, directory);
-    ObjectNode recipe = manifest.task(outcome.taskRef()).recipe();
+    ObjectNode recipe = manifest.task(outcome.taskRef()).recipeMetadata();
     String referenceTask = text(recipe, "referenceTaskRef");
-    ObjectNode referenceRecipe = manifest.task(referenceTask).recipe();
+    ObjectNode referenceRecipe = manifest.task(referenceTask).recipeMetadata();
     ObjectNode context = object(receipt, "contextKey");
     String variant = text(recipe, "kindVariant");
     if (!variant.equals(text(context, "kindVariant"))
@@ -1199,7 +1294,20 @@ public final class OntologyCheckpointReader {
 
   private static void verifyBusinessOrigin(
       UseTaskManifest manifest, String taskRef, ObjectNode map, BusinessPriorDirectory directory) {
-    String ref = manifest.task(taskRef).recipe().path("referenceTaskRef").asText();
+    verifyBusinessOrigin(manifest, taskRef, map, directory, false);
+  }
+
+  private static void verifyBusinessOrigin(
+      UseTaskManifest manifest, String taskRef, ObjectNode map, BusinessPriorDirectory directory,
+      boolean readingDrivenRecords) {
+    if (readingDrivenRecords) {
+      var prerequisites = businessPrerequisites(manifest, taskRef, directory, true);
+      if (prerequisites == null) throw invalidUse();
+      org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseRequestAssembler.verifyReadingDrivenAuthority(
+          manifest, taskRef, map, prerequisites, null);
+      return;
+    }
+    String ref = manifest.task(taskRef).recipeMetadata().path("referenceTaskRef").asText();
     if (ref.isBlank() || !manifest.task(taskRef).dependencyTaskRefs().contains(ref)
         || manifest.task(ref).kind() != OntologyUseKind.REFERENCE || map == null) throw invalidUse();
     OntologyUsePublishedOutcome prior = directory.outcomes().get(ref);
@@ -1223,7 +1331,7 @@ public final class OntologyCheckpointReader {
       if (prerequisites == null) throw invalidUse();
       var task = manifest.task(taskRef);
       var reference = manifest.task(ref);
-      ObjectNode recipe = task.recipe(), referenceRecipe = reference.recipe();
+      ObjectNode recipe = task.recipeMetadata(), referenceRecipe = reference.recipeMetadata();
       String variant = text(recipe, "kindVariant");
       if (!variant.equals(text(referenceRecipe, "kindVariant"))) throw invalidUse();
       boolean source = "SOURCE_SELECTION".equals(variant);
@@ -1264,8 +1372,8 @@ public final class OntologyCheckpointReader {
         if (!task.dependencyTaskRefs().contains(localRef) || !reference.dependencyTaskRefs().contains(localRef)
             || manifest.task(localRef).kind() != OntologyUseKind.LOCAL || !directory.snapshots().containsKey(localRef)) throw invalidUse();
       }
-      if (!firstUse.equals(text(manifest.task(firstTask).recipe(), "currentUseRef"))
-          || !secondUse.equals(text(manifest.task(secondTask).recipe(), "currentUseRef"))) throw invalidUse();
+      if (!firstUse.equals(text(manifest.task(firstTask).recipeMetadata(), "currentUseRef"))
+          || !secondUse.equals(text(manifest.task(secondTask).recipeMetadata(), "currentUseRef"))) throw invalidUse();
       Set<String> expectedDependencies = new LinkedHashSet<>(List.of(ref, firstTask, secondTask));
       JsonNode computations = recipe.get("computationTaskRefs");
       if (computations == null || !computations.isArray()) throw invalidUse();
@@ -1321,9 +1429,9 @@ public final class OntologyCheckpointReader {
         Set<JsonNode> endpoints = new LinkedHashSet<>(List.of(firstRef, secondRef));
         JsonNode body = binding.path("relation");
         JsonNode from, to;
-        if ("urn:sourceanalysis:ontology-reference-response-v3".equals(prior.response().get().schemaVersion())) {
+        if (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseResponse.hasProgramResolvedEndpoints(prior.response().get().schemaVersion())) {
           var resolution = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseResponse
-              .resolveReferenceV3(prior.response().get(), priorMap);
+              .resolveReferenceEndpoints(prior.response().get(), priorMap);
           from = resolution.fromEntityRef(relation.path()).toJson();
           to = resolution.toEntityRef(relation.path()).toJson();
         } else {
@@ -1584,6 +1692,37 @@ public final class OntologyCheckpointReader {
     }
   }
 
+  /** Inspect only a Store-authenticated receipt; a schema label alone is not authority. */
+  public static boolean isSourceSelectionReceipt(ModuleReceipt receipt) {
+    if (receipt == null || !OntologyUsePublicationContract.PRODUCER.equals(receipt.moduleVersion())) return false;
+    if (receipt.payloadArtifacts().stream().noneMatch(d -> OntologyCatalogPublisher.COVERAGE_FILE.equals(d.fileName())
+        && OntologyUsePublicationContract.isSourceSelectionAffectedPublication(receipt.moduleVersion(), d.schemaVersion()))) return false;
+    Map<String, String[]> expected = Map.of(
+        OntologyCatalogPublisher.CATALOG_FILE, new String[] {OntologyCatalogPublisher.CATALOG_TYPE,
+            OntologyUsePublicationContract.SHARED_MATERIALS_CATALOG_SCHEMA},
+        OntologyCatalogPublisher.COVERAGE_FILE, new String[] {OntologyCatalogPublisher.COVERAGE_TYPE,
+            OntologyUsePublicationContract.SOURCE_SELECTION_COVERAGE_SCHEMA},
+        OntologyCatalogPublisher.PAIR_RESULTS_FILE, new String[] {OntologyCatalogPublisher.PAIR_RESULTS_TYPE,
+            OntologyUsePublicationContract.semanticSchema("ontology-use-round-result-v3")},
+        OntologyCatalogPublisher.SOURCE_MAP_FILE, new String[] {OntologyCatalogPublisher.SOURCE_MAP_TYPE,
+            OntologyUsePublicationContract.semanticSchema("ontology-use-source-map-v2")},
+        OntologyCatalogPublisher.ADMISSION_FILE, new String[] {OntologyCatalogPublisher.ADMISSION_TYPE,
+            OntologyUsePublicationContract.semanticSchema("ontology-use-admission-v2")});
+    if (receipt.controls() == null || !OntologyUsePublicationContract.sourceSelectionPolicies(
+        new org.sourceanalysis.app.artifact.CanonicalJsonCodec()).reference()
+        .equals(receipt.controls().artifactPolicyRegistryRef())) return false;
+    Set<String> seen = new LinkedHashSet<>();
+    for (var descriptor : receipt.payloadArtifacts()) {
+      String[] spec = expected.get(descriptor.fileName());
+      if (spec == null || !seen.add(descriptor.fileName()) || !spec[0].equals(descriptor.artifactType())
+          || !spec[1].equals(descriptor.schemaVersion())
+          || (descriptor.fileName().endsWith(".jsonl")
+              ? org.sourceanalysis.app.artifact.CanonicalMediaType.APPLICATION_X_NDJSON
+              : org.sourceanalysis.app.artifact.CanonicalMediaType.APPLICATION_JSON) != descriptor.mediaType()) return false;
+    }
+    return seen.equals(expected.keySet());
+  }
+
   private static void checkPayload(VerifiedCanonicalPayload payload, String type, String schema) {
     if (!type.equals(payload.descriptor().artifactType()) || !OntologyUsePublicationContract.matchesSchema(schema, payload.descriptor().schemaVersion())) throw invalidUse();
   }
@@ -1712,7 +1851,9 @@ public final class OntologyCheckpointReader {
     List<VerifiedCanonicalPayload> indexes = evidence.semanticPayloads().stream()
         .filter(payload -> "entry-evidence-index.json".equals(payload.descriptor().fileName())
             && "ENTRY_EVIDENCE_INDEX".equals(payload.descriptor().artifactType())
-            && Set.of("entry-evidence-index-v1", "entry-evidence-index-v2").contains(payload.descriptor().schemaVersion()))
+            && Set.of("entry-evidence-index-v1", "entry-evidence-index-v2",
+                org.sourceanalysis.app.analysis.material.publish.EntryEvidenceContract.FRONTEND_CONTEXT_INDEX_SCHEMA)
+            .contains(payload.descriptor().schemaVersion()))
         .toList();
     if (indexes.size() != 1) throw invalidUse();
     JsonNode parsed = OntologyPublicationSupport.json().parseCanonical(indexes.get(0).canonicalUtf8());
@@ -1738,7 +1879,7 @@ public final class OntologyCheckpointReader {
         || !manifest.sourceKey().equals(text(receipt, "sourceKey"))
         || !manifest.materialFingerprint().equals(text(receipt, "materialFingerprint"))
         || !manifest.fingerprint().equals(text(receipt, "manifestFingerprint"))
-        || !text(receipt, "sourceMapSha256").matches("[0-9a-f]{64}") || !emptyArray(receipt, "gaps")) throw invalidUse();
+        || !text(receipt, "sourceMapSha256").matches("[0-9a-f]{64}") || org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseScopeSelection.hasBlockingGaps(receipt.get("gaps"))) throw invalidUse();
     List<String> pages = stringArray(receipt, "pageEntryIds");
     List<String> additional = stringArray(receipt, "additionalEntryIds");
     java.util.TreeSet<String> entries = new java.util.TreeSet<>(pages); entries.addAll(additional);
@@ -1968,6 +2109,25 @@ public final class OntologyCheckpointReader {
       throw invalidUse();
     }
     return selection;
+  }
+
+  /** Hashes the canonical outcome array without retaining the entire array or its bytes. */
+  private static String responseSetSha256(List<OntologyUsePublishedOutcome> outcomes) {
+    try {
+      java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+      var output = new java.security.DigestOutputStream(java.io.OutputStream.nullOutputStream(), digest);
+      output.write('[');
+      boolean first = true;
+      for (OntologyUsePublishedOutcome outcome : outcomes) {
+        if (!first) output.write(',');
+        first = false;
+        OntologyPublicationSupport.json().writeCanonical(outcome.toJson(), output);
+      }
+      output.write(']');
+      return java.util.HexFormat.of().formatHex(digest.digest());
+    } catch (java.io.IOException | java.security.NoSuchAlgorithmException failure) {
+      throw new IllegalStateException("cannot hash ontology response set", failure);
+    }
   }
 
   private static IllegalArgumentException invalidUse() {

@@ -93,8 +93,25 @@ public final class SpringHttpEntryDiscoverer {
     }
   }
 
+  HttpEntryDiscovery discoverEntries(ApplicationProfile profile,
+      VerifiedSourceInventoryReference frozenSource, JavaDeclarationCatalog catalog,
+      ArtifactControls controls, FrameworkCapabilityEvidence capabilities) {
+    VerifiedSourceTextSet source = sourceReader.reopen(frozenSource);
+    if (controls == null) requireSameVerifiedBasis(profile, source);
+    else requireSameTechnicalBasis(profile, source, controls);
+    capabilities.requireSource(source);
+    if (catalog == null || !profile.snapshotId().equals(catalog.snapshotId()))
+      throw new ApplicationDiscoveryException("SNAPSHOT_REOPEN_MISMATCH");
+    return discoverEntries(profile, source, catalog, capabilities);
+  }
+
   private static HttpEntryDiscovery discoverEntries(
       ApplicationProfile profile, VerifiedSourceTextSet source, JavaDeclarationCatalog catalog) {
+    return discoverEntries(profile, source, catalog, null);
+  }
+
+  private static HttpEntryDiscovery discoverEntries(ApplicationProfile profile, VerifiedSourceTextSet source,
+      JavaDeclarationCatalog catalog, FrameworkCapabilityEvidence capabilities) {
     Map<String, VerifiedSourceTextDocument> documents =
         source.documents().stream()
             .collect(
@@ -155,6 +172,11 @@ public final class SpringHttpEntryDiscoverer {
       }
       JavaDeclarationCatalog.AnnotationView classMapping = classMappings.get(0);
       SourceExcerptV1 classExcerpt = excerpt(document, text, classMapping);
+      if (capabilities != null && !capabilities.supports(type.sourcePath(), FrameworkSignalKind.SPRING_MVC)) {
+        sites.add(unsupportedCatalogSite(profile.snapshotId(), classExcerpt, SignalDisposition.UNSUPPORTED,
+            "MODULE_SPRING_MVC_CAPABILITY_UNCONFIRMED"));
+        continue;
+      }
       Optional<String> classRoute = staticSingleRoute(classMapping);
       if (classRoute.isEmpty()) {
         sites.add(

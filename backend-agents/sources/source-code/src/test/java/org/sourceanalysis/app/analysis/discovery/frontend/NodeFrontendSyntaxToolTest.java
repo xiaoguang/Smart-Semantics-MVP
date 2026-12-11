@@ -59,6 +59,37 @@ class NodeFrontendSyntaxToolTest {
   }
 
   @Test
+  void configuredCollectionRetainsFrontendResultsAfterTenSeconds(@TempDir Path temporary)
+      throws Exception {
+    Path delayedNode = temporary.resolve("delayed-node");
+    Files.writeString(
+        delayedNode,
+        "#!/bin/sh\nexec node -e 'setTimeout(() => require(process.argv[1]), 11500)' \"$@\"\n");
+    assertThat(delayedNode.toFile().setExecutable(true, true)).isTrue();
+
+    Class<?> frontendConfig =
+        Class.forName(
+            "org.sourceanalysis.app.adapter.cli.TechnicalAnalysisConfiguredRuntime"
+                + "$Configuration$TechnicalFrontendConfig");
+    var constructor =
+        frontendConfig.getDeclaredConstructor(
+            boolean.class, Path.class, FrontendHttpConfiguration.class, List.class);
+    constructor.setAccessible(true);
+    FrontendHttpConfiguration configuration = configuration();
+    Object enabled = constructor.newInstance(true, delayedNode, configuration, List.of());
+    var openTool =
+        frontendConfig.getEnclosingClass().getDeclaredMethod("openFrontendSyntaxTool", frontendConfig);
+    openTool.setAccessible(true);
+    FrontendSyntaxTool tool = (FrontendSyntaxTool) openTool.invoke(null, enabled);
+
+    String source = "<script>export default {};</script>\n";
+    FrontendSyntaxScan scan =
+        tool.scan(
+            new FrontendSyntaxInput(sourceTexts(List.of(document(INPUT_PATH, source)))), configuration);
+    assertThat(scan.parsedSourcePaths()).containsExactly(INPUT_PATH);
+  }
+
+  @Test
   void actualHelperKeepsGoodRequestsWhenOneAdmittedVueFailsAndRetainsSourceUnits()
       throws IOException {
     List<VerifiedSourceTextDocument> documents = helperFixtureDocuments();

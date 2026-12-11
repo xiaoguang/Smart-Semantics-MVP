@@ -49,6 +49,28 @@ public final class OntologyUseExecutionPreparation {
   }
 
   /**
+   * Rebuilds current source material without replanning the graph authenticated by the configured
+   * runtime in this operation. The runtime also checks the exact frozen profile before reuse.
+   */
+  public static Prepared prepareSourceAlignedV2(
+      OntologyEvidenceCorpus corpus,
+      OntologyProfile profile,
+      NodeFrontendSyntaxTool frontendSyntaxTool,
+      UseTaskManifest verifiedManifest) {
+    Objects.requireNonNull(corpus, "ontology evidence corpus");
+    Objects.requireNonNull(profile, "ontology profile");
+    Objects.requireNonNull(verifiedManifest, "verified ontology use manifest");
+    OntologyUseMaterials materials =
+        new OntologyUseMaterialPreparer(frontendSyntaxTool).prepareSourceAlignedV2(corpus);
+    if (!corpus.sourceKey().equals(verifiedManifest.sourceKey())
+        || !verifiedManifest.materialFingerprint()
+            .equals(OntologyUseTaskPlanner.materialFingerprint(materials))) {
+      throw new IllegalArgumentException("verified ontology use manifest does not match fresh material");
+    }
+    return new Prepared(materials, verifiedManifest);
+  }
+
+  /**
    * Prepares fresh P02 material while retaining one already verified immutable P03 graph for the
    * current process only.
    *

@@ -96,6 +96,37 @@ public final class OntologyRuntimeCodec {
           .map(component -> component.getName())
           .collect(java.util.stream.Collectors.toUnmodifiableSet());
 
+  /** Compares the closed frozen profile with a typed profile without imposing set order. */
+  public static boolean matchesFrozenProfile(JsonNode value, OntologyProfile requestProfile) {
+    ObjectNode frozenProfile = object(value);
+    requireFields(frozenProfile, PROFILE_FIELDS);
+    for (String field :
+        List.of("excludedMethodKeys", "excludedPathFragments", "specificMethodPathFragments")) {
+      JsonNode entries = frozenProfile.get(field);
+      if (!(entries instanceof ArrayNode)) throw invalid();
+      Set<String> members = new HashSet<>();
+      for (JsonNode member : entries) {
+        if (!member.isTextual() || member.textValue().isBlank() || !members.add(member.textValue()))
+          throw invalid();
+      }
+    }
+    if (!frozenProfile.path("excludeConstructors").isBoolean()) throw invalid();
+    for (String field :
+        List.of("ratioNumerator", "ratioDenominator", "minimumCommonFeatures", "maxSpecificFrequency")) {
+      JsonNode number = frozenProfile.get(field);
+      if (number == null || !number.isIntegralNumber() || !number.canConvertToInt()) throw invalid();
+    }
+    for (String field : List.of("maxModelInputBytes", "maxModelOutputBytes")) {
+      JsonNode number = frozenProfile.get(field);
+      if (number == null || !number.isIntegralNumber()) throw invalid();
+    }
+    try {
+      return JSON.treeToValue(frozenProfile, OntologyProfile.class).equals(requestProfile);
+    } catch (JsonProcessingException | RuntimeException malformed) {
+      throw invalid();
+    }
+  }
+
   public ObjectNode requestJson(AnalysisRunRequest request) {
     if (request == null
         || request.requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS) {

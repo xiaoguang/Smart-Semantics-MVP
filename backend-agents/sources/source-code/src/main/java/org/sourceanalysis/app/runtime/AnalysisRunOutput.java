@@ -77,7 +77,7 @@ public record AnalysisRunOutput(
           knowledgeCheckpoint,
           reportCheckpoint,
           readingMaterialCheckpoint,
-          activityBatchComplete);
+          activityBatchComplete, selectedSourceBasis);
     }
   }
 
@@ -165,13 +165,16 @@ public record AnalysisRunOutput(
       ModulePublicationReference knowledgeCheckpoint,
       ModulePublicationReference reportCheckpoint,
       AnalysisStepPublicationReference readingMaterialCheckpoint,
-      boolean activityBatchComplete) {
+      boolean activityBatchComplete, SelectedSourceBasis selectedSourceBasis) {
     if (readingMaterialCheckpoint != null) {
       if (businessMaterialCheckpoint != null || reportCheckpoint != null) {
         throw new IllegalArgumentException("analysis run output checkpoint set is invalid");
       }
       requireReadingMaterials(readingMaterialCheckpoint);
-      if (!sourceRunId.equals(readingMaterialCheckpoint.address().runId())) {
+      if (!sourceRunId.equals(readingMaterialCheckpoint.address().runId())
+          && (selectedSourceBasis == null || selectedSourceBasis.kind() != SelectedSourceBasis.Kind.PREPARED_V1
+              || !sourceRunId.equals(selectedSourceBasis.preparedSource().publication().address().runId())
+              || activityCheckpoint == null)) {
         throw new IllegalArgumentException("reading material checkpoint must belong to source run");
       }
       if (activityCheckpoint != null) {
@@ -324,6 +327,22 @@ public record AnalysisRunOutput(
         null,
         readingMaterialCheckpoint,
         activityBatchComplete);
+  }
+
+  /** Existing v7 source-bound representation for authenticated multi-owner technical materials. */
+  public static AnalysisRunOutput codeReadingActivities(SelectedSourceBasis basis,
+      AnalysisRunId sourceRunId, AnalysisStepPublicationReference material,
+      ModulePublicationReference activities, boolean complete) {
+    return new AnalysisRunOutput(sourceRunId, null, activities, null, null, material, complete,
+        null, null, Objects.requireNonNull(basis), null, null);
+  }
+
+  /** Source-bound Step07 output retains exact R0, material and Activity owners independently. */
+  public static AnalysisRunOutput codeReadingProcesses(SelectedSourceBasis basis,
+      AnalysisRunId sourceRunId, AnalysisStepPublicationReference material,
+      ModulePublicationReference activities, ModulePublicationReference processes) {
+    return new AnalysisRunOutput(sourceRunId, null, activities, processes, null, material, true,
+        null, null, Objects.requireNonNull(basis), null, null);
   }
 
   /** Registers Step07 over a separate, completed Step05 Activity model batch. */

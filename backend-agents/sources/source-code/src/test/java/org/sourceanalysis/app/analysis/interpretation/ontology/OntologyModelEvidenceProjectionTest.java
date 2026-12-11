@@ -1,6 +1,7 @@
 package org.sourceanalysis.app.analysis.interpretation.ontology;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -21,6 +22,105 @@ class OntologyModelEvidenceProjectionTest {
   private static final CanonicalJsonCodec CANONICAL = new CanonicalJsonCodec();
   private static final String PROJECTION_CLASS =
       "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyModelEvidenceProjection";
+
+  @Test
+  void sourceLabelsUseDeliveredAliasLocatorsWithoutChangingCompactPayloadOrBodyIdentity() throws Exception {
+    ObjectNode basis = input("source-labels", List.of("S7687", "S7688", "S3", "S4", "S5"), List.of("U1"));
+    ArrayNode units = basis.withArray("sourceUnits");
+    for (JsonNode raw : units) ((ObjectNode) raw).put("role", "FUNCTION").put("technicalState", "RECOVERED_FULL_FILE");
+    ((ObjectNode) units.get(1)).put("bodyRef", "B1"); // Shared text does not share a file identity.
+    ((ObjectNode) units.get(2)).put("technicalState", "SAVED").put("role", "FILE_FALLBACK");
+    ((ObjectNode) units.get(3)).put("technicalState", "SAVED");
+    ObjectNode map = JSON.createObjectNode();
+    ArrayNode locators = map.putArray("sourceLocators");
+    locator(locators, "S7687", "web/MaterialInOutList.vue");
+    locator(locators, "S7688", "web/StockPriceInOutList.vue");
+    locator(locators, "S3", "web/Fallback.vue");
+    locator(locators, "S4", "web/Partial.vue");
+    locator(locators, "not-delivered", "web/Absent.vue");
+    locator(locators, "B1", "web/BodyIsNotAlias.vue");
+    ObjectNode before = basis.deepCopy(), mapBefore = map.deepCopy();
+    Projection projected = projectLabels(basis, map);
+    ObjectNode labels = JSON.createObjectNode().put("S7687", "web/MaterialInOutList.vue")
+        .put("S7688", "web/StockPriceInOutList.vue").put("S3", "web/Fallback.vue");
+    assertThat(projected.input().path("sourceLabels")).isEqualTo(labels);
+    ObjectNode withoutLabels = projected.input().deepCopy(); withoutLabels.remove("sourceLabels");
+    assertThat(CANONICAL.encodeCanonical(withoutLabels))
+        .isEqualTo(CANONICAL.encodeCanonical(OntologyModelEvidenceProjection.projectReading(basis, map).input()));
+    assertThat(projected.input().path("schemaVersion").asText())
+        .isEqualTo("ontology-model-reading-with-shared-navigation");
+    assertThat(projected.receipt().path("ruleVersion").asText()).isEqualTo("ontology-model-reading-with-source-labels");
+    assertThat(projected.receipt().path("modelEvidenceSha256").asText()).isEqualTo(sha256(projected.input()));
+    assertThat(projected.receipt().at("/byteCounts/modelEvidence").intValue())
+        .isEqualTo(CANONICAL.encodeCanonical(projected.input()).copyToByteArray().length);
+    assertThat(projected.receipt().path("sourceLocatorsSha256").asText()).isEqualTo(sha256(locators));
+    assertThat(basis).isEqualTo(before); assertThat(map).isEqualTo(mapBefore);
+    ObjectNode otherMap = map.deepCopy();
+    ((ObjectNode) otherMap.path("sourceLocators").get(0)).put("path", "other/Own.vue");
+    ObjectNode otherBasis = basis.deepCopy(); ((ObjectNode) otherBasis.path("task")).put("taskRef", "other-task");
+    Projection otherTask = projectLabels(otherBasis, otherMap);
+    assertThat(otherTask.input().at("/sourceLabels/S7687").asText()).isEqualTo("other/Own.vue");
+    assertThat(otherTask.receipt().path("taskRef").asText()).isEqualTo("other-task");
+    assertThat(projectLabels(basis, map).input().path("sourceLabels")).isEqualTo(labels);
+  }
+
+  @Test
+  void sourceLabelsOmitInvalidPathsAndNonuniqueDeliveredAliasesButRetainStrictLocatorConflicts() {
+    ObjectNode basis = input("source-labels-invalid", List.of("S1"), List.of("U1"));
+    ((ObjectNode) basis.path("sourceUnits").get(0)).put("role", "FUNCTION").put("technicalState", "RECOVERED_FULL_FILE");
+    for (String path : List.of("", "/private/file.vue", "../outside.vue", "web/../outside.vue", "web/./File.vue",
+        "C:/host/File.vue", "web//File.vue", "web/", "web\\File.vue")) {
+      ObjectNode map = JSON.createObjectNode(); locator(map.putArray("sourceLocators"), "S1", path);
+      assertThat(projectLabels(basis, map).input().path("sourceLabels")).as(path).isEmpty();
+    }
+    ObjectNode map = JSON.createObjectNode(); locator(map.putArray("sourceLocators"), "S1", "web/Own.vue");
+    basis.withArray("sourceUnits").add(basis.path("sourceUnits").get(0).deepCopy());
+    assertThat(projectLabels(basis, map).input().path("sourceLabels")).isEmpty();
+    locator(map.withArray("sourceLocators"), "S1", "other/Conflicting.vue");
+    assertThatThrownBy(() -> projectLabels(basis, map)).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void sourceLabelsRestoreRegeneratesOwnFileIdentityEvenWhenReceiptHashesAreRecomputed() throws Exception {
+    UseTaskManifest.Task task = OntologyUseTaskPlannerTest.planForTests(OntologyUseTestFixture.p03Scoped()).tasks()
+        .stream().filter(value -> value.kind() == OntologyUseKind.LOCAL).findFirst().orElseThrow();
+    ObjectNode basis = input(task.taskRef(), List.of("S1"), List.of("U1"));
+    ((ObjectNode) basis.path("sourceUnits").get(0)).put("role", "FUNCTION").put("technicalState", "RECOVERED_FULL_FILE");
+    ObjectNode map = JSON.createObjectNode(); locator(map.putArray("sourceLocators"), "S1", "web/Own.vue");
+    Projection labeled = projectLabels(basis, map);
+    assertThat(OntologyModelEvidenceProjection.restoreReadingWithSourceLabels(task, labeled.input(), labeled.receipt(), map))
+        .isEqualTo(basis);
+    assertThatThrownBy(() -> OntologyModelEvidenceProjection.restoreReading(task, labeled.input(), labeled.receipt(), map))
+        .isInstanceOf(IllegalArgumentException.class);
+    for (ObjectNode labels : List.of(JSON.createObjectNode().put("S1", "other/ValidButWrong.vue"),
+        JSON.createObjectNode(), JSON.createObjectNode().put("S1", "web/Own.vue").put("B1", "web/Own.vue"))) {
+      ObjectNode changed = labeled.input().deepCopy(); changed.set("sourceLabels", labels);
+      ObjectNode receipt = labeled.receipt().deepCopy().put("modelEvidenceSha256", sha256(changed));
+      ((ObjectNode) receipt.path("byteCounts")).put("modelEvidence", CANONICAL.encodeCanonical(changed).copyToByteArray().length);
+      assertThatThrownBy(() -> OntologyModelEvidenceProjection.restoreReadingWithSourceLabels(task, changed, receipt, map))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  private static void locator(ArrayNode locators, String alias, String path) {
+    ObjectNode row = locators.addObject().put("unitRef", alias).put("path", path).put("sha256", "a".repeat(64));
+    // The authenticated file digest intentionally differs from the delivered body projection.
+    row.putObject("range").put("startOffsetUtf16", 0).put("lengthUtf16", 100).put("startLine", 1).put("endLine", 8);
+  }
+
+  private static Projection projectLabels(ObjectNode basis, ObjectNode map) {
+    try {
+      Method method = OntologyModelEvidenceProjection.class.getMethod("projectReadingWithSourceLabels", ObjectNode.class, ObjectNode.class);
+      Object result = method.invoke(null, basis, map);
+      return new Projection((ObjectNode) result.getClass().getMethod("input").invoke(result),
+          (ObjectNode) result.getClass().getMethod("receipt").invoke(result));
+    } catch (InvocationTargetException failure) {
+      if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
+      throw new AssertionError(failure.getCause());
+    } catch (ReflectiveOperationException missing) {
+      throw new AssertionError("source label projection is missing", missing);
+    }
+  }
 
   @Test
   void projectsOnlyMeasuredPartialNavigationAndRecordsCanonicalGapHashes() throws Exception {

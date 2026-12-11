@@ -15,4 +15,8 @@ public record DiscoveryProfile(String ruleVersion) {
   public static DiscoveryProfile standard() {
     return STANDARD;
   }
+
+  public static DiscoveryProfile classpathCapabilities() {
+    return new DiscoveryProfile("module-classpath-framework-capabilities");
+  }
 }

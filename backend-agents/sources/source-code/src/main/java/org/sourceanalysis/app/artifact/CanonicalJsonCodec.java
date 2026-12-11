@@ -64,6 +64,16 @@ public final class CanonicalJsonCodec {
     return ImmutableBytes.copyOf(output.toByteArray());
   }
 
+  /** Writes the same canonical bytes to a caller-owned sink without retaining the full encoding. */
+  public void writeCanonical(JsonNode value, java.io.OutputStream output) throws IOException {
+    Objects.requireNonNull(value, "value");
+    Objects.requireNonNull(output, "canonical output");
+    try (JsonGenerator generator = canonicalWriterFactory.createGenerator(output)
+        .disable(JsonGenerator.Feature.AUTO_CLOSE_TARGET)) {
+      appendCanonical(value, generator);
+    }
+  }
+
   /**
    * Parses canonical JSON bytes after proving that this codec reproduces those exact bytes.
    *
@@ -74,10 +84,56 @@ public final class CanonicalJsonCodec {
     Objects.requireNonNull(canonicalUtf8, "canonicalUtf8");
 
     JsonNode parsed = parseStrictJson(canonicalUtf8);
-    if (!canonicalUtf8.equals(encodeCanonical(parsed))) {
-      throw new IllegalArgumentException("JSON bytes are not canonical");
+    try (var expected = canonicalUtf8.openStream()) {
+      CanonicalComparison output = new CanonicalComparison(expected, canonicalUtf8.size());
+      // Complete the writer even after a mismatch: a later unsupported value or malformed
+      // Unicode scalar must retain its original encoding error rather than a byte mismatch.
+      writeCanonical(parsed, output);
+      if (!output.completeAndMatches()) {
+        throw new IllegalArgumentException("JSON bytes are not canonical");
+      }
+    } catch (IOException exception) {
+      throw new IllegalArgumentException("canonical JSON cannot be encoded", exception);
     }
     return parsed;
+  }
+
+  /** Compares canonical output with the privately owned input without retaining another encoding. */
+  private static final class CanonicalComparison extends java.io.OutputStream {
+    private final java.io.InputStream expected;
+    private final byte[] scratch;
+    private boolean matches = true;
+
+    private CanonicalComparison(java.io.InputStream expected, int inputSize) {
+      this.expected = expected;
+      this.scratch = new byte[Math.max(1, Math.min(8192, inputSize))];
+    }
+
+    @Override
+    public void write(int value) throws IOException {
+      if (expected.read() != (value & 0xff)) matches = false;
+    }
+
+    @Override
+    public void write(byte[] value, int offset, int length) throws IOException {
+      Objects.checkFromIndexSize(offset, length, value.length);
+      int position = offset;
+      int remaining = length;
+      while (remaining > 0) {
+        int count = Math.min(remaining, scratch.length);
+        int read = expected.readNBytes(scratch, 0, count);
+        if (read != count) matches = false;
+        for (int index = 0; index < read; index++) {
+          if (value[position + index] != scratch[index]) matches = false;
+        }
+        position += count;
+        remaining -= count;
+      }
+    }
+
+    private boolean completeAndMatches() throws IOException {
+      return expected.read() == -1 && matches;
+    }
   }
 
   /**
@@ -127,7 +183,9 @@ public final class CanonicalJsonCodec {
               .onMalformedInput(CodingErrorAction.REPORT)
               .onUnmappableCharacter(CodingErrorAction.REPORT);
       ByteBuffer bytes = ByteBuffer.wrap(input);
-      CharBuffer characters = CharBuffer.allocate(16 * 1024);
+      // UTF-8 bytes bound the number of UTF-16 units. Tiny JSON values do not need a
+      // fresh 32 KiB scratch array; large values retain the same bounded decode loop.
+      CharBuffer characters = CharBuffer.allocate(Math.max(1, Math.min(16 * 1024, input.length)));
       while (true) {
         CoderResult result = decoder.decode(bytes, characters, true);
         if (result.isError()) {

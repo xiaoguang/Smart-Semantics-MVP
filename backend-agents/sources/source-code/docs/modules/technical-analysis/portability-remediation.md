@@ -2,7 +2,7 @@
 
 ## 1. 目标、状态和范围
 
-状态为待实施设计。本轮只写设计和验证计划，没有修改生产代码或发起模型、客户构建及395项阅读。事实依据见[适用性审查](../../reviews/framework-applicability-and-failure-boundaries.md)，实施与直接反例见[薄整改计划](../../plans/technical-analysis-portability-thin-remediation.md)。
+本轮有限生产关闭已完成：三个新复现的绑定/漏采缺陷先红后绿，25项Node检查通过；两个中性项目使用真实JDT、Node及官方直接/传递依赖完成正式CLI、Store、下游和新JVM验收，并接通真实材料到首轮实际请求。共16项本轮Java检查通过，真实旧件记录/原答/来源/额度及HTML守恒通过。历史60项Java/21项Node和合成API/注入会话证据仍单列，不能替代本轮真实工具证明。工程与有限适用性不等于任意同栈或完整业务语义验收。未启动真实模型、客户构建、客户扫描或395重跑。见[生产验收](../../reviews/technical-analysis-portability-production-acceptance.md)、[执行计划](../../plans/technical-analysis-portability-thin-remediation.md)和[历史有限交付](../../reviews/technical-analysis-portability-remediation-delivery.md)；关闭合同见第10节。
 
 本设计修正三类程序问题：HTTP封装依赖固定名称；只看原POM直接依赖而忽略实际已解析的框架能力；语法成功下的未识别范围没有被准确报告。目标是让受支持的相同代码结构不因业务命名或依赖引入层级而失效，并让不支持的写法可见。
 
@@ -35,11 +35,15 @@
 
 采用现有成熟工具的有限适配：
 
-- `vue-eslint-parser`提供AST，ESLint作用域接口提供变量/引用绑定。优先使用锁定parser已提供的scopeManager，避免自行判断所有遮蔽和赋值。[parser官方说明](https://github.com/vuejs/vue-eslint-parser) · [锁定版本源码](https://github.com/vuejs/vue-eslint-parser/blob/v10.4.1/src/index.ts) · [作用域接口](https://eslint.org/docs/latest/extend/scope-manager-interface) · [parseForESLint合同](https://eslint.org/docs/latest/extend/custom-parsers)。已核该版本源码的相关接口，尚未运行本地小夹具，不以官方源码替代集成验证。
+- `vue-eslint-parser`提供AST，ESLint作用域接口提供变量/引用绑定。优先使用锁定parser已提供的scopeManager，避免自行判断所有遮蔽和赋值。[parser官方说明](https://github.com/vuejs/vue-eslint-parser) · [锁定版本源码](https://github.com/vuejs/vue-eslint-parser/blob/v10.4.1/src/index.ts) · [作用域接口](https://eslint.org/docs/latest/extend/scope-manager-interface) · [parseForESLint合同](https://eslint.org/docs/latest/extend/custom-parsers)。已核该版本源码的相关接口，本地作用域及封装改名小夹具已通过，正式读写链按下述验证门单独记录。
 - Maven已解析classpath默认可包含传递依赖。消费同一模块已有输出，框架不再计算谁依赖谁。[官方build-classpath](https://maven.apache.org/plugins/maven-dependency-plugin/build-classpath-mojo.html)
 - 用JDK17 `JarFile`检查已准入JAR的少量标准API条目，不加载类，不解压全库，不执行客户静态初始化。[官方JarFile](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/jar/JarFile.html)
 
 未选择客户函数名白名单，因为仍然依赖项目写法；未选择通用程序分析器、依赖求解器或新代理，因为本轮只需绑定受支持静态路径和已存在的依赖。没有锁定parser作用域能力的实际小夹具时，不假称接口已经可用，也不临时自造词法分析器。
+
+P0实测：parser10.4.1在本次普通脚本输入中未直接返回scopeManager；复用其锁定安装中已有的eslint-scope9.1.2分析同一AST，已正确区分ImportBinding与同名Parameter。实施显式登记这份现有依赖，保持版本，不依赖传递安装的偶然路径；没有安装另一套分析器。
+
+P1作用域回归确认必须同时使用成熟的eslint-visitor-keys5.0.1。缺键表时，Vue/JSX AST的parent连接可导致默认递归溢出，不能将这种工具接入错误误报为客户语法错误。锁定依赖显式登记并保留原JSX直接检查。Axios包名被静态别名指向客户本地模块时也不能认作外部Axios，已有先红后绿反例。
 
 ## 4. 固定封装名的最小修正
 
@@ -141,7 +145,7 @@ helper → Node对端 → FrontendHttpDiscoverer → 原前端Publisher/Reader �
 | `ApplicationDiscoveryPublicationSpecifier.java`、`analysis/graph/PersistedProgramGraphInputReader.java` | 能力报告新格式的发布及真正下游读取；原profile草稿/Reader保持载荷形状，只补必要身份绑定 |
 | `artifact/AtomicCanonicalPublicationEngine.java`、`runtime/TechnicalArtifactQueryKey.java` | 准确注册新能力报告格式及查询；不能发布完才发现原Reader只认旧格式 |
 | `adapter/cli/TechnicalAnalysisConfiguredRuntime.java` | 传已有readiness环境，冻结新规则并如实解释结果；不拆四命令、不新开会话 |
-| `analysis/interpretation/ontology/OntologyTaskPlanner.java`、`OntologyUseMaterials.java`、`OntologyReadingProjector.java` | 仅接程序侧范围缺口的必要窄链；现有可透传时不重复实现 |
+| `analysis/interpretation/ontology/OntologyTaskPlanner.java`、`OntologyUseMaterials.java`、`OntologyUseMaterialPreparer.java`、`OntologyUseScopeSelection.java`及其实际CLI/执行/发布/Reader消费者 | 仅接程序侧范围缺口的必要窄链；现有可透传时不重复实现 |
 | 现有技术policy注册拥有者及Skill技术说明 | 注册实际新格式/规则；准确解释范围，不能手填来源或业务答案 |
 
 预期触及约12—16个既有生产文件，新增一个有限证据类型，按G0真实消费者删减；不将这个数量作为必须改满的指标。如果开始需要更换第一层/第二层本体合同、增加通用依赖或JS分析框架，应回到设计收窄，不能按本计划继续扩展。
@@ -171,3 +175,54 @@ helper → Node对端 → FrontendHttpDiscoverer → 原前端Publisher/Reader �
 首门0.5—1小时；固定封装名3—5小时；框架能力证据及保存5—8小时；静默漏采与范围解释3—5小时；有限正式验证与文档2—4小时。合计约14—23有效小时，按共享测试和文件实际接点复核。没有业务模型时间，不包含客户系统全量重采集、395阅读或原延期整改。
 
 首门若证明锁定parser/冻结身份/实际保存载体无法按本设计薄接，则先报告准确差距、修订工时，不从有限绑定滑向通用解释器。完整直接测试、来源保护、通用反例和正式重开门见[执行验证计划](../../plans/technical-analysis-portability-thin-remediation.md)。
+
+
+## 实施合同与验证接点
+
+新能力识别通过可选`java.frameworkDiscovery: admitted-module-classpath`启用，完整示例为`tools/repository-run/technical-portability.example.yaml`，配套策略为`technical-portability-artifact-policy-set.json`。选项进入真实collect-code配置指纹；未配置的旧冻结请求保持旧规则。新能力报告使用`application-capabilities-from-admitted-classpath`，发布者为`admitted-classpath-framework-discovery`，二者精确配对，原四文件地址保持。新策略独立登记，不改旧registry字节。
+
+能力记录绑定同源inventory、readiness引用、每模块源码根、有序JAR摘要、标准API条目与classpath位置。正式重开核readiness两文件、来源、controls、模块清单及profile身份，不依赖当初的本机JAR路径；新执行仍核实际JAR身份。检查缓存只按本次执行的JAR内容摘要共享，不跨模块借用结论。多版本JAR中只有版本目录API的情况明确未证，不把它报成普通缺失。
+
+静默漏采使用原DIAGNOSTIC协议：`REQUEST_CHAIN_UNCONFIRMED`、`CHILD_METHOD_UNRESOLVED`、`STATIC_REQUEST_URL_UNRESOLVED`、`LOCAL_IMPORT_UNRESOLVED`、`SCOPE_BINDING_UNAVAILABLE`、`UNSUPPORTED_NETWORK_CALL`、`DYNAMIC_IMPORT_UNSUPPORTED`；没有支持路径的Vue文件记`NO_SUPPORTED_HTTP_CHAIN_FOUND`。这表示本发现器没有证明完整覆盖，不表示必然缺少业务或没有业务。Java对选择根内已知不支持文件记`FRONTEND_FILE_KIND_UNSUPPORTED`，以R0的路径/SHA登记FILE/NOT_INSPECTED供发布器核来源，不加入helper/PARSED分母；其他普通UI函数不自动当HTTP。
+
+原入口目录header已保留frontendDiagnostics，因此不重复修改Adapter。真正组织回执的拥有者是`OntologyUseMaterialPreparer`，由其写入`technicalDiscoveryNotices`及准确frontend/Step05来源；`OntologyUseMaterials`只提供包内副本，Planner写已有`selection.gaps`。模型input仍为原六字段，业务正文、前置和原答不改。旧材料缺此记录时报告`TECHNICAL_DISCOVERY_SCOPE_UNRECORDED`；显式禁用与失败分开。
+
+当前回执由交付报告固定：新旧能力、真实存储、独立JVM和CLI范围交接均有直接实物；测试API JAR只证明机械接线，不证明另一真实客户系统已通过。
+
+
+封装绑定还核URL实参的真实Parameter绑定，而非比较同名文本；块内同名局部值不能冒充wrapper参数。当前有限Vue链仅将实际`this.url.list`调用连接到页面已解析的`url.list`，其他URL表达式保留未证，不借页面字段替换。两个直接反例分别先发现4条错误确认，修正后必须为0；这是现有有限路径的保真约束，不是新增通用JS数据流解释。
+
+
+正式入口反例发现，`OntologyConfiguredRuntime.prepareScoped`原来把所有selection.gaps都当致命错误。新增提示的真实consumer必须同步：准备和冻结回执核验共用同一理由分类，只允许`TECHNICAL_DISCOVERY_UNCONFIRMED`、`TECHNICAL_DISCOVERY_SCOPE_UNRECORDED`、`TECHNICAL_FRONTEND_DISABLED`三类继续；其余未知、身份和归属缺口默认阻断。仍由同一scope receipt保存提示及来源，不改变已选任务/前置集合，不把缺口解释成NO_LINK。CLI正例需要一直走到实际范围启动才能证明此处未漏接，不能只测Planner返回值。
+
+
+同类门还位于`PersistedOntologyRunExecutor`、`OntologyCheckpointPublisher`及`OntologyCatalogPublisher`的正式采用/发布前核对。它们全部消费同一`hasBlockingGaps/isBlockingGapCode`，同时保留完整receipt相等检查。只修CLI会出现“能排队、执行或保存仍拒绝”的漏接；已用真实CLI有限夹具逐门观察失败，必须由准备到新进程artifact读取连续证明。原结构问题、范围漂移和未知理由继续拒绝，不放宽来源或接受决定。
+
+
+独立Reader还有同一scope schema的`emptyArray(gaps)`核验，现与准备、冻结及发布共用精确wire分类；已知提示不能缺code/useRef/detail，未知字段或未知理由仍拒绝。消费者盘点按`ontology-use-scope-selection-v1`与实际字段回溯，不能只检索`gaps().isEmpty()`而漏掉别名辅助函数。端到端门包括执行后独立artifact查询，不能以执行成功替代读取成功。
+
+## 10. 生产关闭合同
+
+### 10.1 稳定值与部分路径
+
+请求URL形参的词法绑定正确还不够：该Parameter必须没有非初始化写入。客户端baseURL为局部Identifier时，同样核其唯一Variable绑定和稳定性；不能只取声明的初值。遇到写入、遮蔽或无法认证的值时，不输出沿用旧值的HTTP_REQUEST，保留`REQUEST_CHAIN_UNCONFIRMED`及完整同源正文。不实现赋值求值、路径敏感分析或通用数据流。
+
+同页一条成功请求不能覆盖其他有限路径的处置。静态`this.method(...)`调用若在当前对象的已声明methods中可准确找到，只当普通局部方法，不凭名字认作网络；否则在已有mixin候选解析失败时记录`COMPONENT_METHOD_BINDING_UNRESOLVED`。子组件路径同理，诊断定位到真实页面及其SHA。该诊断只说明组件方法绑定未证，不承诺该方法一定访问HTTP。继续复用文件/原因去重及原DIAGNOSTIC协议，不为未知调用造requestId或业务任务。
+
+### 10.2 工具可再生性
+
+Helper依赖继续锁定，Node要求与锁定的eslint-scope和visitor-keys一致：`^20.19.0 || ^22.13.0 || >=24`。框架工具使用官方npm的锁文件安装和engine-strict检查，禁客户脚本；不内嵌包管理器。报告真实Node、parser和scope版本及安装结果，工具指纹继续按现有Node/helper/lockfile身份冻结。锁文件摘要不等于对所有已安装文件的完整认证，任意外部node_modules替换检测不在此有限合同中。
+
+### 10.3 真实工具与历史产物两道验收
+
+真实工具门使用框架自有中性项目：直接声明官方Spring MVC/MyBatis，以及只通过内部starter传递引入的变体。Maven只为这些自有项目生成官方输出；生产Java消费同源输出，不启动Maven。真实JDT、Node和`bin/source-analysis`运行正式target产物，不能注入Java会话或用空API条目替代官方JAR。闭合准入、发现、持久化、材料发布、实际下游和独立JVM读取。缺JDT/语法Helper/目标JDK等前置时报告环境阻断，不能用skip或模拟替代通过。
+
+原`technical-portability-artifact-policy-set.json`只覆盖原阅读包，不包含入口证据格式。入口证据正例必须从采集开始统一选择新增的`technical-portability-entry-evidence-artifact-policy-set.json`：从既有technical-v3格式集合与已登记classpath能力报告精确组合，不修改原策略。不能在末步临时换策略掩盖上游控制差异，也不能在测试中动态补策略后宣称原示例已可用。
+
+旧件门只读打开已发布业务结果，比较业务目录、四条修复、三对采用、七条事实、引用和操作数顺序、全部原答/来源及账本；沿原状态报告CONTRACT_INVALID/WITHHELD。只安排一次大数据独立读取和导出，不重新分析源码或派发395项。已有HTML摘要不变只是文件守恒，不替代这道记录级验证。
+
+两门分别报告正式命令、加载位置、耗时、峰值RSS、读取量和工具启动；小项目的内存不能外推客户规模。旧配置仍用原规则；新可移植性配置保留显式启用，不顺带切换旧默认。
+
+### 10.4 成熟度与完成条件
+
+逐项区分代码已实现、隔离验证通过、真实工具通过、旧产物回归通过。必须同时有：三个缺陷反例先红后绿、真实依赖及真实引擎经正式入口贯通、新发布由下游和独立进程读取、旧原答/来源/额度守恒、全部新增模型启动为0。普通同栈的任意动态形状、全业务语义和第二真实客户系统不因本门通过自动完成。

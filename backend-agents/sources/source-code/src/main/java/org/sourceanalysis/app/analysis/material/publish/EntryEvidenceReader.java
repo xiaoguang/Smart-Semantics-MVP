@@ -156,6 +156,156 @@ public final class EntryEvidenceReader {
     }
   }
 
+  /** Authenticated frontend-only evidence. Its private constructor prevents caller-supplied proof flags. */
+  public static final class VerifiedFrontendSlice {
+    private final SelectedSourceBasis basis;
+    private final ArrayNode rows;
+    private final ObjectNode binding;
+    private VerifiedFrontendSlice(SelectedSourceBasis basis, ArrayNode rows, ObjectNode binding) {
+      this.basis = basis; this.rows = rows; this.binding = binding;
+    }
+    public SelectedSourceBasis basis() { return basis; }
+    public ArrayNode rows() { return rows.deepCopy(); }
+    public ObjectNode binding() { return binding.deepCopy(); }
+  }
+
+  /** Reads only the saved frontend coverage, independently authenticating its original index and R0 units. */
+  public VerifiedFrontendSlice reopenSavedFrontendSlice(
+      org.sourceanalysis.app.artifact.ModulePublicationReference reference, SelectedSourceBasis basis,
+      org.sourceanalysis.app.analysis.inventory.PreparedVerifiedSourceTextReader sourceReader) {
+    Objects.requireNonNull(reference); Objects.requireNonNull(basis); Objects.requireNonNull(sourceReader);
+    if (!(reference.address() instanceof org.sourceanalysis.app.artifact.AnalysisStepModuleAddress address)
+        || address.analysisStepKey() != AnalysisStepKey.BUSINESS_FLOWS || address.moduleNumber() != 4
+        || !EntryEvidenceContract.MODULE_KEY.equals(address.moduleKey())) throw invalid();
+    var visits = modules.visitVerifiedPayloads(reference, Set.of(EntryEvidenceContract.COVERAGE_FILE),
+        (descriptor, input) -> {
+          if (!EntryEvidenceContract.COVERAGE_TYPE.equals(descriptor.artifactType())
+              || !EntryEvidenceContract.V2_COVERAGE_SCHEMA.equals(descriptor.schemaVersion())) throw invalid();
+          ArrayNode rows = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+          var decoder = StandardCharsets.UTF_8.newDecoder()
+              .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+              .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+          var reader = new java.io.BufferedReader(new java.io.InputStreamReader(input, decoder));
+          long bytes = 0;
+          for (String line; (line = reader.readLine()) != null;) {
+            bytes += line.getBytes(StandardCharsets.UTF_8).length + 1;
+            if (bytes > 16L * 1024 * 1024 || line.isEmpty()) throw invalid();
+            ObjectNode row = object(json.parseCanonical(ImmutableBytes.copyOf(line.getBytes(StandardCharsets.UTF_8))));
+            requireText(row, "schemaVersion", EntryEvidenceContract.V2_COVERAGE_SCHEMA); rows.add(row);
+          }
+          return rows;
+        });
+    if (visits.payloads().size() != 1 || !EntryEvidenceContract.V2_MODULE_VERSION.equals(visits.receipt().moduleVersion())
+        || visits.receipt().status() != org.sourceanalysis.app.artifact.ModuleCompletionStatus.SUCCEEDED
+        || !visits.receipt().gapRefs().isEmpty()) throw invalid();
+    ArrayNode rows = visits.payloads().get(0).value();
+    if (rows.isEmpty()) throw invalid();
+    ObjectNode first = object(rows.get(0)); requireText(first, "recordType", "HEADER");
+    requireText(first, "producer", EntryEvidenceContract.V2_PRODUCER);
+    ObjectNode header = object(first.get("header"));
+    if (!matchesSelectedSourceBasis(header, basis)) throw invalid();
+    var frontend = savedFrontendReference(object(header.get("frontendPublication")));
+    var indexPublication = modules.reopen(frontend);
+    if (!"v3".equals(indexPublication.receipt().moduleVersion()) || indexPublication.payloads().size() != 1
+        || indexPublication.receipt().status() != org.sourceanalysis.app.artifact.ModuleCompletionStatus.SUCCEEDED
+        || !indexPublication.receipt().gapRefs().isEmpty()) throw invalid();
+    var indexPayload = indexPublication.payloads().get(0);
+    if (!"APPLICATION_DISCOVERY_FRONTEND_HTTP_INDEX".equals(indexPayload.descriptor().artifactType())
+        || !"frontend-http-index-v3".equals(indexPayload.descriptor().schemaVersion())
+        || !visits.receipt().upstreamArtifacts().contains(new org.sourceanalysis.app.artifact.ArtifactReference(
+            indexPayload.descriptor().artifactId(), indexPayload.descriptor().sha256()))) throw invalid();
+    Map<String, ObjectNode> requests = new LinkedHashMap<>(), contexts = new LinkedHashMap<>();
+    Set<String> indexKeys = new HashSet<>(); boolean indexHeader = false;
+    String[] indexLines = strictUtf8(indexPayload.canonicalUtf8()).split("\n", -1);
+    if (!indexLines[indexLines.length - 1].isEmpty()) throw invalid();
+    for (int i = 0; i < indexLines.length - 1; i++) {
+      ObjectNode row = object(json.parseCanonical(ImmutableBytes.copyOf(indexLines[i].getBytes(StandardCharsets.UTF_8))));
+      requireText(row, "schemaVersion", "frontend-http-index-v3");
+      String type = text(row, "recordType"), key = text(row, "key");
+      if (!indexKeys.add(type + "\u0000" + key)
+          || !Set.of("HEADER", "FILE", "CONFIGURATION_FILE", "HTTP_REQUEST", "PAGE_CONTEXT", "SOURCE_UNIT", "COMPONENT_USE", "DIAGNOSTIC").contains(type)) throw invalid();
+      ObjectNode payload = object(row.get("payload"));
+      if (type.equals("HEADER")) {
+        if (i != 0 || indexHeader || !org.sourceanalysis.app.runtime.OntologyRuntimeCodec
+            .decodeSelectedSourceBasis(object(payload.get("sourceBasis"))).equals(basis)) throw invalid();
+        indexHeader = true;
+      } else if (type.equals("HTTP_REQUEST")) {
+        if (!key.equals(text(payload, "requestId")) || requests.put(key, payload) != null) throw invalid();
+      } else if (type.equals("PAGE_CONTEXT")) {
+        if (!key.equals(text(payload, "contextId")) || contexts.put(key, payload) != null) throw invalid();
+      }
+    }
+    if (!indexHeader || contexts.size() != frontendPageContextCount(header, LEGACY_FRONTEND_CONTEXT)) throw invalid();
+    validateSavedPageRequestMembership(requests, contexts);
+    Set<String> coveredRequests = new HashSet<>(), coveredContexts = new HashSet<>();
+    Map<String, ObjectNode> units = new LinkedHashMap<>();
+    for (int i = 1; i < rows.size(); i++) {
+      ObjectNode row = object(rows.get(i)), payload = object(row.get("payload"));
+      String type = text(row, "recordType");
+      if (type.equals("REQUEST_COVERAGE")) {
+        String ref = text(payload, "requestId");
+        if (!coveredRequests.add(ref) || !Objects.equals(requests.get(ref), payload.get("request"))) throw invalid();
+        for (JsonNode context : array(payload.get("pageContexts"))) if (!contexts.containsKey(context.asText())) throw invalid();
+      } else if (type.equals("PAGE_CONTEXT_COVERAGE")) {
+        String ref = text(payload, "contextId");
+        if (!coveredContexts.add(ref) || !Objects.equals(contexts.get(ref), payload.get("context"))) throw invalid();
+      } else throw invalid();
+      for (JsonNode unitValue : array(payload.get("units"))) {
+        ObjectNode unit = object(unitValue); String ref = text(unit, "sourceUnitId");
+        ObjectNode previous = units.putIfAbsent(ref, unit);
+        if (previous != null && !previous.equals(unit)) throw invalid();
+      }
+    }
+    if (!coveredRequests.equals(requests.keySet()) || !coveredContexts.equals(contexts.keySet()) || units.isEmpty()) throw invalid();
+    Set<String> paths = new java.util.TreeSet<>(); units.values().forEach(unit -> paths.add(text(unit, "path")));
+    var sources = sourceReader.reopen(new org.sourceanalysis.app.analysis.inventory.VerifiedSourceInventoryReference(
+        basis.preparedSource().publication()), List.copyOf(paths));
+    Map<String, org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextDocument> documents = new LinkedHashMap<>();
+    sources.documents().forEach(document -> documents.put(document.path(), document));
+    for (ObjectNode unit : units.values()) {
+      var document = documents.get(text(unit, "path")); ObjectNode range = object(unit.get("sourceUnitRange"));
+      if (document == null || !document.sha256().value().equals(text(unit, "sourceSha256")) || !validMethodRange(range)) throw invalid();
+      String body = strictUtf8(document.rawUtf8()); long start = range.path("startOffsetUtf16").longValue(), length = range.path("lengthUtf16").longValue();
+      if (start > body.length() || length > body.length() - start
+          || !body.substring((int)start, (int)(start + length)).equals(text(unit, "text"))) throw invalid();
+    }
+    ObjectNode binding = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+        .put("schemaVersion", "ontology-authenticated-saved-frontend-slice")
+        .put("requestCount", requests.size()).put("pageContextCount", contexts.size()).put("sourceUnitCount", units.size())
+        .put("rowsSha256", sha256(json.encodeCanonical(rows).copyToByteArray()));
+    binding.set("materialModule", new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(reference));
+    binding.set("frontendModule", new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(frontend));
+    binding.set("sourceBasis", org.sourceanalysis.app.runtime.OntologyRuntimeCodec.encodeSelectedSourceBasis(basis));
+    var descriptor = visits.payloads().get(0).descriptor();
+    binding.putObject("coverageArtifact").put("artifactId", descriptor.artifactId().value()).put("sha256", descriptor.sha256().value());
+    binding.putObject("frontendArtifact").put("artifactId", indexPayload.descriptor().artifactId().value()).put("sha256", indexPayload.descriptor().sha256().value());
+    return new VerifiedFrontendSlice(basis, rows, binding);
+  }
+
+  /** The legacy context is page-scoped: authenticate IDs/page/hash, not an inferred instance. */
+  private static void validateSavedPageRequestMembership(Map<String, ObjectNode> requests,
+      Map<String, ObjectNode> contexts) {
+    for (ObjectNode context : contexts.values()) {
+      for (String requestId : distinctText(array(context.get("requestIds")))) {
+        ObjectNode request = requests.get(requestId);
+        if (request == null || !text(context, "pagePath").equals(text(request, "pagePath"))
+            || !text(context, "sourceSha256").equals(text(request, "sourceSha256"))) throw invalid();
+      }
+    }
+  }
+
+  private static org.sourceanalysis.app.artifact.ModulePublicationReference savedFrontendReference(ObjectNode value) {
+    ObjectNode address = object(value.get("address"));
+    if (!"APPLICATION_DISCOVERY".equals(text(address, "analysisStepKey")) || address.path("moduleNumber").asInt() != 6
+        || !"frontend-http-discovery".equals(text(address, "moduleKey"))) throw invalid();
+    return new org.sourceanalysis.app.artifact.ModulePublicationReference(
+        new org.sourceanalysis.app.artifact.AnalysisStepModuleAddress(AnalysisRunId.parse(text(object(address.get("runId")), "value")),
+            AnalysisStepKey.APPLICATION_DISCOVERY, 6, "frontend-http-discovery"),
+        org.sourceanalysis.app.artifact.ModuleArtifactRoot.parse(text(object(value.get("moduleArtifactRoot")), "value")),
+        org.sourceanalysis.app.artifact.ModuleReceiptId.parse(text(object(value.get("moduleReceiptId")), "value")),
+        org.sourceanalysis.app.artifact.Sha256Digest.parse(text(object(value.get("moduleReceiptSha256")), "value")));
+  }
+
   private CheckedRead reopenChecked(
       AnalysisStepPublicationReference reference, ReaderProfile profile) {
     try {
@@ -656,6 +806,12 @@ public final class EntryEvidenceReader {
           : EntryEvidenceContract.LEGACY_CONTEXT_COUNT_FIELD;
       String other = semantic ? EntryEvidenceContract.LEGACY_CONTEXT_COUNT_FIELD
           : EntryEvidenceContract.FRONTEND_CONTEXT_COUNT_FIELD;
+      if (profile == LEGACY_FRONTEND_CONTEXT && header.has(other)) {
+        // Original published frontend-context materials used the semantic count label before
+        // the legacy alias was introduced. Authenticate their bytes; never rewrite the header.
+        if (header.has(expected)) return -1;
+        return nonNegativeInt(header.get(other));
+      }
       if (header.has(other)) return -1;
       return nonNegativeInt(header.get(expected));
     } catch (RuntimeException malformed) {

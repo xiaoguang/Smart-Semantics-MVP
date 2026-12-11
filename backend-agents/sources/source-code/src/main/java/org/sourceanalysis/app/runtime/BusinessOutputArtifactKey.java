@@ -28,6 +28,7 @@ public enum BusinessOutputArtifactKey {
   ONTOLOGY_BUSINESS_READING(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "", false, true),
   ONTOLOGY_VIEW_MARKDOWN(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "ontology-view.md", false, true),
   ONTOLOGY_VIEW_HTML(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "ontology-view.html", false, true),
+  ONTOLOGY_CANDIDATE_VIEW_HTML(AnalysisStepKey.REPOSITORY_KNOWLEDGE, 6, "ontology-candidate-view.html", false, true),
   BUSINESS_REPORT(AnalysisStepKey.NINE_SECTION_DOCUMENT, 1, "business-report.json"),
   DOCUMENT_MARKDOWN(AnalysisStepKey.NINE_SECTION_DOCUMENT, 1, "document.md"),
   SOURCE_REFERENCES(AnalysisStepKey.NINE_SECTION_DOCUMENT, 1, "source-refs.jsonl"),

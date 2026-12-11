@@ -1,5 +1,6 @@
 package org.sourceanalysis.app.analysis.interpretation.ontology;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -105,6 +106,31 @@ public final class OntologyUseScopeSelection {
 
   public List<Gap> gaps() {
     return gaps;
+  }
+
+  /** Discovery coverage warnings do not invalidate the identities of already selected tasks. */
+  public boolean hasBlockingGaps() {
+    return gaps.stream().anyMatch(gap -> isBlockingGapCode(gap.code()));
+  }
+
+  /** Shared by fresh selection and frozen receipt verification; unknown reasons remain blocking. */
+  public static boolean isBlockingGapCode(String code) {
+    return code == null || !java.util.Set.of(
+        "TECHNICAL_DISCOVERY_UNCONFIRMED", "TECHNICAL_DISCOVERY_SCOPE_UNRECORDED", "TECHNICAL_FRONTEND_DISABLED")
+        .contains(code);
+  }
+
+  /** Exact wire validation for the same scope-gap field in frozen configs and stored checkpoints. */
+  public static boolean hasBlockingGaps(JsonNode values) {
+    if (values == null || !values.isArray()) return true;
+    for (JsonNode gap : values) {
+      java.util.Set<String> fields = new java.util.HashSet<>();
+      gap.fieldNames().forEachRemaining(fields::add);
+      if (!gap.isObject() || !fields.equals(java.util.Set.of("code", "useRef", "detail"))
+          || !gap.path("code").isTextual() || !gap.path("useRef").isTextual() || !gap.path("detail").isTextual()
+          || isBlockingGapCode(gap.path("code").asText())) return true;
+    }
+    return false;
   }
 
   public ObjectNode receipt() {

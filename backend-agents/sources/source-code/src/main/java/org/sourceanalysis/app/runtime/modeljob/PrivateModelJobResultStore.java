@@ -56,6 +56,9 @@ public final class PrivateModelJobResultStore {
       "ontology-refinement-record-attempt-v1";
   private static final String ONTOLOGY_REFINEMENT_RECORD_ORIGIN_SCHEMA =
       "ontology-refinement-record-origin-v1";
+  private static final String READING_CAMPAIGN_SCHEMA = "ontology-authorized-reading-campaign";
+  private static final String READING_CAMPAIGN_WITH_CARRY_SCHEMA =
+      "ontology-authorized-reading-campaign-with-carry";
 
   public PrivateModelJobResultStore(Path journalDirectory, AnalysisRunId runId, String phase) {
     this.journalDirectory = inspectRoot(journalDirectory);
@@ -167,6 +170,13 @@ public final class PrivateModelJobResultStore {
 
   public Optional<StructuredModelRawCapture> readOntologyRaw(String jobKey) {
     return decodeOntologyRaw(readOntologyObject(jobKey, "ontology-raw.json"));
+  }
+
+  /** Exact canonical receipt for historical source authentication; no Provider or ledger writes. */
+  public Optional<ObjectNode> readOntologyRawReceipt(String jobKey) {
+    Optional<ObjectNode> value = readOntologyObject(jobKey, "ontology-raw.json");
+    decodeOntologyRaw(value);
+    return value.map(ObjectNode::deepCopy);
   }
 
   /** Reopens a prior raw capture through the same configured journal boundary. */
@@ -1208,6 +1218,7 @@ public final class PrivateModelJobResultStore {
     private final List<String> entryIds;
     private final int maxStarts;
     private final int maxConcurrency;
+    private final ObjectNode campaignAuthorization;
 
     private ReadingBudgetBinding(
         Path root,
@@ -1216,16 +1227,26 @@ public final class PrivateModelJobResultStore {
         List<String> entries,
         int starts,
         int concurrency) {
+      this(root, cohort, source, entries, starts, concurrency, null);
+    }
+
+    private ReadingBudgetBinding(Path root, String cohort, String source, List<String> entries,
+        int starts, int concurrency, ObjectNode authorization) {
       journalRoot = root;
       cohortId = cohort;
       sourceBasisSha256 = source;
       entryIds = List.copyOf(entries);
       maxStarts = starts;
       maxConcurrency = concurrency;
+      campaignAuthorization = authorization == null ? null : authorization.deepCopy();
     }
 
     public String cohortId() {
       return cohortId;
+    }
+
+    public boolean isAuthorizedCampaign() {
+      return campaignAuthorization != null;
     }
 
     public String sourceBasisSha256() {
@@ -1287,6 +1308,263 @@ public final class PrivateModelJobResultStore {
         journalDirectory, cohort, sourceBasisSha256, entries, maxStarts, cohortConcurrencyCeiling);
   }
 
+  /** Keeps legacy binding semantics; an explicit nonlegacy identity must already be authorized. */
+  public ReadingBudgetBinding bindFrozenOntologyReadingBudget(String cohortId, String sourceBasisSha256,
+      List<String> entryIds, int maxStarts, int maxConcurrency) {
+    requireFingerprint(cohortId);
+    var legacy = bindOntologyReadingBudget(sourceBasisSha256, entryIds, maxStarts, maxConcurrency);
+    if (legacy.cohortId.equals(cohortId)) return legacy;
+    return reopenOntologyReadingBudget(cohortId, sourceBasisSha256, entryIds, maxStarts, maxConcurrency);
+  }
+
+  /** Reopens only an existing exact frozen budget; never creates allowance during a query. */
+  public ReadingBudgetBinding reopenOntologyReadingBudget(String cohortId, String sourceBasisSha256,
+      List<String> entryIds, int maxStarts, int maxConcurrency) {
+    return reopenOntologyReadingBudget(cohortId, sourceBasisSha256, entryIds, maxStarts,
+        maxConcurrency, new java.util.HashSet<>());
+  }
+
+  private ReadingBudgetBinding reopenOntologyReadingBudget(String cohortId, String sourceBasisSha256,
+      List<String> entryIds, int maxStarts, int maxConcurrency, java.util.Set<String> visited) {
+    requireFingerprint(cohortId);
+    if (visited.size() >= 64 || !visited.add(cohortId))
+      throw failure("ONTOLOGY_READING_CAMPAIGN_ANCESTRY_INVALID", null);
+    Path directory = journalDirectory.resolve("ontology-reading-budgets-v2").resolve(cohortId);
+    if (guardedExistingDirectory(directory).isEmpty())
+      throw failure("ONTOLOGY_READING_BUDGET_UNAVAILABLE", null);
+    ObjectNode limits = readOntologyRefinementBudgetObject(directory.resolve("limits.json"));
+    ReadingBudgetBinding result;
+    if ("ontology-reading-authorized-campaign-limits".equals(limits.path("schemaVersion").asText())) {
+      ObjectNode grant = readOntologyRefinementBudgetObject(directory.resolve("campaign-authorization.json"));
+      String parentId = ontologyRefinementBudgetText(grant, "priorCohortId");
+      requireFingerprint(parentId);
+      Path parent = journalDirectory.resolve("ontology-reading-budgets-v2").resolve(parentId);
+      if (guardedExistingDirectory(parent).isEmpty())
+        throw failure("ONTOLOGY_READING_CAMPAIGN_PARENT_UNAVAILABLE", null);
+      ObjectNode priorLimits = readOntologyRefinementBudgetObject(parent.resolve("limits.json"));
+      java.util.List<String> priorEntries = new java.util.ArrayList<>();
+      for (var entry : priorLimits.path("entryIds")) {
+        if (!entry.isTextual()) throw failure("ONTOLOGY_READING_BUDGET_INVALID", null);
+        priorEntries.add(entry.asText());
+      }
+      var prior = reopenOntologyReadingBudget(parentId,
+          ontologyRefinementBudgetText(priorLimits, "sourceBasisSha256"), priorEntries,
+          ontologyRefinementBudgetInteger(priorLimits, "maxStarts"),
+          ontologyRefinementBudgetInteger(priorLimits, "maxConcurrency"), visited);
+      // All files must already exist. The existing idempotent binder rechecks parent snapshot,
+      // root, stable campaign identity and the single-successor seal; no new event is reserved.
+      result = bindAuthorizedReadingCampaign(prior, grant);
+    } else if ("ontology-reading-budget-limits-v2".equals(limits.path("schemaVersion").asText())) {
+      result = bindOntologyReadingBudget(sourceBasisSha256, entryIds, maxStarts, maxConcurrency);
+    } else throw failure("ONTOLOGY_READING_BUDGET_INVALID", null);
+    if (!result.cohortId.equals(cohortId) || !result.sourceBasisSha256.equals(sourceBasisSha256)
+        || !result.entryIds.equals(entryIds) || result.maxStarts != maxStarts
+        || result.maxConcurrency != maxConcurrency
+        || !canonicalJson.encodeCanonical(limits).equals(canonicalJson.encodeCanonical(readingLimits(result))))
+      throw failure("ONTOLOGY_READING_BUDGET_FROZEN_BINDING_MISMATCH", null);
+    ontologyReadingBudget(result);
+    return result;
+  }
+
+  /**
+   * Freezes an explicitly authorized successor proposal against the exact unresolved attempts in
+   * its parent. The caller supplies the audited physical keys. Preparation creates no allowance.
+   */
+  public ObjectNode prepareAuthorizedReadingCampaignWithCarry(ReadingBudgetBinding prior,
+      String authorizationId, int maxNewStarts, List<String> expectedUnsettledPhysicalKeys) {
+    requireFingerprint(authorizationId);
+    if (maxNewStarts < 1) throw failure("ONTOLOGY_READING_CAMPAIGN_INVALID", null);
+    List<String> expected = expectedUnsettledPhysicalKeys.stream().sorted().toList();
+    expected.forEach(PrivateModelJobResultStore::requireFingerprint);
+    return withExistingReadingBudget(prior, state -> {
+      if (!unsettledReadingKeys(state).equals(expected)) {
+        throw failure("ONTOLOGY_READING_CAMPAIGN_PARENT_CHANGED", null);
+      }
+      int ceiling = readingCarryCeiling(prior) - expected.size();
+      int concurrency = Math.min(maxNewStarts, ceiling);
+      if (concurrency < 1) throw failure("ONTOLOGY_READING_CONCURRENCY_EXHAUSTED", null);
+      ObjectNode grant = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+          .put("schemaVersion", READING_CAMPAIGN_WITH_CARRY_SCHEMA)
+          .put("authorizationId", authorizationId)
+          .put("journalRootSha256", readingJournalRootSha())
+          .put("sourceBasisSha256", prior.sourceBasisSha256)
+          .put("priorCohortId", prior.cohortId)
+          .put("priorSnapshotSha256", readingSnapshotSha(prior, state))
+          .put("priorUnsettledRequestsSha256", readingUnsettledSha(unsettledReadingRequests(state)))
+          .put("dispatchConcurrencyCeiling", ceiling)
+          .put("maxNewStarts", maxNewStarts)
+          .put("maxConcurrency", concurrency);
+      prior.entryIds.forEach(grant.putArray("entryIds")::add);
+      expected.forEach(grant.putArray("priorUnsettledRequestKeys")::add);
+      return grant;
+    });
+  }
+
+  /**
+   * Binds an explicitly authorized new segment without editing prior limits/events. Runtime owns
+   * authorization approval and frozen configuration authentication; this Store enforces its exact
+   * scope, immutable bytes, root, shared identity, and atomic single-successor boundary.
+   */
+  public ReadingBudgetBinding bindAuthorizedReadingCampaign(
+      ReadingBudgetBinding prior, ObjectNode authorization) {
+    ReadingBudgetBinding bound = authorizedCampaignBinding(prior, authorization);
+    String cohort = bound.cohortId;
+    Path parent = journalDirectory.resolve("ontology-reading-budgets-v2").resolve(prior.cohortId);
+    if (guardedExistingDirectory(parent).isEmpty())
+      throw failure("ONTOLOGY_READING_CAMPAIGN_PARENT_UNAVAILABLE", null);
+    synchronized (ONTOLOGY_REFINEMENT_BUDGET_MONITOR) {
+      return withReadingBudgetLock(parent, () -> {
+        ReadingBudgetState state = readReadingBudget(parent, prior);
+        requireReadingCampaignParent(prior, state, bound);
+        ObjectNode seal = readingCampaignSeal(prior.cohortId, bound);
+        Path sealed = parent.resolve("sealed-by-campaign.json");
+        Path child = journalDirectory.resolve("ontology-reading-budgets-v2").resolve(cohort);
+        if (Files.exists(sealed, LinkOption.NOFOLLOW_LINKS)) {
+          if (!canonicalJson.encodeCanonical(readOntologyRefinementBudgetObject(sealed))
+                  .equals(canonicalJson.encodeCanonical(seal))
+              || guardedExistingDirectory(child).isEmpty()
+              || !Files.isRegularFile(child.resolve("campaign-authorization.json"), LinkOption.NOFOLLOW_LINKS))
+            throw failure("ONTOLOGY_READING_CAMPAIGN_PARENT_ALREADY_SEALED", null);
+        }
+        Path directory = createReadingBudgetDirectory(bound);
+        writeIdempotently(directory.resolve("campaign-authorization.json"), canonicalJson.encodeCanonical(authorization));
+        writeIdempotently(sealed, canonicalJson.encodeCanonical(seal));
+        // A frozen zero-start campaign must already be independently readable.
+        return withReadingBudgetLock(directory, () -> {
+          readReadingBudget(directory, bound);
+          return bound;
+        });
+      });
+    }
+  }
+
+  /** Reauthenticates a previously created exact campaign without creating files or starts. */
+  public ReadingBudgetBinding reopenAuthorizedReadingCampaign(ReadingBudgetBinding prior, ObjectNode authorization) {
+    ReadingBudgetBinding expected = authorizedCampaignBinding(prior, authorization);
+    ReadingBudgetBinding restored = reopenOntologyReadingBudget(expected.cohortId, expected.sourceBasisSha256,
+        expected.entryIds, expected.maxStarts, expected.maxConcurrency);
+    if (restored.campaignAuthorization == null || !canonicalJson.encodeCanonical(authorization)
+        .equals(canonicalJson.encodeCanonical(restored.campaignAuthorization)))
+      throw failure("ONTOLOGY_READING_CAMPAIGN_AUTHORIZATION_DRIFT", null);
+    return restored;
+  }
+
+  private ReadingBudgetBinding authorizedCampaignBinding(ReadingBudgetBinding prior, ObjectNode authorization) {
+    requireReadingBinding(prior);
+    Objects.requireNonNull(authorization, "authorized campaign");
+    String schema = ontologyRefinementBudgetText(authorization, "schemaVersion");
+    boolean carries = READING_CAMPAIGN_WITH_CARRY_SCHEMA.equals(schema);
+    if (!carries && (!READING_CAMPAIGN_SCHEMA.equals(schema) || carriesReadingOccupations(prior))) {
+      throw failure("ONTOLOGY_READING_CAMPAIGN_INVALID", null);
+    }
+    Set<String> fields = new HashSet<>(Set.of("schemaVersion", "authorizationId",
+        "journalRootSha256", "sourceBasisSha256", "entryIds", "priorCohortId",
+        "priorSnapshotSha256", "maxNewStarts", "maxConcurrency"));
+    if (carries) fields.addAll(Set.of("priorUnsettledRequestKeys", "priorUnsettledRequestsSha256",
+        "dispatchConcurrencyCeiling"));
+    requireOntologyRefinementBudgetFields(authorization, fields);
+    for (String field : List.of("authorizationId", "journalRootSha256", "sourceBasisSha256",
+        "priorCohortId", "priorSnapshotSha256"))
+      requireFingerprint(ontologyRefinementBudgetText(authorization, field));
+    int starts = ontologyRefinementBudgetInteger(authorization, "maxNewStarts");
+    int concurrency = ontologyRefinementBudgetInteger(authorization, "maxConcurrency");
+    int ceiling = carries ? readingCarryCeiling(prior) - carriedReadingKeys(authorization).size() : 8;
+    if (carries) requireFingerprint(ontologyRefinementBudgetText(authorization, "priorUnsettledRequestsSha256"));
+    if (starts < 1 || concurrency < 1 || concurrency > 8 || concurrency > starts
+        || carries && (concurrency > ceiling
+            || ontologyRefinementBudgetInteger(authorization, "dispatchConcurrencyCeiling") != ceiling)
+        || !prior.sourceBasisSha256.equals(authorization.path("sourceBasisSha256").asText())
+        || !prior.cohortId.equals(authorization.path("priorCohortId").asText())
+        || !readingLimits(prior).path("entryIds").equals(authorization.path("entryIds"))
+        || !readingJournalRootSha().equals(authorization.path("journalRootSha256").asText()))
+      throw failure("ONTOLOGY_READING_CAMPAIGN_BINDING_MISMATCH", null);
+    ObjectNode identity = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+        .put("domain", READING_CAMPAIGN_SCHEMA)
+        .put("authorizationId", authorization.path("authorizationId").asText())
+        .put("priorCohortId", prior.cohortId);
+    String cohort = readingCampaignSha(canonicalJson.encodeCanonical(identity));
+    ReadingBudgetBinding bound = new ReadingBudgetBinding(journalDirectory, cohort,
+        prior.sourceBasisSha256, prior.entryIds, starts, concurrency, authorization);
+    return bound;
+  }
+
+  private static boolean carriesReadingOccupations(ReadingBudgetBinding binding) {
+    return binding.campaignAuthorization != null && READING_CAMPAIGN_WITH_CARRY_SCHEMA.equals(
+        binding.campaignAuthorization.path("schemaVersion").asText());
+  }
+
+  private static int readingCarryCeiling(ReadingBudgetBinding binding) {
+    return carriesReadingOccupations(binding)
+        ? ontologyRefinementBudgetInteger(binding.campaignAuthorization, "dispatchConcurrencyCeiling")
+        : binding.maxConcurrency;
+  }
+
+  private static List<String> carriedReadingKeys(ObjectNode authorization) {
+    JsonNode keys = authorization.path("priorUnsettledRequestKeys");
+    if (!keys.isArray() || keys.size() > 7) {
+      throw failure("ONTOLOGY_READING_CAMPAIGN_INVALID", null);
+    }
+    List<String> values = new ArrayList<>();
+    for (JsonNode key : keys) {
+      String value = key.asText("");
+      if (!key.isTextual() || !value.matches("[0-9a-f]{64}")
+          || !values.isEmpty() && values.get(values.size() - 1).compareTo(value) >= 0) {
+        throw failure("ONTOLOGY_READING_CAMPAIGN_INVALID", null);
+      }
+      values.add(value);
+    }
+    return values;
+  }
+
+  private void requireReadingCampaignParent(ReadingBudgetBinding parent, ReadingBudgetState state,
+      ReadingBudgetBinding child) {
+    boolean carries = carriesReadingOccupations(child);
+    List<String> expected = carries ? carriedReadingKeys(child.campaignAuthorization) : List.of();
+    if (!unsettledReadingKeys(state).equals(expected)
+        || carries && !readingUnsettledSha(unsettledReadingRequests(state))
+            .equals(child.campaignAuthorization.path("priorUnsettledRequestsSha256").asText())
+        || !readingSnapshotSha(parent, state).equals(child.campaignAuthorization.path("priorSnapshotSha256").asText())) {
+      throw failure("ONTOLOGY_READING_CAMPAIGN_PARENT_CHANGED", null);
+    }
+  }
+
+  private String readingSnapshotSha(ReadingBudgetBinding binding, ReadingBudgetState state) {
+    return readingCampaignSha(canonicalJson.encodeCanonical(readingSnapshot(binding, state)));
+  }
+
+  private String readingUnsettledSha(Map<String, String> requests) {
+    ObjectNode values = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    requests.forEach(values::put);
+    return readingCampaignSha(canonicalJson.encodeCanonical(values));
+  }
+
+  private String readingJournalRootSha() {
+    return readingCampaignSha(ImmutableBytes.copyOf(journalDirectory.toString()
+        .getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+  }
+
+  private String readingCampaignSha(ImmutableBytes bytes) {
+    try {
+      return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes.copyToByteArray()));
+    } catch (NoSuchAlgorithmException unavailable) {
+      throw failure("ONTOLOGY_READING_BUDGET_HASH_UNAVAILABLE", unavailable);
+    }
+  }
+
+  private ObjectNode readingCampaignSeal(String parent, ReadingBudgetBinding child) {
+    return com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+        .put("schemaVersion", "ontology-reading-campaign-seal").put("parentCohortId", parent)
+        .put("childCohortId", child.cohortId)
+        .put("authorizationSha256", readingCampaignSha(canonicalJson.encodeCanonical(child.campaignAuthorization)))
+        .put("priorSnapshotSha256", child.campaignAuthorization.path("priorSnapshotSha256").asText());
+  }
+
+  /** Builds a physical attempt identity using this store's actual run. */
+  public String ontologyReadingAttemptKey(AnalysisRunId sourceRun,String phase,String taskKey,String inputFingerprint) {
+    return new PrivateModelJobResultStore(journalDirectory,Objects.requireNonNull(sourceRun,"source run"),this.phase)
+        .ontologyReadingAttemptKey(phase,taskKey,inputFingerprint);
+  }
+
   /** Builds a physical attempt identity using this store's actual run. */
   public String ontologyReadingAttemptKey(String phase, String taskKey, String inputFingerprint) {
     requireStageKey(phase);
@@ -1342,6 +1620,167 @@ public final class PrivateModelJobResultStore {
     readingTerminalEvent(binding, requestKey, "finished", "ontology-reading-finished-v2");
   }
 
+  public enum ReadingRequestState { ABSENT, UNSETTLED, FINISHED }
+
+  /** Authenticates the original ledger without allocating a reservation. */
+  public ReadingRequestState readingRequestState(ReadingBudgetBinding binding, String logicalRequestKey) {
+    return readingRequestState(binding, logicalRequestKey, null);
+  }
+
+  /** Restricts the search to an original physical attempt, even when another run reused its logical request. */
+  public ReadingRequestState readingRequestState(ReadingBudgetBinding binding, String logicalRequestKey,
+      String physicalAttemptKey) {
+    requireOntologyRefinementRequestKey(logicalRequestKey);
+    if (physicalAttemptKey != null) requireOntologyRefinementRequestKey(physicalAttemptKey);
+    return withExistingReadingBudget(binding, state -> {
+      if (physicalAttemptKey == null) return readingLogicalRequestState(state, logicalRequestKey);
+      String claimed = state.logicalRequests().get(physicalAttemptKey);
+      if (claimed == null) return ReadingRequestState.ABSENT;
+      if (!logicalRequestKey.equals(claimed)) throw failure("ONTOLOGY_READING_BUDGET_INVALID", null);
+      return state.finished().contains(physicalAttemptKey)
+          ? ReadingRequestState.FINISHED : ReadingRequestState.UNSETTLED;
+    });
+  }
+
+  /** Exact unresolved physical identities in one existing segment, read without creating it. */
+  public List<String> readingUnsettledRequestKeys(ReadingBudgetBinding binding) {
+    return withExistingReadingBudget(binding, PrivateModelJobResultStore::unsettledReadingKeys);
+  }
+
+  /** Read-only exact logical request state across the authorized dispatch ancestry. */
+  public ReadingRequestState readingDispatchRequestState(ReadingBudgetBinding dispatch, String logicalRequestKey) {
+    requireReadingBinding(dispatch);
+    requireOntologyRefinementRequestKey(logicalRequestKey);
+    var lineage = readingBudgetDispatchLineage(oldestAuthorizedReadingBudget(dispatch), dispatch);
+    synchronized (ONTOLOGY_REFINEMENT_BUDGET_MONITOR) {
+      return withReadingLineageLocks(lineage, 0, () -> {
+        ReadingRequestState result = ReadingRequestState.ABSENT;
+        for (int i = 0; i < lineage.size(); i++) {
+          var binding = lineage.get(i);
+          Path directory = readingBudgetDirectory(binding);
+          validateReadingDirectory(directory, true);
+          var state = readReadingBudget(directory, binding);
+          if (i + 1 < lineage.size()) requireReadingCampaignParent(binding, state, lineage.get(i + 1));
+          ReadingRequestState local = readingLogicalRequestState(state, logicalRequestKey);
+          if (local == ReadingRequestState.UNSETTLED
+              || local == ReadingRequestState.FINISHED && result == ReadingRequestState.ABSENT) {
+            result = local;
+          }
+        }
+        return result;
+      });
+    }
+  }
+
+  private <T> T withExistingReadingBudget(ReadingBudgetBinding binding,
+      java.util.function.Function<ReadingBudgetState, T> action) {
+    requireReadingBinding(binding);
+    Path directory = readingBudgetDirectory(binding);
+    if (guardedExistingDirectory(directory).isEmpty()) throw failure("ONTOLOGY_READING_BUDGET_INVALID", null);
+    synchronized (ONTOLOGY_REFINEMENT_BUDGET_MONITOR) {
+      return withReadingBudgetLock(directory, () -> {
+        validateReadingDirectory(directory, true);
+        return action.apply(readReadingBudget(directory, binding));
+      });
+    }
+  }
+
+  private Path readingBudgetDirectory(ReadingBudgetBinding binding) {
+    return journalDirectory.resolve("ontology-reading-budgets-v2").resolve(binding.cohortId);
+  }
+
+  private static ReadingRequestState readingLogicalRequestState(ReadingBudgetState state, String logicalRequestKey) {
+    boolean found = false;
+    for (var entry : state.logicalRequests().entrySet()) {
+      if (!logicalRequestKey.equals(entry.getValue())) continue;
+      found = true;
+      if (!state.finished().contains(entry.getKey())) return ReadingRequestState.UNSETTLED;
+    }
+    return found ? ReadingRequestState.FINISHED : ReadingRequestState.ABSENT;
+  }
+
+  private static List<String> unsettledReadingKeys(ReadingBudgetState state) {
+    return state.reservations().keySet().stream().filter(key -> !state.finished().contains(key)).sorted().toList();
+  }
+
+  private static Map<String, String> unsettledReadingRequests(ReadingBudgetState state) {
+    Map<String, String> requests = new HashMap<>();
+    unsettledReadingKeys(state).forEach(key -> requests.put(key, state.logicalRequests().get(key)));
+    return requests;
+  }
+
+  /** Checks an existing configured request by both physical and logical identity, without settling it. */
+  public void verifyConfiguredReadingReservation(ReadingBudgetBinding binding, String physical,
+      String logical, boolean completed) {
+    requireReadingBinding(binding);
+    requireOntologyRefinementRequestKey(physical);
+    requireOntologyRefinementRequestKey(logical);
+    Path directory = journalDirectory.resolve("ontology-reading-budgets-v2").resolve(binding.cohortId());
+    if (guardedExistingDirectory(directory).isEmpty()) {
+      throw failure("ONTOLOGY_READING_BUDGET_INVALID", null);
+    }
+    synchronized (ONTOLOGY_REFINEMENT_BUDGET_MONITOR) {
+      withReadingBudgetLock(directory, () -> {
+        var state = readReadingBudget(directory, binding);
+        if (!logical.equals(state.logicalRequests().get(physical))
+            || completed != state.finished().contains(physical)
+            || completed && !state.observed().contains(physical)) {
+          throw failure("ONTOLOGY_READING_BUDGET_INVALID", null);
+        }
+        return null;
+      });
+    }
+  }
+
+  /** Read-only eligibility check; the exact historical input proof belongs to the Runtime. */
+  public void verifyOntologyPreDispatchReservation(ReadingBudgetBinding binding,
+      String requestKey, String logicalRequestKey) {
+    requireReadingBinding(binding); requireOntologyRefinementRequestKey(requestKey);
+    requireOntologyRefinementRequestKey(logicalRequestKey);
+    Path root = journalDirectory.resolve("ontology-reading-budgets-v2");
+    if (guardedExistingDirectory(root).isEmpty()) throw failure("ONTOLOGY_READING_BUDGET_INVALID",null);
+    Path directory = root.resolve(binding.cohortId());
+    if (guardedExistingDirectory(directory).isEmpty()) throw failure("ONTOLOGY_READING_BUDGET_INVALID",null);
+    synchronized (ONTOLOGY_REFINEMENT_BUDGET_MONITOR) {
+      withReadingBudgetLock(directory, () -> {
+        requireUnobservedReadingReservation(readReadingBudget(directory,binding),requestKey,logicalRequestKey);
+        return null;
+      });
+    }
+  }
+
+  private static void requireUnobservedReadingReservation(ReadingBudgetState state,
+      String requestKey,String logicalRequestKey) {
+    if (!state.reservations().containsKey(requestKey)
+        || !logicalRequestKey.equals(state.logicalRequests().get(requestKey)) || state.observed().contains(requestKey))
+      throw failure("ONTOLOGY_PREFLIGHT_RESERVATION_NOT_UNOBSERVED",null);
+  }
+
+  /** The Runtime must authenticate the exact historical implementation and input before calling.
+   * This Store operation closes only an unobserved reservation; it never refunds a spent slot. */
+  public void finishProvenOntologyPreDispatchRejection(ReadingBudgetBinding binding,
+      String requestKey, String logicalRequestKey, String proofSha256) {
+    requireReadingBinding(binding); requireOntologyRefinementRequestKey(requestKey);
+    requireOntologyRefinementRequestKey(logicalRequestKey); requireFingerprint(proofSha256);
+    synchronized (ONTOLOGY_REFINEMENT_BUDGET_MONITOR) {
+      Path directory = createReadingBudgetDirectory(binding);
+      withReadingBudgetLock(directory, () -> {
+        ReadingBudgetState state = readReadingBudget(directory, binding);
+        requireUnobservedReadingReservation(state,requestKey,logicalRequestKey);
+        Path event = directory.resolve("finished").resolve(requestKey + ".json");
+        requirePermittedReadingTerminalEvent(directory, event);
+        ObjectNode proof = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+            .put("schemaVersion", "ontology-proven-predispatch-completion")
+            .put("cohortId", binding.cohortId()).put("requestKey", requestKey)
+            .put("logicalRequestKey", logicalRequestKey).put("proofSha256", proofSha256);
+        writeDecision("pre-dispatch-proof-" + requestKey, proof);
+        writeIdempotently(event,
+            canonicalJson.encodeCanonical(readingEvent(binding, requestKey, "ontology-reading-finished-v2")));
+        return null;
+      });
+    }
+  }
+
   public ObjectNode ontologyReadingBudget(ReadingBudgetBinding binding) {
     requireReadingBinding(binding);
     synchronized (ONTOLOGY_REFINEMENT_BUDGET_MONITOR) {
@@ -1349,6 +1788,80 @@ public final class PrivateModelJobResultStore {
       return withReadingBudgetLock(
           directory, () -> readingSnapshot(binding, readReadingBudget(directory, binding)));
     }
+  }
+
+  /** Bounded read-only authority for immutable completed attempts during one consumer operation. */
+  public static final class CompletedOntologyReadingVerification implements AutoCloseable {
+    private final Path journalRoot;
+    private final String phase;
+    private final ReadingBudgetBinding binding;
+    private Map<String,String> completed;
+    private CompletedOntologyReadingVerification(PrivateModelJobResultStore owner,ReadingBudgetBinding binding,ReadingBudgetState state) {
+      this.journalRoot=owner.journalDirectory;this.phase=owner.phase;this.binding=binding;
+      completed=new HashMap<>();for(String key:state.observed())if(state.finished().contains(key))
+        completed.put(key,state.logicalRequests().get(key));
+    }
+    public synchronized void verifyStart(PrivateModelJobResultStore owner,ReadingBudgetBinding expected,
+        AnalysisRunId sourceRun,String taskKey,String inputFingerprint) {
+      requireOwner(owner,expected);
+      var source=new PrivateModelJobResultStore(journalRoot,Objects.requireNonNull(sourceRun,"source run"),phase);
+      String physical=source.ontologyReadingAttemptKey("ontology-refinement",taskKey,inputFingerprint);
+      ObjectNode logical=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+          .put("domain","ontology-reading-refinement-logical-task-v1").put("taskKey",taskKey);
+      if(!source.readingCampaignSha(source.canonicalJson.encodeCanonical(logical)).equals(completed.get(physical)))
+        throw failure("ONTOLOGY_READING_BUDGET_INVALID",null);
+    }
+    public synchronized void verifyRecordStart(PrivateModelJobResultStore owner,ReadingBudgetBinding expected,
+        String stableIdentity,String requestKey) {
+      requireOwner(owner,expected);requireOntologyRefinementStableIdentity(stableIdentity);requireOntologyRefinementRequestKey(requestKey);
+      ObjectNode logical=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+          .put("domain","ontology-reading-record-logical-task-v1").put("stableIdentity",stableIdentity);
+      if(!owner.readingCampaignSha(owner.canonicalJson.encodeCanonical(logical)).equals(completed.get(requestKey)))
+        throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    }
+
+    /** Verifies a configured-reading physical reservation captured as observed and finished. */
+    public synchronized void verifyConfiguredReservation(PrivateModelJobResultStore owner,
+        ReadingBudgetBinding expected, String physical, String logical) {
+      requireOwner(owner, expected);
+      if (!"configured-reading".equals(phase)
+          || !Objects.equals(binding.campaignAuthorization, expected.campaignAuthorization)) {
+        throw failure("ONTOLOGY_COMPLETED_READING_AUTHORITY_DIFFERS", null);
+      }
+      requireOntologyRefinementRequestKey(physical);
+      requireOntologyRefinementRequestKey(logical);
+      if (!logical.equals(completed.get(physical))) {
+        throw failure("ONTOLOGY_READING_BUDGET_INVALID", null);
+      }
+    }
+
+    private synchronized void requireOwner(PrivateModelJobResultStore owner,ReadingBudgetBinding expected) {
+      if(completed==null || owner==null || expected==null || !journalRoot.equals(owner.journalDirectory)
+          || !phase.equals(owner.phase) || !journalRoot.equals(expected.journalRoot)
+          || !binding.cohortId.equals(expected.cohortId) || !binding.sourceBasisSha256.equals(expected.sourceBasisSha256)
+          || !binding.entryIds.equals(expected.entryIds) || binding.maxStarts!=expected.maxStarts
+          || binding.maxConcurrency!=expected.maxConcurrency)throw failure("ONTOLOGY_COMPLETED_READING_AUTHORITY_DIFFERS",null);
+    }
+    @Override public synchronized void close(){completed=null;}
+  }
+
+  /** Full source/ledger authentication still occurs once; this cannot authorize new starts. */
+  public CompletedOntologyReadingVerification openCompletedOntologyReadingVerification(ReadingBudgetBinding binding) {
+    requireReadingBinding(binding);
+    Path root=journalDirectory.resolve("ontology-reading-budgets-v2"),directory=root.resolve(binding.cohortId);
+    if(guardedExistingDirectory(root).isEmpty()||guardedExistingDirectory(directory).isEmpty())
+      throw failure("ONTOLOGY_READING_BUDGET_INVALID",null);
+    validateReadingDirectory(directory,true);
+    synchronized(ONTOLOGY_REFINEMENT_BUDGET_MONITOR) {
+      return withReadingBudgetLock(directory,()->new CompletedOntologyReadingVerification(this,binding,readReadingBudget(directory,binding)));
+    }
+  }
+
+  /** Reads a prior run's exact physical reservation within this same journal and phase. */
+  public void verifyCompletedOntologyReadingStart(ReadingBudgetBinding binding, AnalysisRunId sourceRun,
+      String taskKey, String inputFingerprint) {
+    new PrivateModelJobResultStore(journalDirectory, java.util.Objects.requireNonNull(sourceRun, "source run"), phase)
+        .verifyCompletedOntologyReadingStart(binding, taskKey, inputFingerprint);
   }
 
   /** Verifies one completed native non-correction job without creating ledger entries. */
@@ -1422,7 +1935,17 @@ public final class PrivateModelJobResultStore {
   public void bindOntologyNativeRecordCorrectionAnchor(
       ReadingBudgetBinding binding, String sourceBasisSha256, String originalTaskRef,
       String category, String path, String originalSourceReceiptSha256, String stableIdentity) {
+    bindOntologyNativeRecordCorrectionAnchor(binding,sourceBasisSha256,originalTaskRef,category,path,
+        originalSourceReceiptSha256,stableIdentity,null);
+  }
+
+  /** Reuses source/budget authentication only; a pin never reserves a model attempt. */
+  public void bindOntologyNativeRecordCorrectionAnchor(
+      ReadingBudgetBinding binding, String sourceBasisSha256, String originalTaskRef,
+      String category, String path, String originalSourceReceiptSha256, String stableIdentity,
+      CompletedOntologyReadingVerification verification) {
     requireReadingBinding(binding);
+    if(verification!=null)verification.requireOwner(this,binding);
     requireFingerprint(sourceBasisSha256);
     requireFingerprint(originalSourceReceiptSha256);
     requireOntologyRefinementStableIdentity(stableIdentity);
@@ -1449,7 +1972,8 @@ public final class PrivateModelJobResultStore {
     synchronized (ONTOLOGY_REFINEMENT_BUDGET_MONITOR) {
       Path directory = createReadingBudgetDirectory(binding);
       withReadingBudgetLock(directory, () -> {
-        readReadingBudget(directory, binding);
+        if(verification==null)readReadingBudget(directory, binding);
+        else verification.requireOwner(this,binding);
         Path anchors = childDirectory(journalDirectory, "ontology-native-record-anchors-v1");
         writeIdempotently(anchors.resolve(anchorKey + ".json"), canonicalJson.encodeCanonical(pin));
         return null;
@@ -1582,6 +2106,309 @@ public final class PrivateModelJobResultStore {
     }
   }
 
+  /** Finite ledger binding only; Runtime authenticates the frozen operator/gate evidence. */
+  public static final class SupplementalCorrectionBinding {
+    private final PrivateModelJobResultStore owner;
+    private final ReadingBudgetBinding budget;
+    private final ObjectNode descriptor;
+    private SupplementalCorrectionBinding(PrivateModelJobResultStore owner,ReadingBudgetBinding budget,ObjectNode descriptor) {
+      this.owner=owner;this.budget=budget;this.descriptor=descriptor.deepCopy();
+    }
+    public String stableIdentity(){return descriptor.path("stableIdentity").asText();}
+    public ObjectNode descriptor(){return descriptor.deepCopy();}
+    /** Immutable original authority; this accessor creates neither a budget nor a slot. */
+    public ReadingBudgetBinding originalBudget(){return budget;}
+  }
+
+  public SupplementalCorrectionBinding bindOntologySupplementalCorrectionAllowance(ReadingBudgetBinding budget,ObjectNode descriptor) {
+    requireSupplementalDescriptor(budget,descriptor);
+    return withSupplementalLocks(budget,descriptor.path("stableIdentity").asText(),true,ledger->{
+      requireSupplementalHistory(ledger,descriptor);
+      writeIdempotently(ledger.directory.resolve("allowance.json"),canonicalJson.encodeCanonical(descriptor));
+      return new SupplementalCorrectionBinding(this,budget,descriptor);
+    });
+  }
+
+  /** Reauthentication never issues another physical slot or rewrites the original three events. */
+  public SupplementalCorrectionBinding reopenOntologySupplementalCorrectionAllowance(ReadingBudgetBinding budget,ObjectNode descriptor) {
+    requireSupplementalDescriptor(budget,descriptor);
+    return withSupplementalLocks(budget,descriptor.path("stableIdentity").asText(),false,ledger->{
+      requireSupplementalHistory(ledger,descriptor);requireSupplementalRegistration(ledger.directory,descriptor);
+      return new SupplementalCorrectionBinding(this,budget,descriptor);
+    });
+  }
+
+  /** Read-only reopen from the exact registered descriptor; never initializes a budget or slot. */
+  public SupplementalCorrectionBinding reopenOntologySupplementalCorrectionAllowance(ObjectNode descriptor) {
+    String cohort=ontologyRefinementBudgetText(descriptor,"cohortId");requireFingerprint(cohort);
+    Path directory=journalDirectory.resolve("ontology-reading-budgets-v2").resolve(cohort);
+    if(guardedExistingDirectory(directory).isEmpty())throw failure("ONTOLOGY_READING_BUDGET_UNAVAILABLE",null);
+    ObjectNode limits=readOntologyRefinementBudgetObject(directory.resolve("limits.json"));List<String> entries=new ArrayList<>();
+    for(JsonNode entry:limits.path("entryIds")){if(!entry.isTextual())throw failure("ONTOLOGY_READING_BUDGET_INVALID",null);entries.add(entry.asText());}
+    ReadingBudgetBinding budget=reopenOntologyReadingBudget(cohort,ontologyRefinementBudgetText(descriptor,"sourceBasisSha256"),entries,
+        ontologyRefinementBudgetInteger(limits,"maxStarts"),ontologyRefinementBudgetInteger(limits,"maxConcurrency"));
+    return reopenOntologySupplementalCorrectionAllowance(budget,descriptor);
+  }
+
+  public void verifyOntologySupplementalCorrectionBinding(SupplementalCorrectionBinding binding,ReadingBudgetBinding expected) {
+    requireSupplementalOwner(binding);
+    requireReadingBudgetDispatch(binding.budget,expected);
+    // History and allowance retain their original owner; only the physical dispatch may be a child.
+    reopenOntologySupplementalCorrectionAllowance(binding.budget,binding.descriptor);
+  }
+
+  public ObjectNode ontologySupplementalCorrectionSnapshot(SupplementalCorrectionBinding binding) {
+    requireSupplementalOwner(binding);
+    return withSupplementalLocks(binding.budget,binding.stableIdentity(),false,ledger->{
+      requireSupplementalHistory(ledger,binding.descriptor);requireSupplementalRegistration(ledger.directory,binding.descriptor);
+      boolean occupied=readSupplementalSlot(ledger.directory,binding.descriptor,binding.budget).isPresent();
+      ObjectNode snapshot=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+          .put("schemaVersion","ontology-native-supplemental-correction-snapshot").put("stableIdentity",binding.stableIdentity())
+          .put("maxAttempts",4).put("usedAttempts",occupied?4:3).put("allowanceSha256",readingCampaignSha(canonicalJson.encodeCanonical(binding.descriptor)));
+      var rounds=snapshot.putArray("occupiedRounds");rounds.add(1).add(2).add(3);if(occupied)rounds.add(4);return snapshot;
+    });
+  }
+
+  public Optional<ObjectNode> ontologySupplementalCorrectionOrigin(SupplementalCorrectionBinding binding) {
+    requireSupplementalOwner(binding);
+    return withSupplementalLocks(binding.budget,binding.stableIdentity(),false,ledger->{
+      requireSupplementalHistory(ledger,binding.descriptor);requireSupplementalRegistration(ledger.directory,binding.descriptor);
+      return readSupplementalSlot(ledger.directory,binding.descriptor,binding.budget).map(v->((ObjectNode)v.path("origin")).deepCopy());
+    });
+  }
+
+  public ObjectNode reserveOntologySupplementalCorrectionStart(ReadingBudgetBinding budget,SupplementalCorrectionBinding binding,
+      String requestKey,String taskKey,String inputFingerprint) {
+    requireSupplementalOwner(binding);requireReadingBudgetDispatch(binding.budget,budget);
+    if(!requestKey.equals(ontologyReadingAttemptKey("ontology-refinement",taskKey,inputFingerprint)))
+      throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    return withSupplementalLocks(binding.budget,budget,binding.stableIdentity(),false,ledger->{
+      requireSupplementalHistory(ledger,binding.descriptor);requireSupplementalRegistration(ledger.directory,binding.descriptor);
+      if(readSupplementalSlot(ledger.directory,binding.descriptor,binding.budget).isPresent())throw failure("ONTOLOGY_REFINEMENT_RECORD_ATTEMPTS_EXHAUSTED",null);
+      String logical=supplementalLogicalIdentity(binding.stableIdentity());requireReadingCapacity(budget,ledger.dispatchState,requestKey,logical);
+      ObjectNode slot=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+          .put("schemaVersion","ontology-native-supplemental-correction-slot").put("stableIdentity",binding.stableIdentity())
+          .put("allowanceSha256",readingCampaignSha(canonicalJson.encodeCanonical(binding.descriptor))).put("cohortId",budget.cohortId)
+          .put("round",4).put("requestKey",requestKey);
+      slot.set("origin",ontologyRefinementRecordOrigin(binding.stableIdentity(),binding.stableIdentity(),4,runId,taskKey,inputFingerprint));
+      writeIdempotently(ledger.directory.resolve("slot.json"),canonicalJson.encodeCanonical(slot));
+      return writeReadingReservation(ledger.dispatchDirectory,budget,ledger.dispatchState,requestKey,logical);
+    });
+  }
+
+  private void requireSupplementalOwner(SupplementalCorrectionBinding binding) {
+    if(binding==null || binding.owner!=this)throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    requireSupplementalDescriptor(binding.budget,binding.descriptor);
+  }
+
+  private void requireSupplementalDescriptor(ReadingBudgetBinding budget,ObjectNode descriptor) {
+    requireReadingBinding(budget);
+    requireOntologyRefinementBudgetFields(descriptor,Set.of("schemaVersion","stableIdentity","cohortId","sourceBasisSha256",
+        "originalTaskRef","category","path","originalSourceReceiptSha256","baseHistorySha256","authorizationSha256","mechanismGateSha256"));
+    if(!"ontology-native-supplemental-correction-allowance".equals(descriptor.path("schemaVersion").asText())
+        || !budget.cohortId.equals(descriptor.path("cohortId").asText()) || !budget.sourceBasisSha256.equals(descriptor.path("sourceBasisSha256").asText()))
+      throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    for(String field:List.of("stableIdentity","cohortId","sourceBasisSha256","originalSourceReceiptSha256","baseHistorySha256","authorizationSha256","mechanismGateSha256"))
+      requireFingerprint(ontologyRefinementBudgetText(descriptor,field));
+    if(!ontologyRefinementBudgetText(descriptor,"path").startsWith("/"))throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    verifyOntologyNativeRecordCorrectionAnchor(budget.sourceBasisSha256,ontologyRefinementBudgetText(descriptor,"originalTaskRef"),
+        ontologyRefinementBudgetText(descriptor,"category"),ontologyRefinementBudgetText(descriptor,"path"),
+        descriptor.path("originalSourceReceiptSha256").asText(),descriptor.path("stableIdentity").asText());
+  }
+
+  /** Exact same cohort or a bounded, already registered successor chain; never grants starts. */
+  public void verifyOntologyReadingBudgetContinuation(ReadingBudgetBinding history,ReadingBudgetBinding dispatch) {
+    List<ReadingBudgetBinding> lineage=readingBudgetDispatchLineage(history,dispatch);
+    for (int i = 0; i < lineage.size(); i++) {
+      var segment = lineage.get(i);
+      if (i + 1 == lineage.size()) {
+        ontologyReadingBudget(segment);
+      } else {
+        var child = lineage.get(i + 1);
+        withExistingReadingBudget(segment, state -> {
+          requireReadingCampaignParent(segment, state, child);
+          return null;
+        });
+      }
+    }
+  }
+
+  private void requireReadingBudgetDispatch(ReadingBudgetBinding history,ReadingBudgetBinding dispatch) {
+    readingBudgetDispatchLineage(history,dispatch);
+  }
+
+  /** Immutable-file authentication only: safe while ancestor locks are already held. */
+  private List<ReadingBudgetBinding> readingBudgetDispatchLineage(ReadingBudgetBinding history,ReadingBudgetBinding dispatch) {
+    requireReadingBinding(history);requireReadingBinding(dispatch);
+    List<ReadingBudgetBinding> reversed=new ArrayList<>();Set<String> visited=new HashSet<>();
+    ReadingBudgetBinding current=dispatch;
+    while(true) {
+      if(visited.size()>=64 || !visited.add(current.cohortId))throw failure("ONTOLOGY_READING_CAMPAIGN_ANCESTRY_INVALID",null);
+      Path directory=journalDirectory.resolve("ontology-reading-budgets-v2").resolve(current.cohortId);
+      if(guardedExistingDirectory(directory).isEmpty())throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+      validateReadingDirectory(directory,true);
+      if(!readOntologyRefinementBudgetObject(directory.resolve("limits.json")).equals(readingLimits(current)))
+        throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+      reversed.add(current);
+      if(current.cohortId.equals(history.cohortId)) {
+        if(!readingLimits(current).equals(readingLimits(history)))throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+        break;
+      }
+      if(current.campaignAuthorization==null || !readOntologyRefinementBudgetObject(directory.resolve("campaign-authorization.json")).equals(current.campaignAuthorization))
+        throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+      ReadingBudgetBinding parent=existingReadingBinding(ontologyRefinementBudgetText(current.campaignAuthorization,"priorCohortId"));
+      ReadingBudgetBinding expected=authorizedCampaignBinding(parent,current.campaignAuthorization);
+      Path parentDirectory=directory.getParent().resolve(parent.cohortId);
+      if(!expected.cohortId.equals(current.cohortId) || !readingLimits(expected).equals(readingLimits(current))
+          || !readOntologyRefinementBudgetObject(parentDirectory.resolve("sealed-by-campaign.json")).equals(readingCampaignSeal(parent.cohortId,current)))
+        throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+      current=parent;
+    }
+    java.util.Collections.reverse(reversed);return List.copyOf(reversed);
+  }
+
+  private ReadingBudgetBinding oldestAuthorizedReadingBudget(ReadingBudgetBinding dispatch) {
+    Set<String> visited = new HashSet<>();
+    ReadingBudgetBinding current = dispatch;
+    while (current.campaignAuthorization != null) {
+      if (visited.size() >= 63 || !visited.add(current.cohortId)) {
+        throw failure("ONTOLOGY_READING_CAMPAIGN_ANCESTRY_INVALID", null);
+      }
+      current = existingReadingBinding(ontologyRefinementBudgetText(current.campaignAuthorization, "priorCohortId"));
+    }
+    return current;
+  }
+
+  private ReadingBudgetBinding existingReadingBinding(String cohort) {
+    requireFingerprint(cohort);Path directory=journalDirectory.resolve("ontology-reading-budgets-v2").resolve(cohort);
+    if(guardedExistingDirectory(directory).isEmpty())throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    validateReadingDirectory(directory,true);ObjectNode limits=readOntologyRefinementBudgetObject(directory.resolve("limits.json"));
+    String version=ontologyRefinementBudgetText(limits,"schemaVersion");
+    ObjectNode authorization;
+    if("ontology-reading-authorized-campaign-limits".equals(version))authorization=readOntologyRefinementBudgetObject(directory.resolve("campaign-authorization.json"));
+    else if("ontology-reading-budget-limits-v2".equals(version))authorization=null;
+    else throw failure("ONTOLOGY_READING_BUDGET_INVALID",null);
+    List<String> entries=new ArrayList<>();for(JsonNode entry:limits.path("entryIds")) {
+      if(!entry.isTextual())throw failure("ONTOLOGY_READING_BUDGET_INVALID",null);entries.add(entry.asText());
+    }
+    return new ReadingBudgetBinding(journalDirectory,cohort,ontologyRefinementBudgetText(limits,"sourceBasisSha256"),entries,
+        ontologyRefinementBudgetInteger(limits,"maxStarts"),ontologyRefinementBudgetInteger(limits,"maxConcurrency"),authorization);
+  }
+
+  private record SupplementalLedger(Path directory,Path originalDirectory,Path budgetDirectory,ReadingBudgetState state,
+      ReadingBudgetBinding budget,Path dispatchDirectory,ReadingBudgetState dispatchState) {}
+  private <T> T withSupplementalLocks(ReadingBudgetBinding budget,String stable,boolean create,
+      java.util.function.Function<SupplementalLedger,T> operation) {
+    return withSupplementalLocks(budget,budget,stable,create,operation);
+  }
+  private <T> T withSupplementalLocks(ReadingBudgetBinding history,ReadingBudgetBinding dispatch,String stable,boolean create,
+      java.util.function.Function<SupplementalLedger,T> operation) {
+    List<ReadingBudgetBinding> lineage=readingBudgetDispatchLineage(history,dispatch);requireOntologyRefinementStableIdentity(stable);
+    synchronized(ONTOLOGY_REFINEMENT_BUDGET_MONITOR) {
+      return withReadingLineageLocks(lineage,0,()->{
+        requireReadingBudgetDispatch(history,dispatch);
+        List<ReadingBudgetState> states=new ArrayList<>();
+        Path root=journalDirectory.resolve("ontology-reading-budgets-v2");
+        for(int i=0;i<lineage.size();i++) {
+          var binding=lineage.get(i);var state=readReadingBudget(root.resolve(binding.cohortId),binding);states.add(state);
+          if (i + 1 < lineage.size()) requireReadingCampaignParent(binding, state, lineage.get(i + 1));
+        }
+        Path original=existingOntologyRefinementPlanDirectory(stable).orElseThrow(()->failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null));
+        return withOntologyRefinementPlanLock(original,()->{
+          Path supplementalRoot=journalDirectory.resolve("ontology-refinement-supplemental-corrections"),directory=supplementalRoot.resolve(stable);
+          if(create){supplementalRoot=childDirectory(journalDirectory,"ontology-refinement-supplemental-corrections");directory=childDirectory(supplementalRoot,stable);}
+          else if(guardedExistingDirectory(supplementalRoot).isEmpty() || guardedExistingDirectory(directory).isEmpty())throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+          validateSupplementalDirectory(directory);
+          return operation.apply(new SupplementalLedger(directory,original,root.resolve(history.cohortId),states.get(0),history,
+              root.resolve(dispatch.cohortId),states.get(states.size()-1)));
+        });
+      });
+    }
+  }
+
+  private <T> T withReadingLineageLocks(List<ReadingBudgetBinding> lineage,int index,java.util.function.Supplier<T> operation) {
+    if(index==lineage.size())return operation.get();
+    return withReadingBudgetLock(journalDirectory.resolve("ontology-reading-budgets-v2").resolve(lineage.get(index).cohortId),
+        ()->withReadingLineageLocks(lineage,index+1,operation));
+  }
+
+  private void validateSupplementalDirectory(Path directory) {
+    try(var files=Files.list(directory)) {for(Path file:files.toList())
+      if(!Set.of("allowance.json","slot.json").contains(file.getFileName().toString()) || Files.isSymbolicLink(file) || !Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS))
+        throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    }catch(IOException invalid){throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",invalid);}
+  }
+
+  private void requireSupplementalRegistration(Path directory,ObjectNode descriptor) {
+    if(!readOntologyRefinementBudgetObject(directory.resolve("allowance.json")).equals(descriptor))throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+  }
+
+  private String supplementalLogicalIdentity(String stable) {
+    ObjectNode identity=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("domain","ontology-reading-record-logical-task-v1").put("stableIdentity",stable);
+    return readingCampaignSha(canonicalJson.encodeCanonical(identity));
+  }
+
+  private void requireSupplementalHistory(SupplementalLedger ledger,ObjectNode descriptor) {
+    requireSupplementalDescriptor(ledger.budget,descriptor);
+    ReadingBudgetBinding root = oldestAuthorizedReadingBudget(ledger.budget);
+    List<ReadingBudgetBinding> lineage=readingBudgetDispatchLineage(root,ledger.budget);
+    List<ReadingBudgetState> states=new ArrayList<>();
+    for(int i=0;i<lineage.size();i++) {
+      ReadingBudgetBinding binding=lineage.get(i);
+      // The current state is already locked; authenticated sealed ancestors are immutable.
+      ReadingBudgetState state=binding.cohortId.equals(ledger.budget.cohortId)?ledger.state:
+          readReadingBudget(journalDirectory.resolve("ontology-reading-budgets-v2").resolve(binding.cohortId),binding);
+      if (i + 1 < lineage.size()) requireReadingCampaignParent(binding, state, lineage.get(i + 1));
+      states.add(state);
+    }
+    String stable=descriptor.path("stableIdentity").asText();
+    Map<Integer,ObjectNode> attempts=readOntologyRefinementRecordAttempts(ledger.originalDirectory.resolve(ONTOLOGY_REFINEMENT_RECORD_ATTEMPTS_DIRECTORY),stable,stable,3);
+    Map<Integer,ObjectNode> origins=readOntologyRefinementRecordOrigins(ledger.originalDirectory.resolve(ONTOLOGY_REFINEMENT_RECORD_ORIGINS_DIRECTORY),stable,stable,3);
+    if(!attempts.keySet().equals(Set.of(1,2,3)) || !origins.keySet().equals(attempts.keySet()))throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    ObjectNode history=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    history.set("snapshot",ontologyRefinementRecordAttemptSnapshot(stable,stable,3,attempts));var ordered=history.putArray("origins");
+    for(int round=1;round<=3;round++) {
+      ObjectNode origin=origins.get(round);ordered.add(origin);
+      var source=new PrivateModelJobResultStore(journalDirectory,AnalysisRunId.parse(origin.path("runId").asText()),phase);
+      String task=origin.path("taskKey").asText(),fingerprint=origin.path("inputFingerprint").asText();
+      String key=source.ontologyReadingAttemptKey("ontology-refinement",task,fingerprint);
+      ObjectNode outcome=source.readOntologyOutcome(task).orElseThrow(()->failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null));
+      ReadingBudgetState owner=null;
+      for(ReadingBudgetState state:states)if(state.reservations.containsKey(key)) {
+        if(owner!=null)throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+        owner=state;
+      }
+      if(!task.equals(outcome.path("taskKey").asText()) || !fingerprint.equals(outcome.at("/metadata/inputFingerprint").asText())
+          || !outcome.at("/metadata/requestStarted").isBoolean() || !outcome.at("/metadata/requestEnded").isBoolean()
+          || outcome.at("/metadata/requestStarted").asBoolean() && !outcome.at("/metadata/requestEnded").asBoolean()
+          || owner==null || !owner.finished.contains(key) || !supplementalLogicalIdentity(stable).equals(owner.logicalRequests.get(key))
+          || outcome.at("/metadata/requestStarted").asBoolean() && !owner.observed.contains(key))
+        throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    }
+    if(!readingCampaignSha(canonicalJson.encodeCanonical(history)).equals(descriptor.path("baseHistorySha256").asText()))throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+  }
+
+  private Optional<ObjectNode> readSupplementalSlot(Path directory,ObjectNode descriptor,ReadingBudgetBinding history) {
+    Path file=directory.resolve("slot.json");if(!Files.exists(file,LinkOption.NOFOLLOW_LINKS))return Optional.empty();ObjectNode slot=readOntologyRefinementBudgetObject(file);
+    requireOntologyRefinementBudgetFields(slot,Set.of("schemaVersion","stableIdentity","allowanceSha256","cohortId","round","requestKey","origin"));
+    String stable=descriptor.path("stableIdentity").asText();JsonNode origin=slot.path("origin");
+    if(!"ontology-native-supplemental-correction-slot".equals(slot.path("schemaVersion").asText()) || slot.path("round").asInt()!=4
+        || !stable.equals(slot.path("stableIdentity").asText())
+        || !readingCampaignSha(canonicalJson.encodeCanonical(descriptor)).equals(slot.path("allowanceSha256").asText()) || !origin.isObject())
+      throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    String dispatchCohort=ontologyRefinementBudgetText(slot,"cohortId");requireFingerprint(dispatchCohort);
+    if(!history.cohortId.equals(dispatchCohort)) {
+      ReadingBudgetBinding dispatch=existingReadingBinding(dispatchCohort);
+      requireReadingBudgetDispatch(history,dispatch);
+    }
+    requireJobKey(ontologyRefinementBudgetText((ObjectNode)origin,"taskKey"));requireFingerprint(ontologyRefinementBudgetText((ObjectNode)origin,"inputFingerprint"));
+    AnalysisRunId sourceRun=AnalysisRunId.parse(ontologyRefinementBudgetText((ObjectNode)origin,"runId"));
+    ObjectNode expected=ontologyRefinementRecordOrigin(stable,stable,4,sourceRun.value(),origin.path("taskKey").asText(),origin.path("inputFingerprint").asText());
+    if(!expected.equals(origin) || !new PrivateModelJobResultStore(journalDirectory,sourceRun,phase).ontologyReadingAttemptKey("ontology-refinement",origin.path("taskKey").asText(),origin.path("inputFingerprint").asText()).equals(slot.path("requestKey").asText()))
+      throw failure("ONTOLOGY_REFINEMENT_RECORD_ORIGIN_INVALID",null);
+    return Optional.of(slot);
+  }
+
   private void requireReadingBinding(ReadingBudgetBinding binding) {
     if (binding == null || !journalDirectory.equals(binding.journalRoot)) {
       throw failure("ONTOLOGY_READING_BUDGET_ROOT_MISMATCH", null);
@@ -1629,6 +2456,8 @@ public final class PrivateModelJobResultStore {
                     "reservation.lock",
                     "initialization.json",
                     "limits.json",
+                    "campaign-authorization.json",
+                    "sealed-by-campaign.json",
                     "starts",
                     "observed",
                     "finished")
@@ -1660,6 +2489,14 @@ public final class PrivateModelJobResultStore {
 
   private ReadingBudgetState readReadingBudget(Path directory, ReadingBudgetBinding binding) {
     validateReadingDirectory(directory, false);
+    if (binding.campaignAuthorization != null) {
+      ObjectNode saved = readOntologyRefinementBudgetObject(directory.resolve("campaign-authorization.json"));
+      Path parent = directory.getParent().resolve(saved.path("priorCohortId").asText());
+      if (!canonicalJson.encodeCanonical(saved).equals(canonicalJson.encodeCanonical(binding.campaignAuthorization))
+          || !canonicalJson.encodeCanonical(readOntologyRefinementBudgetObject(parent.resolve("sealed-by-campaign.json")))
+              .equals(canonicalJson.encodeCanonical(readingCampaignSeal(saved.path("priorCohortId").asText(), binding))))
+        throw failure("ONTOLOGY_READING_CAMPAIGN_AUTHORIZATION_DRIFT", null);
+    }
     Path limits = directory.resolve("limits.json");
     Path initialization = directory.resolve("initialization.json");
     if (!Files.exists(limits, LinkOption.NOFOLLOW_LINKS)) {
@@ -1772,6 +2609,12 @@ public final class PrivateModelJobResultStore {
     binding.entryIds.forEach(entries::add);
     value.put("maxStarts", binding.maxStarts);
     value.put("maxConcurrency", binding.maxConcurrency);
+    if (binding.campaignAuthorization != null) {
+      value.put("schemaVersion", "ontology-reading-authorized-campaign-limits")
+          .put("authorizationSha256", readingCampaignSha(canonicalJson.encodeCanonical(binding.campaignAuthorization)))
+          .put("priorCohortId", binding.campaignAuthorization.path("priorCohortId").asText())
+          .put("priorSnapshotSha256", binding.campaignAuthorization.path("priorSnapshotSha256").asText());
+    }
     return value;
   }
 
@@ -1786,6 +2629,19 @@ public final class PrivateModelJobResultStore {
 
   private void requireReadingCapacity(
       ReadingBudgetBinding binding, ReadingBudgetState state, String key, String logicalKey) {
+    Path seal = journalDirectory.resolve("ontology-reading-budgets-v2")
+        .resolve(binding.cohortId).resolve("sealed-by-campaign.json");
+    if (Files.exists(seal, LinkOption.NOFOLLOW_LINKS)) {
+      ObjectNode value = readOntologyRefinementBudgetObject(seal);
+      requireOntologyRefinementBudgetFields(value, Set.of("schemaVersion", "parentCohortId", "childCohortId",
+          "authorizationSha256", "priorSnapshotSha256"));
+      if (!"ontology-reading-campaign-seal".equals(value.path("schemaVersion").asText())
+          || !binding.cohortId.equals(value.path("parentCohortId").asText()))
+        throw failure("ONTOLOGY_READING_CAMPAIGN_SEAL_INVALID", null);
+      for (String field : List.of("childCohortId", "authorizationSha256", "priorSnapshotSha256"))
+        requireFingerprint(ontologyRefinementBudgetText(value, field));
+      throw failure("ONTOLOGY_READING_BUDGET_SEALED", null);
+    }
     if (state.reservations.containsKey(key))
       throw failure("ONTOLOGY_READING_REQUEST_ALREADY_RESERVED", null);
     for (Map.Entry<String, String> entry : state.logicalRequests.entrySet()) {
@@ -1793,10 +2649,38 @@ public final class PrivateModelJobResultStore {
         throw failure("ONTOLOGY_READING_LOGICAL_TASK_IN_FLIGHT", null);
       }
     }
+    if (carriesReadingOccupations(binding)) requireNoCarriedReadingAttempt(binding, key, logicalKey);
     if (state.reservations.size() >= binding.maxStarts)
       throw failure("ONTOLOGY_READING_BUDGET_EXHAUSTED", null);
     if (state.inFlight() >= binding.maxConcurrency)
       throw failure("ONTOLOGY_READING_CONCURRENCY_EXHAUSTED", null);
+  }
+
+  /** Reads only the few immutable carried starts while the dispatch segment is already locked. */
+  private void requireNoCarriedReadingAttempt(ReadingBudgetBinding binding, String physical, String logical) {
+    List<ReadingBudgetBinding> lineage = readingBudgetDispatchLineage(oldestAuthorizedReadingBudget(binding), binding);
+    for (int i = 1; i < lineage.size(); i++) {
+      var child = lineage.get(i);
+      if (!carriesReadingOccupations(child)) continue;
+      var parent = lineage.get(i - 1);
+      Path directory = readingBudgetDirectory(parent);
+      Map<String, String> inherited = new HashMap<>();
+      for (String key : carriedReadingKeys(child.campaignAuthorization)) {
+        if (Files.exists(directory.resolve("finished").resolve(key + ".json"), LinkOption.NOFOLLOW_LINKS)) {
+          throw failure("ONTOLOGY_READING_CAMPAIGN_PARENT_CHANGED", null);
+        }
+        ObjectNode event = readOntologyRefinementBudgetObject(directory.resolve("starts").resolve(key + ".json"));
+        requireReadingEvent(event, parent, key, "ontology-reading-start-v2");
+        String logicalKey = ontologyRefinementBudgetText(event, "logicalRequestKey");
+        requireOntologyRefinementRequestKey(logicalKey);
+        inherited.put(key, logicalKey);
+      }
+      if (!readingUnsettledSha(inherited).equals(child.campaignAuthorization.path("priorUnsettledRequestsSha256").asText())) {
+        throw failure("ONTOLOGY_READING_CAMPAIGN_PARENT_CHANGED", null);
+      }
+      if (inherited.containsKey(physical)) throw failure("ONTOLOGY_READING_REQUEST_ALREADY_RESERVED", null);
+      if (inherited.containsValue(logical)) throw failure("ONTOLOGY_READING_LOGICAL_TASK_IN_FLIGHT", null);
+    }
   }
 
   private ObjectNode writeReadingReservation(
@@ -1830,11 +2714,18 @@ public final class PrivateModelJobResultStore {
             ReadingBudgetState state = readReadingBudget(directory, binding);
             if (!state.reservations.containsKey(key))
               throw failure("ONTOLOGY_READING_REQUEST_UNKNOWN", null);
-            writeIdempotently(
-                directory.resolve(directoryName).resolve(key + ".json"),
-                canonicalJson.encodeCanonical(readingEvent(binding, key, schema)));
+            Path event=directory.resolve(directoryName).resolve(key+".json");
+            requirePermittedReadingTerminalEvent(directory, event);
+            writeIdempotently(event,canonicalJson.encodeCanonical(readingEvent(binding,key,schema)));
             return null;
           });
+    }
+  }
+
+  private void requirePermittedReadingTerminalEvent(Path directory, Path event) {
+    if (Files.exists(directory.resolve("sealed-by-campaign.json"), LinkOption.NOFOLLOW_LINKS)
+        && !Files.exists(event, LinkOption.NOFOLLOW_LINKS)) {
+      throw failure("ONTOLOGY_READING_CAMPAIGN_PARENT_SEALED", null);
     }
   }
 
@@ -2537,18 +3428,52 @@ public final class PrivateModelJobResultStore {
     return "COMPLETED".equals(status.textValue());
   }
 
+  /** A claimed role can be missing, but a present record must match its actual current input. */
+  public Optional<ObjectNode> readClaimedProcessReadingDecision(String jobKey, String taskKind,
+      String inputFingerprint, String quotaScope, ModelRuntimeIdentityV1 expectedRuntimeIdentity,
+      ObjectNode input) {
+    requireJobKey(jobKey);
+    requireFingerprint(inputFingerprint);
+    requireQuotaScope(quotaScope);
+    var saved = readResult(jobKey, "decision-result.json");
+    if (saved.isEmpty()) return Optional.empty();
+    ObjectNode value = saved.get();
+    requireDecision(value, jobKey);
+    if (!terminalStatus(value) || !taskKind.equals(text(value, "taskKind"))
+        || !inputFingerprint.equals(text(value, "inputFingerprint"))
+        || !quotaScope.equals(text(value, "quotaScope"))
+        || !Objects.requireNonNull(expectedRuntimeIdentity).equals(runtimeIdentity(value.path("runtimeIdentity")))
+        || !canonicalJson.encodeCanonical(Objects.requireNonNull(input)).equals(
+            canonicalJson.encodeCanonical(value.path("input")))) {
+      throw failure("PROCESS_READING_SAVED_DECISION_DRIFT", null);
+    }
+    return Optional.of(value.deepCopy());
+  }
+
+  private static boolean boundedDecisionPhase(String task, String phase) {
+    return switch (task) {
+      case "PROCESS_GLOBAL_ASSESSMENT" -> "process-global-assessment".equals(phase);
+      case "PROCESS_CANDIDATE_MATERIAL" -> "process-candidate-material".equals(phase);
+      case "PROCESS_BOUNDED_READING_CHECK" -> "process-bounded-reading-check".equals(phase);
+      default -> false;
+    };
+  }
+
   private void requireDecision(ObjectNode value, String jobKey) {
     String version = text(value, "schemaVersion");
     String producer = text(value, "producerVersion");
     boolean supportedVersion =
         ("process-reading-decision-v1".equals(version) && "v3".equals(producer))
             || ("process-reading-decision-v2".equals(version) && "v4".equals(producer));
+    String task = text(value, "taskKind");
+    boolean supportedTask = Set.of("PROCESS_MATERIAL_SELECTION", "PROCESS_READING_CHECK").contains(task)
+        || ("process-reading-decision-v2".equals(version) && "v4".equals(producer)
+            && boundedDecisionPhase(task, phase));
     if (!supportedVersion
+        || !supportedTask
         || !runId.equals(text(value, "runId"))
         || !phase.equals(text(value, "phase"))
         || !jobKey.equals(text(value, "jobKey"))
-        || !Set.of("PROCESS_MATERIAL_SELECTION", "PROCESS_READING_CHECK")
-            .contains(text(value, "taskKind"))
         || !(value.path("input") instanceof ObjectNode)
         || !(value.path("response") instanceof ObjectNode)) {
       throw failure("MODEL_JOB_RESULT_INVALID", null);

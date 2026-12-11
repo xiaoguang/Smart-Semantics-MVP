@@ -1,5 +1,25 @@
 # Source Code Analysis Agent：从源码到仓库业务过程
 
+## 0. 核心职责与不可越过的边界
+
+本项目是组织证据并驱动模型阅读的framework，**不是保证模型每次正确的业务判定器**。第一轮从准确源码材料识别局部业务语义；第二轮读取首轮结果、已有决定和必要原文，进行精读与核对。程序负责忠实交接、来源定位、可解析结构、准确引用、执行权限和保存，不替模型作业务结论。
+
+允许的通用结果检查是：识别了哪些本体、它们之间有哪些关系及各自约束条件；有哪些指标、维度和规则；这些内容声明作用于哪些本体、属性或关系，其引用能否准确解析和保存。可以询问模型漏识别、矛盾或未知，不在程序中预置应当识别成什么对象、关系或公式。两个本体之间可有多条不同角色的关系和不同条件；未识别、未关联、未确定应真实报告，不等同于程序必须继续修复。
+
+- 可以把证据组织得更细、更清楚；必须保留调用、实参、条件和必要正文，不预填业务答案、不因模型说缺证就重采实际已交付的材料。
+- 可以在有界实验中调整证据粒度、提示词，读取更小范围，或按已授权预算增加阅读次数，以改善模型效果。保留失败和必要上下文，不保证最终正确；不得借此持续增加输出约束、专用业务规则和递归前置，使工程无法收敛。
+- 模型会读错。材料已经完整交付、程序未串值而模型仍误判时，如实登记模型识别失败；不能自动认定框架必须增加一种处理。更换模型是否改善需要同条件证据，也不是程序保证。
+- 不围绕某种错答增加公式、量分类/阶段、实体必须识别、父归属或特定关系形状的特殊正确性门，不按预期答案生成或修饰业务结果。必要的来源、身份、引用存在、格式、容量和权限检查独立保留。
+- 模型之间可能分歧或共同读错。已有通用第二轮阅读与核对不等于语义真值；不强制接受，不为追求全对持续增加纠正分支、扩大依赖审阅或模型调用。错误、未知和未审状态必须真实可见，不能宣称已核正确。
+- 经过验证的实验先按原任务和含义完成生产交接，再评价识别效果。发现通用程序传递或保存错误时另行作有证据的最小设计；不得以接线为名不断变更业务输出要求。
+- 端到端运行是否贯通与模型识别是否正确分别验收。一次运行可以完整结束并报告识别错误，不能用程序通过冒充业务正确，也不能为制造正确率无限扩建。
+
+本节是当前最高设计边界，与[项目执行约束](../AGENTS.md#核心职责组织证据不保证模型语义正确)一致。旧实现中的业务专用门、特殊修订合同及旧详细设计的冲突要求纳入审计差距，不作为新增开发授权；原件、历史合同和已采用结果保持。此次要求更新不表示相关生产代码已经清理，也不恢复暂停实施。
+
+固定构建实跑后新增的通用材料差额归[普通两轮阅读材料合同](modules/evidence-ontology/ordinary-reading-material-contracts.md)、[代码台账](reviews/ordinary-reading-contract-remediation-ledger.md)及[实施计划](plans/ordinary-reading-material-contracts-implementation.md)，生产尚未实施。它只修改引文运输义务、紧凑表示及原编号交接，不新增业务语义门。
+
+当前具体清理见[阅读驱动结果设计](modules/evidence-ontology/reading-driven-output-design.md)、[逐文件移除台账](reviews/semantic-output-removal-ledger.md)与[后续实施验收计划](plans/reading-driven-output-cleanup-implementation.md)。新普通路径只保存阅读结果和第二轮意见，不自动CORRECT或套旧语义准入；旧已签结果仅按原合同只读重建。
+
 ## 1. 目标与当前状态
 
 从明确冻结的Java/Spring/MyBatis仓库解释：有哪些业务活动和过程，每一步为何发生、输入什么、受什么条件约束、改变什么、何时拒绝、怎样衔接，以及哪些关系仍不确定。正式业务出口是 `business-processes.md`，附结构化目录、覆盖与来源。材料完整性、业务覆盖和语义质量分别判断。
@@ -32,7 +52,7 @@ Maven用官方 `dependency:build-classpath` 给依赖路径，用 `help:effectiv
 | 技术操作接力、环境、前端关联 | [技术Modules](modules/technical-analysis/README.md) | 目标：四个独立操作、准确双分支来源、页面请求匹配与按入口完整JSON |
 | 新材料→Activity | [Step06](analysis-steps/06-flow-interpretation.md)、[Activity Modules](modules/activity-explanation/README.md) | 完整ReviewedActivity、来源与覆盖 |
 | 目录、过程与发布 | [Step07](analysis-steps/07-repository-knowledge.md)、[业务过程Modules](modules/business-process-discovery/README.md) | 完整过程、归并、五文件 |
-| 本体显式分支 | [本体详细设计](modules/evidence-ontology/README.md)、[两层设计](modules/evidence-ontology/layered-architecture.md) | 四类用途阅读、限定范围的二层校准与业务图。覆盖、语义、性能和准入分开验收 |
+| 本体显式分支 | [本体详细设计](modules/evidence-ontology/README.md)、[两层设计](modules/evidence-ontology/layered-architecture.md)、[第二层定义交付](modules/evidence-ontology/definition-delivery-and-business-unknowns-design.md) | 四类用途阅读、二层程序材料准备/模型语义校准与业务图。定义交付方法门、生产工程门和四次真实Luna限定正反例通过；未纠正/采用新业务值；覆盖、语义、性能和准入分开验收 |
 | 并发、Provider、阶段尝试、新批次 | [model-job-execution](modules/model-job-execution.md) | 绑定、保存和明确终态 |
 | Prompt输入/输出 | [中文Prompt合同](references/semantic-interpretation-prompts.md) | 任务范围与闭合响应 |
 | 精确版本/输出归属 | [Activity integration-contracts](modules/activity-explanation/integration-contracts.md) | 配置、来源映射、范围完成性与私有结果 |
@@ -71,7 +91,7 @@ ActivityExplainer是唯一局部业务解释者；投影器/阅读协调器不�
 
 ## 5. 执行、失败与复用
 
-业务生成默认绑定已登录ChatGPT的Codex上下文Luna/high。方向判断、调度、设计文档和调试由 GPT-6 Sol/xhigh 负责，测试使用 Luna/xhigh，代码使用 Terra/xhigh。一个job固定同一Provider/账户/model/effort，不自动换服务或回退API；历史身份不改写。
+业务生成默认绑定已登录ChatGPT的Codex上下文Luna/high。方向判断、调度、设计文档和初始调试由 GPT-6 Sol/xhigh 负责；同一执行阻断经过两轮“诊断→最小修复→定向验证”仍未解决，升级至 GPT-6.1 Sol/ultra，保留前两轮实物，不重复低档位排查。测试使用 Luna/xhigh，代码使用 Terra/xhigh。当前用户要求后续所有新调用正常速度、关闭fast；历史速度与模型身份保持。一个job固定同一Provider/账户/model/effort，不自动换服务或回退API；历史身份不改写。
 
 新Activity使用单一YAML的全局和Provider/account并发上限，包间并行、同包阶段及slice顺序。失败阶段按配置重试，maxAttempts包含首次，1关闭自动重试；保存每次尝试和backoff原因。REVIEW重试原样复用成功DRAFT，不重读/重写。stageKey包含页、轮与slice身份，不能混淆不同输入。
 

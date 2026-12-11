@@ -2,6 +2,8 @@
 
 本模块簇把完整ReviewedActivity与同源保存材料转成仓库业务过程。全仓目录发现负责“哪些活动值得一起读”，详细重建负责“具体怎样办理”。目录卡不能替代完整Activity和关键源码。
 
+当前 C2／C3 收尾的待迁入设计见[全局判断与有界选材、核对](bounded-process-reading.md)。该设计用实际 283 条活动推演真实容量，保留既有全局判断，并分别测候选选材与核对。下表描述已存在的职责。
+
 ## 两个深Interface
 
 `BusinessProcessDiscovery.discover(ProcessDiscoveryRequest)`返回封闭ProcessDiscoveryResult；`BusinessProcessPublisher.publish(ProcessDiscoveryResult)`验证并发布。它们是Step07内部Interface，唯一公共RepositoryAnalysisAgent方法不变。

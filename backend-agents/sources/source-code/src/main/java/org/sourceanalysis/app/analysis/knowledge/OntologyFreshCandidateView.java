@@ -321,9 +321,9 @@ public final class OntologyFreshCandidateView {
         .put("responseFingerprint", outcome.responseFingerprint());
     if (outcome.response().isPresent()) {
       record.set("payload", outcome.response().get().toJson());
-      if ("urn:sourceanalysis:ontology-reference-response-v3".equals(outcome.response().get().schemaVersion()))
+      if (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseResponse.hasProgramResolvedEndpoints(outcome.response().get().schemaVersion()))
         record.set("programResolution", org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseResponse
-            .resolveReferenceV3(outcome.response().get(), outcome.sourceMap()).toJson());
+            .resolveReferenceEndpoints(outcome.response().get(), outcome.sourceMap()).toJson());
     } else record.putNull("payload");
     ArrayNode sourceRefs = record.putArray("sourceMapRefs");
     ObjectNode sourceMap = outcome.sourceMap();

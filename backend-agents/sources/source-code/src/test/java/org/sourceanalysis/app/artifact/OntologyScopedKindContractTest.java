@@ -218,7 +218,7 @@ class OntologyScopedKindContractTest {
     assertQueued(start);
     assertThat(Files.exists(fixture.providerInvocationMarker())).isFalse();
     ObjectNode request = findSchema(fixture.runStore(), "analysis-run-request-v8");
-    ObjectNode frozen = findSchema(journal(fixture), "model-job-execution-config-v12");
+    ObjectNode frozen = findSchema(journal(fixture), "model-job-execution-config-v38");
 
     List<String> savedSelectedRefs =
         textValues(request.path("ontologyInputs").path("selectedTaskRefs"));
@@ -242,11 +242,11 @@ class OntologyScopedKindContractTest {
     Class<?> targetType = Class.forName(runtimeType.getName() + "$Target");
     Method scopedProtocol =
         runtimeType.getDeclaredMethod(
-            "scopedProtocol", targetType, OntologyUseKind.class, List.class);
+            "scopedProtocol", targetType, OntologyUseKind.class, List.class, List.class);
     scopedProtocol.setAccessible(true);
     Object catalog = enumConstant(targetType, "CATALOG");
 
-    assertThat((String) scopedProtocol.invoke(null, catalog, null, selected))
+    assertThat((String) scopedProtocol.invoke(null, catalog, null, selected, List.of()))
         .isEqualTo("urn:sourceanalysis:ontology-scoped-catalog-v2");
 
     for (OntologyUseKind kind : nonLocalKinds) {
@@ -259,7 +259,7 @@ class OntologyScopedKindContractTest {
             case BUSINESS_BINDING -> "urn:sourceanalysis:ontology-business-binding-response-v2";
             case LOCAL -> throw new AssertionError("LOCAL is excluded from catalog kinds");
           };
-      assertThat((String) scopedProtocol.invoke(null, catalog, kind, singleKind))
+      assertThat((String) scopedProtocol.invoke(null, catalog, kind, singleKind, List.of()))
           .as("protocol for actual selected kind %s", kind)
           .isEqualTo(expectedProtocol);
     }
@@ -269,7 +269,7 @@ class OntologyScopedKindContractTest {
     assertThat(computations)
         .as("the saved manifest must provide an actual C-only subset; observed kinds: %s", nonLocalKinds)
         .isNotEmpty();
-    assertThat((String) scopedProtocol.invoke(null, catalog, null, computations))
+    assertThat((String) scopedProtocol.invoke(null, catalog, null, computations, List.of()))
         .isEqualTo("urn:sourceanalysis:ontology-computation-response-v1");
   }
 

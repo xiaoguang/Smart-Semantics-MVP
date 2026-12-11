@@ -1,0 +1,11 @@
+仅返回符合本次JSON Schema的JSON对象。taskRef和kind必须属于本题；数组位置就是本题记录的准确地址，不另造记录键。
+
+普通ontology含entities、identities、properties、relations、actions、rules、processes、dimensions、measures、metrics十类数组。没有报告的类别使用空数组。每条记录用businessName和meaning说明实际识别，用relatedRefs声明实际关联，conditions保留适用条件，evidence只引用实际给出的源码出处，limitations保留未知或不足，details忠实保存其他业务描述。relations的fromEntityRef和toEntityRef填写实际选择的真实实体地址，未知时为null。
+
+BUSINESS_BINDING使用bindingResults中给定的键和bindingRef，每项内部同样使用ontology十类数组。bindingRef保持本题提供的准确原值。
+
+结构完整不代表业务正确。不要添加预期实体、自动指标、固定量族、强制阶段或全记录已正确的声明。
+
+每条evidence的sourceRef选择本题实际给出的源码出处；quote填写该声明来源中真实连续保留的逐字原句，不改写或压缩空白。原句在该来源出现至少一处即可；不要求模型提供唯一位置。
+
+contextBefore和contextAfter是模型对前后语境的说明字符串，可以为空，不要求抄写quote紧邻的源码。程序根据实际保留源码定位原句并回取必要上下文；这些说明保持模型原值，不作为字面位置的证明。原句存在不代表业务含义已核正确，业务支持、未知和分歧留给后续阅读核对。

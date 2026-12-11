@@ -1,6 +1,8 @@
 # 设计—代码清理审计
 
-## 1. 当前结论
+本文保存旧业务过程清理批次的范围与证据；下列 `plan-materials` 等命令图是当时合同，不能作为当前可执行指导。当前 CLI 明确拒绝 `plan-materials`，普通源码到两层本体的操作以[阶段交接设计](../modules/source-analysis-stage-orchestration.md)、项目 Skill 及实际 `capabilities` 为准。本轮真实核对归[固定构建端到端计划](../plans/source-to-final-pinned-real-e2e-20261117.md)，不改变下列历史删除事实。
+
+## 1. 该批次结论
 
 本轮清理已经把生产执行面收敛到一个入口和一条业务过程路线：
 

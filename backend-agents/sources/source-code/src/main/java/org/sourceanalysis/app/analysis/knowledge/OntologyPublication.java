@@ -7,7 +7,11 @@ import java.util.Map;
 import java.util.Objects;
 import org.sourceanalysis.app.artifact.ModulePublicationReference;
 
-/** Immutable result of a receipt-last ontology catalog publication. */
+/**
+ * Immutable result of a receipt-last ontology catalog publication.
+ * For the shared-body format, catalog is the business/header projection; the complete carrier
+ * lives in the checkpoint artifact and its task manifest is reopened through the strict reader.
+ */
 public record OntologyPublication(
     ObjectNode catalog,
     ObjectNode coverage,

@@ -185,7 +185,18 @@ public final class LocalRepositoryAnalysisAgent implements RepositoryAnalysisAge
     if (output.technicalOutput() != null) {
       throw new IllegalStateException("ANALYSIS_RUN_ARTIFACT_NOT_READY");
     }
+    // Partial publication is readable, not admitted. The owning-checkpoint and Reader
+    // authentication below still apply; this grants no execution or correction access.
+    boolean partialOntologyCatalog = output.ontologyOutput() != null
+        && output.ontologyOutput().kind() == OntologyRunOutput.Kind.ONTOLOGY_SCOPED_CATALOG
+        && output.ontologyOutput().catalogCheckpoint() != null
+        && switch (query.businessOutputArtifactKey()) {
+          case ONTOLOGY_CATALOG, ONTOLOGY_COVERAGE, ONTOLOGY_SOURCE_MAP, ONTOLOGY_ADMISSION,
+              ONTOLOGY_VIEW_HTML, ONTOLOGY_CANDIDATE_VIEW_HTML, ONTOLOGY_VIEW_MARKDOWN -> true;
+          default -> false;
+        };
     if (run.lifecycleState() == AnalysisRunLifecycleState.FAILED
+        && !partialOntologyCatalog
         && !(output.readingMaterialCheckpoint() != null
             && output.hasActivityCheckpoint()
             && !output.hasCompletedActivities()

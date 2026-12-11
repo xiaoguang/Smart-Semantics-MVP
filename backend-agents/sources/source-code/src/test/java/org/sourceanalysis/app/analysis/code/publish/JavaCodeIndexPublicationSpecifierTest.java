@@ -4,8 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
+import java.lang.reflect.InvocationTargetException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.sourceanalysis.app.analysis.code.EngineDescriptor;
@@ -39,6 +45,7 @@ import org.sourceanalysis.app.artifact.FileSystemCanonicalAnalysisStepArtifactSt
 import org.sourceanalysis.app.artifact.FileSystemCanonicalModuleArtifactStore;
 import org.sourceanalysis.app.artifact.RunStoreBootstrap;
 import org.sourceanalysis.app.artifact.RunStoreHandle;
+import org.sourceanalysis.app.artifact.ImmutableBytes;
 import org.sourceanalysis.app.capture.preparation.PreparedSourceArchive;
 
 class JavaCodeIndexPublicationSpecifierTest {
@@ -77,6 +84,33 @@ class JavaCodeIndexPublicationSpecifierTest {
                       .extracting(EntryCodeContext.MethodCode::methodKey)
                       .containsExactly(entry.seed().methodKey());
                 });
+      }
+    }
+  }
+
+  @Test
+  void sharesOnlyCompletelyEqualCallValuesAcrossEntryOwners(@TempDir Path temporary) {
+    try (ProgramGraphsPublicFixture fixture =
+        ProgramGraphsPublicFixture.createForJavaCodeIndex(temporary.resolve("fixture"))) {
+      String snapshotId = fixture.sourceReader().reopen(fixture.sourceInventory()).snapshotId();
+      try (JavaCodeSession session = fakeSession(snapshotId, true, false, true)) {
+        var graphs = new ProgramGraphsExecution(
+                fixture.sourceReader(), fixture.moduleArtifacts(), fixture.stepArtifacts())
+            .execute(fixture.sourceInventory(), fixture.applicationDiscovery(), session, fixture.artifactControls());
+        JavaCodeIndexReader reader = new JavaCodeIndexReader(fixture.stepArtifacts());
+        JavaCodeIndex reopened = reader.reopen(graphs);
+        assertThat(reopened.entries()).hasSize(2);
+        EntryCodeContext first = reopened.entries().get(0).context();
+        EntryCodeContext second = reopened.entries().get(1).context();
+        assertThat(first.entryId()).isNotEqualTo(second.entryId());
+        assertThat(first.calls()).hasSize(1);
+        assertThat(second.calls()).hasSize(1);
+        assertThat(first.calls().get(0)).isEqualTo(second.calls().get(0));
+        assertThat(first.calls().get(0)).isSameAs(second.calls().get(0));
+        assertThat(first.calls().get(0).targets().get(0).argumentAssociations()).hasSize(1);
+        JavaCodeIndex independent = reader.reopen(graphs);
+        assertThat(independent.entries().get(0).context().calls().get(0))
+            .isNotSameAs(first.calls().get(0));
       }
     }
   }
@@ -152,6 +186,7 @@ class JavaCodeIndexPublicationSpecifierTest {
         assertThat(boundedCalls).singleElement();
         EntryCodeContext.CallSite includedCall = includedCalls.get(0);
         EntryCodeContext.CallSite boundedCall = boundedCalls.get(0);
+        assertThat(boundedCall).isNotEqualTo(includedCall).isNotSameAs(includedCall);
 
         assertThat(includedCall.callKey()).isEqualTo("call:shared-physical");
         assertThat(boundedCall.callKey()).isEqualTo("call:shared-physical");
@@ -201,6 +236,78 @@ class JavaCodeIndexPublicationSpecifierTest {
                   assertThat(target.reason()).isEqualTo("COLLECTION_LIMIT");
                   assertThat(target.argumentAssociations()).isEmpty();
                 });
+      }
+    }
+  }
+
+  @Test
+  void readerKeepsCanonicalLineAndCrossRecordValidationWithUnorderedRecords(@TempDir Path temporary)
+      throws Exception {
+    try (ProgramGraphsPublicFixture fixture =
+        ProgramGraphsPublicFixture.createForJavaCodeIndex(temporary.resolve("fixture"))) {
+      String snapshotId = fixture.sourceReader().reopen(fixture.sourceInventory()).snapshotId();
+      try (JavaCodeSession session = fakeSession(snapshotId, false)) {
+        var graphs = new ProgramGraphsExecution(
+                fixture.sourceReader(), fixture.moduleArtifacts(), fixture.stepArtifacts())
+            .execute(fixture.sourceInventory(), fixture.applicationDiscovery(), session, fixture.artifactControls());
+        var step = fixture.stepArtifacts().reopen(graphs.publication());
+        var payload = step.semanticPayloads().get(0);
+        String schema = payload.descriptor().schemaVersion();
+        String content = new String(payload.canonicalUtf8().copyToByteArray(), StandardCharsets.UTF_8);
+        List<String> rows = new ArrayList<>(Arrays.asList(content.substring(0, content.length() - 1).split("\n")));
+        JavaCodeIndexReader reader = new JavaCodeIndexReader(fixture.stepArtifacts());
+        JavaCodeIndex baseline = parse(reader, content, schema);
+        String engine = rows.remove(0);
+        rows.add(engine);
+        assertThat(parse(reader, String.join("\n", rows) + "\n", schema)).isEqualTo(baseline);
+        assertThatThrownBy(() -> parse(reader, "", schema)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> parse(reader, content.substring(0, content.length() - 1), schema))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> parse(reader, content + "\n", schema)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> parse(reader, content.replaceFirst("\n", "\r\n"), schema))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> parse(reader, content + engine + "\n", schema))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> parse(reader, content.replace("\"recordType\":\"ENGINE\"",
+            "\"recordType\":\"ENGINE\",\"recordType\":\"ENGINE\""), schema))
+            .isInstanceOf(IllegalArgumentException.class);
+        List<String> missingCall = new ArrayList<>(rows);
+        missingCall.removeIf(row -> row.contains("\"recordType\":\"CALL\""));
+        assertThatThrownBy(() -> parse(reader, String.join("\n", missingCall) + "\n", schema))
+            .isInstanceOf(IllegalArgumentException.class);
+        ObjectMapper mapper = new ObjectMapper();
+        CanonicalJsonCodec codec = new CanonicalJsonCodec();
+        List<String> conflictingSyntax = new ArrayList<>(rows);
+        boolean changedCall = false;
+        for (int i = 0; i < conflictingSyntax.size(); i++) {
+          var node = mapper.readTree(conflictingSyntax.get(i));
+          if (!"CALL".equals(node.path("recordType").asText())) continue;
+          ((com.fasterxml.jackson.databind.node.ObjectNode) node.path("payload").path("call"))
+              .put("expression", "service.changed(status)");
+          conflictingSyntax.set(i, new String(codec.encodeCanonical(node).copyToByteArray(), StandardCharsets.UTF_8));
+          changedCall = true;
+          break;
+        }
+        assertThat(changedCall).isTrue();
+        assertThatThrownBy(() -> parse(reader, String.join("\n", conflictingSyntax) + "\n", schema))
+            .isInstanceOf(IllegalArgumentException.class);
+        List<String> missingTarget = new ArrayList<>(rows);
+        boolean removedTarget = false;
+        for (int i = 0; i < missingTarget.size(); i++) {
+          var node = mapper.readTree(missingTarget.get(i));
+          if (!"ENTRY_MEMBERSHIP".equals(node.path("recordType").asText())) continue;
+          ArrayNode keys = (ArrayNode) node.path("payload").path("methodKeys");
+          for (int j = 0; j < keys.size(); j++) {
+            if ("method:shared-target".equals(keys.get(j).asText())) {
+              keys.remove(j);
+              removedTarget = true;
+              missingTarget.set(i, new String(codec.encodeCanonical(node).copyToByteArray(), StandardCharsets.UTF_8));
+            }
+          }
+        }
+        assertThat(removedTarget).isTrue();
+        assertThatThrownBy(() -> parse(reader, String.join("\n", missingTarget) + "\n", schema))
+            .isInstanceOf(IllegalArgumentException.class);
       }
     }
   }
@@ -444,6 +551,11 @@ class JavaCodeIndexPublicationSpecifierTest {
 
   private static JavaCodeSession fakeSession(
       String snapshotId, boolean sharedCallScenario, boolean syntaxConflict) {
+    return fakeSession(snapshotId, sharedCallScenario, syntaxConflict, false);
+  }
+
+  private static JavaCodeSession fakeSession(
+      String snapshotId, boolean sharedCallScenario, boolean syntaxConflict, boolean identicalCalls) {
     EntryCodeContext.TechnicalEnhancements enhancements =
         new EntryCodeContext.TechnicalEnhancements(
             EntryCodeContext.Availability.NOT_PRODUCED,
@@ -505,7 +617,7 @@ class JavaCodeIndexPublicationSpecifierTest {
                 "sharedCaller",
                 new SourceRange(5, 50, 1, 1),
                 "public Object sharedCaller(String status) { return service.call(status); }");
-        boolean included = collectionCount[0] == 0;
+        boolean included = identicalCalls || collectionCount[0] == 0;
         String expression =
             syntaxConflict && !included ? "service.otherCall(status)" : "service.call(status)";
         EntryCodeContext.CallTarget target =
@@ -559,6 +671,18 @@ class JavaCodeIndexPublicationSpecifierTest {
       @Override
       public void close() {}
     };
+  }
+
+  private static JavaCodeIndex parse(JavaCodeIndexReader reader, String content, String schema)
+      throws Exception {
+    var method = JavaCodeIndexReader.class.getDeclaredMethod("parse", ImmutableBytes.class, String.class);
+    method.setAccessible(true);
+    try {
+      return (JavaCodeIndex) method.invoke(reader, ImmutableBytes.copyOf(content.getBytes(StandardCharsets.UTF_8)), schema);
+    } catch (InvocationTargetException failure) {
+      if (failure.getCause() instanceof RuntimeException cause) throw cause;
+      throw failure;
+    }
   }
 
   private static EntryCodeContext.MethodCode method(

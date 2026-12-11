@@ -80,9 +80,20 @@ public final class OntologyResultValidator {
       PreparedOntologyUseRequest prepared, ImmutableBytes actualResponse) {
     Objects.requireNonNull(prepared, "prepared");
     Objects.requireNonNull(actualResponse, "actualResponse");
+    return validateDerivedUse(
+        prepared.packet(), prepared.schema(), prepared.validationPolicy(), actualResponse);
+  }
+
+  /** Validates a derived root using its original basis, schema, and validation policy. */
+  OntologyUseValidationReport validateDerivedUse(
+      PreparedUse packet, JsonNode originalSchema, String validationPolicy,
+      ImmutableBytes derivedResponse) {
+    Objects.requireNonNull(packet, "packet");
+    Objects.requireNonNull(originalSchema, "originalSchema");
+    Objects.requireNonNull(derivedResponse, "derivedResponse");
     JsonNode parsed;
     try {
-      parsed = JSON.parseStrictJson(actualResponse);
+      parsed = JSON.parseStrictJson(derivedResponse);
     } catch (RuntimeException failure) {
       return invalidUseReport(
           "transport",
@@ -103,7 +114,7 @@ public final class OntologyResultValidator {
     }
     final OntologyUseResponse response;
     try {
-      response = OntologyUseResponse.parse(actualResponse, prepared.schema());
+      response = OntologyUseResponse.parse(derivedResponse, originalSchema);
     } catch (RuntimeException failure) {
       return invalidUseReport(
           "schema",
@@ -113,7 +124,23 @@ public final class OntologyResultValidator {
           "closed prepared response schema",
           "schema validation failed");
     }
-    return new UseCheck(prepared, response).validate();
+    if (!packet.task().taskRef().equals(response.taskRef())
+        || packet.task().kind() != response.kind()) {
+      return invalidUseReport(
+          "schema",
+          "ONTOLOGY_SCHEMA_INVALID",
+          "response",
+          List.of(),
+          "task identity matching the prepared packet",
+          "task identity mismatch");
+    }
+    boolean ordinary = OntologyUseWireContract.isReadingDrivenSchema(response.schemaVersion());
+    if (ordinary != OntologyRequestFactory.isReadingDrivenValidationPolicy(validationPolicy)) {
+      return invalidUseReport("schema", "ONTOLOGY_SCHEMA_INVALID", "response", List.of(),
+          "the exact schema and validation policy frozen together", "mixed reading contracts");
+    }
+    UseCheck check = new UseCheck(packet, validationPolicy, response);
+    return ordinary ? check.validateReadingDriven() : check.validate();
   }
 
   /**
@@ -199,6 +226,57 @@ public final class OntologyResultValidator {
       matches++;
     }
     return matches == 1;
+  }
+
+  /** Literal existence in the declared source; model context is retained as explanation only. */
+  private static boolean matchesFrozenUseLiteralQuote(
+      JsonNode bodies,
+      JsonNode sourceUnits,
+      JsonNode allowedSourceUnits,
+      ObjectNode sourceMap,
+      JsonNode evidence) {
+    if (!(evidence instanceof ObjectNode value)
+        || !value.path("sourceRef").isTextual() || !value.path("quote").isTextual()) return false;
+    Map<String, String> bodiesByRef = new LinkedHashMap<>();
+    for (JsonNode body : bodies) {
+      String bodyRef = body.path("bodyRef").asText();
+      if (!bodyRef.isBlank() && body.path("text").isTextual()) {
+        bodiesByRef.put(bodyRef, body.path("text").asText());
+      }
+    }
+    Set<String> allowed = new LinkedHashSet<>();
+    for (JsonNode unit : allowedSourceUnits) {
+      String sourceRef = unit.path("unitRef").asText();
+      if (!sourceRef.isBlank()) allowed.add(sourceRef);
+    }
+    if (allowed.isEmpty()) {
+      for (JsonNode unit : sourceUnits) {
+        String sourceRef = unit.path("unitRef").asText();
+        if (!sourceRef.isBlank()) allowed.add(sourceRef);
+      }
+    }
+    Map<String, SourceBody> sources = new LinkedHashMap<>();
+    for (JsonNode unit : sourceUnits) {
+      String sourceRef = unit.path("unitRef").asText();
+      String bodyRef = unit.path("bodyRef").asText();
+      String body = bodiesByRef.get(bodyRef);
+      if (!sourceRef.isBlank() && body != null) sources.put(sourceRef, new SourceBody(bodyRef, body));
+    }
+    String sourceRef = value.path("sourceRef").asText();
+    SourceBody source = sources.get(sourceRef);
+    if (source == null || !allowed.contains(sourceRef)) return false;
+    String quote = value.path("quote").asText();
+    if (quote.isEmpty()) return false;
+    NormalizedText body = normalize(source.text());
+    String normalizedQuote = normalize(quote).text();
+    for (int start = body.text().indexOf(normalizedQuote);
+        start >= 0;
+        start = body.text().indexOf(normalizedQuote, start + 1)) {
+      int end = start + normalizedQuote.length();
+      if (isInsideRetainedProjection(sourceMap, source.bodyRef(),
+          body.rawOffsets()[start], body.rawOffsets()[end])) return true;
+    }
+    return false;
   }
 
   private static boolean isInsideRetainedProjection(
@@ -332,7 +410,8 @@ public final class OntologyResultValidator {
 
   /** Finite ontology-record checks over schema-valid, frozen use-first records. */
   private static final class UseCheck {
-    private final PreparedOntologyUseRequest prepared;
+    private final PreparedUse packet;
+    private final String validationPolicy;
     private final OntologyUseResponse response;
     private final ObjectNode root;
     private final ObjectNode input;
@@ -344,6 +423,7 @@ public final class OntologyResultValidator {
     private final Map<OntologyRecordRef, Set<OntologyRecordRef>> dependencies = new LinkedHashMap<>();
     private final Set<OntologyRecordRef> invalid = new LinkedHashSet<>();
     private final List<OntologyValidationReport.Issue> issues = new ArrayList<>();
+    private final Map<Integer, OntologyRecordRef> issueOwners = new LinkedHashMap<>();
     private final ArrayNode algorithmCoverage = JsonNodeFactory.instance.arrayNode();
     private final ArrayNode callPairs = JsonNodeFactory.instance.arrayNode();
     private final ArrayNode derivedMetrics = JsonNodeFactory.instance.arrayNode();
@@ -351,14 +431,28 @@ public final class OntologyResultValidator {
     private boolean orderedRootComparisons = true;
     private final Map<String, Boolean> orderedBindingComparisons = new LinkedHashMap<>();
 
-    UseCheck(PreparedOntologyUseRequest prepared, OntologyUseResponse response) {
-      this.prepared = prepared;
+    UseCheck(PreparedUse packet, String validationPolicy, OntologyUseResponse response) {
+      this.packet = packet;
+      this.validationPolicy = validationPolicy;
       this.response = response;
       this.root = response.toJson();
-      this.input = prepared.packet().input();
-      this.sourceMap = prepared.packet().sourceMap();
+      this.input = packet.input();
+      this.sourceMap = packet.sourceMap();
       indexCurrentRecords();
       indexPriorRecords();
+    }
+
+    /** Structural references and literal source matching only; model meaning is not adjudicated. */
+    OntologyUseValidationReport validateReadingDriven() {
+      validPriorRecords.addAll(priorRecords.keySet());
+      for (var entry : records.entrySet()) {
+        validateEvidence(entry.getKey(), entry.getValue(), entry.getKey().path());
+        validateRecordReferences(entry.getKey(), entry.getValue(), entry.getKey().path(), false);
+      }
+      List<OntologyRecordRef> valid = records.keySet().stream()
+          .filter(record -> !invalid.contains(record)).toList();
+      return new OntologyUseValidationReport(true, issues, response, valid,
+          algorithmCoverage, callPairs, derivedMetrics, new ArrayList<>(invalid));
     }
 
     OntologyUseValidationReport validate() {
@@ -370,7 +464,7 @@ public final class OntologyResultValidator {
         validateWriteBinding(record, entry.getValue());
         validateUnresolvedCall(record, entry.getValue());
         registerOperationalDependencies(record, entry.getValue());
-        if (OntologyRequestFactory.FIRST_LAYER_VALIDATION_V2.equals(prepared.validationPolicy())) {
+        if (OntologyRequestFactory.supportsFirstLayerValidationPolicy(validationPolicy)) {
           JsonNode formula = switch (record.category()) {
             case "measures", "transforms" -> entry.getValue().path("expression");
             case "metrics" -> entry.getValue().path("formula");
@@ -406,20 +500,36 @@ public final class OntologyResultValidator {
       if (response.kind() == OntologyUseKind.BUSINESS_BINDING) deriveBusinessMetrics();
       List<OntologyRecordRef> valid = new ArrayList<>();
       for (OntologyRecordRef record : records.keySet()) if (!invalid.contains(record)) valid.add(record);
+      boolean distinct = OntologyRequestFactory.DISTINCT_RECORD_ISSUES_VALIDATION.equals(validationPolicy);
+      List<OntologyValidationReport.Issue> resultIssues = issues;
+      Map<Integer, OntologyRecordRef> resultOwners = null;
+      if (distinct) {
+        resultIssues = new ArrayList<>();resultOwners = new LinkedHashMap<>();
+        Set<OwnedDiagnostic> seen = new LinkedHashSet<>();
+        for (int index = 0; index < issues.size(); index++) {
+          OntologyRecordRef owner = issueOwners.get(index);
+          if (!seen.add(new OwnedDiagnostic(issues.get(index), owner))) continue;
+          if (owner != null) resultOwners.put(resultIssues.size(), owner);
+          resultIssues.add(issues.get(index));
+        }
+      }
       return new OntologyUseValidationReport(
           true,
-          issues,
+          resultIssues,
           response,
           valid,
           algorithmCoverage,
           callPairs,
           derivedMetrics,
-          new ArrayList<>(invalid));
+          new ArrayList<>(invalid), resultOwners);
     }
+
+    private record OwnedDiagnostic(OntologyValidationReport.Issue issue, OntologyRecordRef owner) {}
 
     private boolean usesScopedEndpointReferences() {
       return response.kind() == OntologyUseKind.REFERENCE
-          && "urn:sourceanalysis:ontology-reference-response-v2".equals(response.schemaVersion())
+          && ("urn:sourceanalysis:ontology-reference-response-v2".equals(response.schemaVersion())
+              || ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol().equals(response.schemaVersion()))
           && "ontology-use-input-v2".equals(input.path("schemaVersion").asText());
     }
 
@@ -559,9 +669,9 @@ public final class OntologyResultValidator {
           OntologyRecordRef secondRef = recordReference(catalog.path(second));
           OntologyRecordRef from;
           OntologyRecordRef to;
-          if (usesSourceUnitReferences()) {
+          if (OntologyUseResponse.hasProgramResolvedEndpoints(response.schemaVersion())) {
             try {
-              var resolution = OntologyUseResponse.resolveReferenceV3(response, sourceMap);
+              var resolution = OntologyUseResponse.resolveReferenceEndpoints(response, sourceMap);
               from = resolution.fromEntityRef(append(bindingPath, "relation"));
               to = resolution.toEntityRef(append(bindingPath, "relation"));
             } catch (IllegalArgumentException invalidResolution) {
@@ -666,7 +776,7 @@ public final class OntologyResultValidator {
         if (scene.path(field).isMissingNode() || !scene.path(field).equals(projection.path(field))) return false;
       }
       if (!source) return true;
-      JsonNode recipe = prepared.packet().task().recipe();
+      JsonNode recipe = packet.task().recipe();
       JsonNode candidate = objectMember(recipe.path("candidates"), "candidateKey", scene.path("candidateKey").asText());
       if (candidate == null || !candidate.equals(scene.path("candidate"))
           || !candidate.path("candidateUseRef").asText().equals(scene.path("candidateUse").asText())
@@ -688,8 +798,7 @@ public final class OntologyResultValidator {
 
     private void indexCurrentRecords() {
       for (OntologyRecordRef record :
-          OntologyUsePrerequisites.completeRecordDirectory(
-              response.taskRef(), response.kind(), root)) {
+          OntologyUsePrerequisites.completeRecordDirectory(response)) {
         JsonNode value = root.at(record.path());
         if (value instanceof ObjectNode object) {
           records.put(record, object);
@@ -747,7 +856,8 @@ public final class OntologyResultValidator {
         }
         if (!(value.path("response") instanceof ObjectNode priorResponse)) continue;
         for (OntologyRecordRef record :
-            OntologyUsePrerequisites.completeRecordDirectory(taskRef, kind, priorResponse)) {
+            OntologyUsePrerequisites.completeRecordDirectory(taskRef, kind, priorResponse,
+                value.path("schemaVersion").asText())) {
           JsonNode recordValue = priorResponse.at(record.path());
           if (recordValue instanceof ObjectNode object) priorRecords.put(record, object);
         }
@@ -776,7 +886,9 @@ public final class OntologyResultValidator {
                       append(childPath, Integer.toString(index)),
                       List.of(),
                       "one continuous quote in the declared frozen source body",
-                      "quote, context, source ownership, or retained projection segment did not match");
+                      OntologyRequestFactory.READING_DRIVEN_LITERAL_EVIDENCE_VALIDATION.equals(validationPolicy)
+                          ? "quote, source ownership, or retained projection segment did not match"
+                          : "quote, context, source ownership, or retained projection segment did not match");
                 }
               }
             }
@@ -807,10 +919,17 @@ public final class OntologyResultValidator {
                   OntologyUseRequestAssembler.referenceEvidenceMenuRow(issued)))) return true;
         return false;
       }
+      if (OntologyRequestFactory.READING_DRIVEN_LITERAL_EVIDENCE_VALIDATION.equals(validationPolicy))
+        return matchesFrozenUseLiteralQuote(
+            input.path("bodyStore"),
+            input.path("sourceUnits"),
+            packet.task().recipe().path("sourceSet").path("sourceUnits"),
+            sourceMap,
+            evidence);
       return matchesFrozenUseEvidence(
           input.path("bodyStore"),
           input.path("sourceUnits"),
-          prepared.packet().task().recipe().path("sourceSet").path("sourceUnits"),
+          packet.task().recipe().path("sourceSet").path("sourceUnits"),
           sourceMap,
           evidence);
     }
@@ -1908,7 +2027,9 @@ public final class OntologyResultValidator {
         List<String> sourceRefs,
         String expected,
         String actual) {
-      if (!invalid.add(record)) return;
+      boolean firstFailure = invalid.add(record);
+      if (!firstFailure && !OntologyRequestFactory.DISTINCT_RECORD_ISSUES_VALIDATION.equals(validationPolicy)) return;
+      if (OntologyRequestFactory.DISTINCT_RECORD_ISSUES_VALIDATION.equals(validationPolicy)) issueOwners.put(issues.size(), record);
       issues.add(new OntologyValidationReport.Issue(layer, code, targetRef, sourceRefs, expected, actual, "ERROR"));
     }
 

@@ -114,19 +114,21 @@ public final class ActivityExplanationCheckpointReader {
       CoverageCheckpoint coverage = coverage(payloads.get(COVERAGE_FILE), version);
       List<ReviewedActivity> activities =
           activities(payloads.get(EXPLANATIONS_FILE), version);
-      verifyCoverage(coverage.entries(), activities, coverage.unexplainedEntries());
       if (version.recordsPacketCompletion()) {
         ActivityPacketCompletionVerification.requireInternalConsistency(
             coverage.packetCompletion(), activities, coverage.unexplainedEntries());
+      }
+      List<ActivityEntryCoverage> restoredCoverage = verifyCoverage(coverage, activities, version);
+      if (version.recordsPacketCompletion()) {
         return new ActivityExplanationResult(
             activities,
-            coverage.entries(),
+            restoredCoverage,
             coverage.unexplainedEntries(),
             coverage.packetCompletion(),
             checkpoint);
       }
       return new ActivityExplanationResult(
-          activities, coverage.entries(), coverage.unexplainedEntries(), checkpoint);
+          activities, restoredCoverage, coverage.unexplainedEntries(), checkpoint);
     } catch (ActivityCheckpointException failure) {
       throw failure;
     } catch (RuntimeException failure) {
@@ -303,46 +305,105 @@ public final class ActivityExplanationCheckpointReader {
     return List.copyOf(restored);
   }
 
-  private static void verifyCoverage(
-      List<ActivityEntryCoverage> coverage,
+  private static List<ActivityEntryCoverage> verifyCoverage(
+      CoverageCheckpoint coverage,
       List<ReviewedActivity> activities,
-      List<UnexplainedActivityEntry> unexplainedActivityEntries) {
+      CheckpointShape version) {
     Map<String, ReviewedActivity> activitiesById = new HashMap<>();
     for (ReviewedActivity activity : activities) {
       if (activitiesById.put(activity.activityId(), activity) != null) {
         throw failure("ACTIVITY_EXPLANATION_CHECKPOINT_INVALID", null);
       }
     }
-    Set<String> unexplainedEntryIds = new HashSet<>();
-    for (UnexplainedActivityEntry unexplained : unexplainedActivityEntries) {
-      if (!unexplainedEntryIds.add(unexplained.entryId())) {
+    Map<String, UnexplainedActivityEntry> unexplainedByEntry = new HashMap<>();
+    for (UnexplainedActivityEntry unexplained : coverage.unexplainedEntries()) {
+      if (unexplainedByEntry.put(unexplained.entryId(), unexplained) != null) {
         throw failure("ACTIVITY_EXPLANATION_CHECKPOINT_INVALID", null);
       }
     }
+    boolean scopedStep05 = version.usesCodeReadingMaterials() && version.recordsPacketCompletion();
+    List<ActivityEntryCoverage> restored = new ArrayList<>();
     Set<String> seenActivityIds = new HashSet<>();
-    for (ActivityEntryCoverage entry : coverage) {
-      List<String> expectedActivityIds =
+    Set<String> seenUnexplainedEntryIds = new HashSet<>();
+    for (ActivityEntryCoverage entry : coverage.entries()) {
+      List<ReviewedActivity> entryActivities =
           activities.stream()
               .filter(activity -> activity.entryIds().contains(entry.entryId()))
+              .toList();
+      List<String> expectedActivityIds =
+          entryActivities.stream()
               .map(ReviewedActivity::activityId)
               .sorted()
               .toList();
+      UnexplainedActivityEntry unexplainedEntry = unexplainedByEntry.get(entry.entryId());
+      boolean independentUnexplained = false;
+      if (scopedStep05 && unexplainedEntry != null && !entryActivities.isEmpty()) {
+        ActivityPacketCompletion completion =
+            coverage.packetCompletion().stream()
+                .filter(value -> value.packetId().equals(unexplainedEntry.materialId()))
+                .findFirst()
+                .orElseThrow(() -> failure("ACTIVITY_EXPLANATION_CHECKPOINT_INVALID", null));
+        // A separate completed scope is needed: a slice cannot explain and disclaim one entry.
+        independentUnexplained =
+            completion.completedSliceKeys().stream()
+                .anyMatch(
+                    sliceKey ->
+                        entryActivities.stream()
+                            .noneMatch(activity -> sliceKey.equals(activity.sliceKey())))
+                && entryActivities.stream()
+                    .allMatch(
+                        activity ->
+                            "CODE_READING_MATERIALS".equals(activity.materialSource())
+                                && completion.packetId().equals(activity.materialId())
+                                && activity.sliceKey() != null
+                                && completion.requiredSliceKeys().contains(activity.sliceKey())
+                                && (completion.completedSliceKeys().contains(activity.sliceKey())
+                                    || completion.incompleteScopes().stream()
+                                        .anyMatch(
+                                            scope ->
+                                                activity.sliceKey().equals(scope.sliceKey())
+                                                    && scope.entryIds()
+                                                        .containsAll(activity.entryIds()))));
+      }
+      ActivityEntryCoverage restoredEntry = entry;
+      if (independentUnexplained
+          && "NOT_ANALYZED".equals(entry.disposition())
+          && "MODEL_NOT_EXPLAINED".equals(entry.reasonCode())
+          && entry.activityIds().isEmpty()) {
+        // Only the historical empty reverse index is restored; publication bytes stay unchanged.
+        restoredEntry =
+            new ActivityEntryCoverage(
+                entry.entryId(),
+                "ANALYZED_WITH_GAPS",
+                expectedActivityIds,
+                "ACTIVITY_READING_INCOMPLETE");
+      }
       if (!activitiesById.keySet().containsAll(entry.activityIds())
-          || !entry.activityIds().equals(expectedActivityIds)) {
+          || !restoredEntry.activityIds().equals(expectedActivityIds)) {
         throw failure("ACTIVITY_EXPLANATION_CHECKPOINT_INVALID", null);
       }
-      seenActivityIds.addAll(entry.activityIds());
-      boolean unexplained = unexplainedEntryIds.contains(entry.entryId());
+      seenActivityIds.addAll(restoredEntry.activityIds());
+      boolean unexplained = unexplainedEntry != null;
       if (unexplained
-          != ("NOT_ANALYZED".equals(entry.disposition())
-              && "MODEL_NOT_EXPLAINED".equals(entry.reasonCode())
-              && entry.activityIds().isEmpty())) {
+          != (("NOT_ANALYZED".equals(restoredEntry.disposition())
+                  && "MODEL_NOT_EXPLAINED".equals(restoredEntry.reasonCode())
+                  && restoredEntry.activityIds().isEmpty())
+              || (independentUnexplained
+                  && "ANALYZED_WITH_GAPS".equals(restoredEntry.disposition())
+                  && "ACTIVITY_READING_INCOMPLETE".equals(restoredEntry.reasonCode())
+                  && !restoredEntry.activityIds().isEmpty()))) {
         throw failure("ACTIVITY_EXPLANATION_CHECKPOINT_INVALID", null);
       }
+      if (unexplained) {
+        seenUnexplainedEntryIds.add(entry.entryId());
+      }
+      restored.add(restoredEntry);
     }
-    if (!seenActivityIds.equals(activitiesById.keySet())) {
+    if (!seenActivityIds.equals(activitiesById.keySet())
+        || (scopedStep05 && !seenUnexplainedEntryIds.equals(unexplainedByEntry.keySet()))) {
       throw failure("ACTIVITY_EXPLANATION_CHECKPOINT_INVALID", null);
     }
+    return List.copyOf(restored);
   }
 
   private static List<ActivityPacketCompletion> packetCompletion(JsonNode values) {

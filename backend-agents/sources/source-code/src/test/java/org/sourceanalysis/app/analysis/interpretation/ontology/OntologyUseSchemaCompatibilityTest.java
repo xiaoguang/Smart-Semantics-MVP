@@ -2,6 +2,7 @@ package org.sourceanalysis.app.analysis.interpretation.ontology;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -130,6 +131,20 @@ class OntologyUseSchemaCompatibilityTest {
                 .put("type", "string")
                 .put("const", "{\"not\":\"business-data\"}"));
     OntologyUseWireContract.requireProviderCompatible(businessConst);
+  }
+
+  @Test
+  void providerGateAcceptsFiniteUnitKeyPatternWithExactLengthBounds() {
+    ObjectNode finite = finiteUnitKeySchema(6, 6);
+
+    assertDoesNotThrow(() -> OntologyUseWireContract.requireProviderCompatible(finite));
+  }
+
+  @Test
+  void providerGateRejectsFiniteUnitKeyPatternWithMismatchedLengthBounds() {
+    ObjectNode impossibleLength = finiteUnitKeySchema(6, 5);
+
+    rejectsProviderSchema(impossibleLength);
   }
 
   @Test
@@ -983,6 +998,21 @@ class OntologyUseSchemaCompatibilityTest {
     schema.putArray("required").add("taskRef").add("kind");
     schema.put("additionalProperties", false);
     schema.putObject("$defs");
+    return schema;
+  }
+
+  private static ObjectNode finiteUnitKeySchema(int minimumLength, int maximumLength) {
+    ObjectNode schema = minimalProviderSchema();
+    ObjectNode finiteChoices = J.objectNode();
+    finiteChoices
+        .putArray("anyOf")
+        .add(
+            J.objectNode()
+                .put("type", "string")
+                .put("minLength", minimumLength)
+                .put("maxLength", maximumLength)
+                .put("pattern", "^(?:unit-A|unit-B)$"));
+    ((ObjectNode) schema.path("properties")).set("unitKey", finiteChoices);
     return schema;
   }
 

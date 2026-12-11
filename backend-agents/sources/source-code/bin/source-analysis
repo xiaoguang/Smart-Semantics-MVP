@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ -z "${SOURCE_ANALYSIS_JAVA_HOME:-}" || -z "${SOURCE_ANALYSIS_CLASSPATH:-}" ]]; then
-  printf '%s\n' 'SOURCE_ANALYSIS_LAUNCH_CONFIGURATION_MISSING: set SOURCE_ANALYSIS_JAVA_HOME and SOURCE_ANALYSIS_CLASSPATH' >&2
+if [[ -z "${SOURCE_ANALYSIS_JAVA_HOME:-}" ]]; then
+  printf '%s\n' 'SOURCE_ANALYSIS_LAUNCH_CONFIGURATION_MISSING: set SOURCE_ANALYSIS_JAVA_HOME and install the declared formal runtime' >&2
   exit 2
 fi
 
@@ -26,6 +26,72 @@ if [[ "${formal_target}" != "${framework_home}/target" || "${formal_target}" == 
   printf '%s\n' 'SOURCE_ANALYSIS_CLASSPATH_INVALID: target must be the formal module output directory' >&2
   exit 2
 fi
+# A formal build selects the application and runtime-only dependencies. Never
+# source/eval this file: it is bounded deployment data, not a shell script.
+runtime_failure() { printf '%s\n' "$1" >&2; exit 2; }
+sha256_file() {
+  local value
+  if command -v shasum >/dev/null 2>&1; then
+    value="$(shasum -a 256 -- "$1" 2>/dev/null)" || runtime_failure SOURCE_ANALYSIS_RUNTIME_HASH_FAILED
+  elif command -v sha256sum >/dev/null 2>&1; then
+    value="$(sha256sum -- "$1" 2>/dev/null)" || runtime_failure SOURCE_ANALYSIS_RUNTIME_HASH_FAILED
+  else
+    runtime_failure SOURCE_ANALYSIS_RUNTIME_HASH_TOOL_MISSING
+  fi
+  value="${value%% *}"
+  [[ "$value" =~ ^[0-9a-f]{64}$ ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_HASH_FAILED
+  printf '%s' "$value"
+}
+declaration="${SOURCE_ANALYSIS_RUNTIME_DECLARATION:-${framework_home}/target/source-analysis-runtime.properties}"
+[[ "$declaration" == /* ]] || declaration="${framework_home}/${declaration}"
+[[ -f "$declaration" && ! -L "$declaration" ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_MISSING
+declaration="$(realpath "$declaration" 2>/dev/null)" || runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID
+if [[ "${declaration%/*}" != "$formal_target" && "${declaration%/*}" != "$runtime_target" ]]; then
+  runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID
+fi
+[[ "$(wc -c < "$declaration")" -le 8192 ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID
+declaration_sha="$(sha256_file "$declaration")"
+if [[ -n "${SOURCE_ANALYSIS_EXPECTED_RUNTIME_SHA256:-}" && "${SOURCE_ANALYSIS_EXPECTED_RUNTIME_SHA256}" != "$declaration_sha" ]]; then
+  runtime_failure SOURCE_ANALYSIS_RUNTIME_CHANGED
+fi
+format=''; application_jar=''; application_sha=''; classpath_file=''; classpath_sha=''; outer_sha=''; inner_sha=''; seen='|'
+while IFS='=' read -r key value || [[ -n "$key" ]]; do
+  [[ -n "$key" && -n "$value" && "$value" != *$'\r'* && "$seen" != *"|${key}|"* ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID
+  seen="${seen}${key}|"
+  case "$key" in
+    format) format="$value" ;;
+    applicationJar) application_jar="$value" ;;
+    applicationSha256) application_sha="$value" ;;
+    runtimeClasspathFile) classpath_file="$value" ;;
+    runtimeClasspathSha256) classpath_sha="$value" ;;
+    outerTemplateSha256) outer_sha="$value" ;;
+    innerTemplateSha256) inner_sha="$value" ;;
+    *) runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID ;;
+  esac
+done < "$declaration"
+[[ "$format" == source-analysis-formal-runtime && "$application_sha" =~ ^[0-9a-f]{64}$ && "$classpath_sha" =~ ^[0-9a-f]{64}$ && "$outer_sha" =~ ^[0-9a-f]{64}$ && "$inner_sha" =~ ^[0-9a-f]{64}$ ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID
+[[ "$application_jar" != /* && "$classpath_file" != /* ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID
+application_path="${framework_home}/${application_jar}"; classpath_path="${framework_home}/${classpath_file}"
+[[ -f "$application_path" && ! -L "$application_path" && -f "$classpath_path" && ! -L "$classpath_path" ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID
+application_path="$(realpath "$application_path" 2>/dev/null)"; classpath_path="$(realpath "$classpath_path" 2>/dev/null)"
+[[ "$application_path" == "${framework_home}/${application_jar}" && "$classpath_path" == "${framework_home}/${classpath_file}" && "${application_path%/*}" == "${declaration%/*}" && "${classpath_path%/*}" == "${declaration%/*}" ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID
+[[ "${application_path##*/}" == source-code-analysis-agent-*.jar && "${classpath_path##*/}" == source-analysis-runtime-classpath.txt ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID
+[[ "$(sha256_file "$application_path")" == "$application_sha" ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_ARTIFACT_DRIFT
+# Preserve the exact raw bytes (including trailing LF), hash that snapshot and
+# build the classpath from the same snapshot. Maven may replace the file concurrently.
+classpath_bytes="$(cat "$classpath_path" && printf '.')" || runtime_failure SOURCE_ANALYSIS_RUNTIME_CLASSPATH_DRIFT
+classpath_bytes="${classpath_bytes%.}"
+[[ "$(printf '%s' "$classpath_bytes" | sha256_file -)" == "$classpath_sha" ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_CLASSPATH_DRIFT
+dependencies="$(printf '%s' "$classpath_bytes")"
+[[ -n "$dependencies" && "$dependencies" != *$'\n'* && "$dependencies" != *$'\r'* ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_DECLARATION_INVALID
+declared_classpath="${application_path}:${dependencies}"
+if [[ -n "${SOURCE_ANALYSIS_CLASSPATH:-}" && "${SOURCE_ANALYSIS_CLASSPATH}" != "$declared_classpath" ]]; then
+  runtime_failure SOURCE_ANALYSIS_RUNTIME_CLASSPATH_CONFLICT
+fi
+# A replacement while reading the declaration cannot silently become this call's owner.
+[[ "$(sha256_file "$declaration")" == "$declaration_sha" ]] || runtime_failure SOURCE_ANALYSIS_RUNTIME_CHANGED
+export SOURCE_ANALYSIS_CLASSPATH="$declared_classpath"
+
 remaining_classpath="${SOURCE_ANALYSIS_CLASSPATH}:"
 has_formal_application=false
 register_formal_application() {

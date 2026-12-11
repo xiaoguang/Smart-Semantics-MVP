@@ -3,6 +3,10 @@
 本页拥有已有Java17 job pool、单一YAML、Provider绑定、逐阶段保存、包级失败处理和跨批复用。业务阅读分别由[Step06](../analysis-steps/06-flow-interpretation.md)、[Activity详细设计](activity-explanation/README.md)和[Step07](../analysis-steps/07-repository-knowledge.md)拥有。
 
 [本体旧v1](evidence-ontology/verification-20261016.md)及v6仍保留精确执行／读取，原真实样本未通过。当前逐用途v8和refinement v9—v11已经消费同一pool／store／journal，原答在规范化前捕获；L/R/C/B单次请求与显式记录纠正分别按准确版本和策略执行，不以旧失败否认现行接线。
+## 调用边界记录的后继设计（尚未实施）
+
+当前成功Codex进程只保留结构化最终原答，stdout/stderr随临时目录删除；正式native冻结已有launcherSha256，但未逐调用保留完整argv/cwd、CLI版本和成功诊断。因此“本项目可见prompt/Schema相同”不能扩大为“CLI/远端全部上下文相同”。[调用记录薄设计](provider-call-recording-and-comparison.md)拟在三个已有生产类加一个不可变载体中，复用私有Store阶段记录，不改变业务输入、响应、预算或公共发布格式。已有记录不重造，远端未输出字段仍UNAVAILABLE；[实施与8次上限对照计划](../plans/provider-call-recording-and-comparison.md)当前只有设计，不授权代码或调用。
+
 ## 1. 已实现基础与本轮目标
 
 本体当前职责由[正式模块](evidence-ontology/README.md)和[两层设计](evidence-ontology/layered-architecture.md)拥有：第一层L逐用途、R固定来源比较、C共享计算、B业务绑定；第二层复用原答并做有限归一、补读及具名纠正。第一层无隐式修复／审阅／STARTED重放；第二层仅按显式recordCorrectionPolicy与稳定身份三次总启动，不能让换run重置额度。默认Activity／Process协议不变。
@@ -196,6 +200,14 @@ ontology-refinement-budgets/<plan-id-sha256>/
 当前`OntologyBusinessRefiner`已有生产消费者：在实际Provider启动前reserve，在该物理尝试形成终态后finish；原始raw／outcome journal与稳定origin继续保留，不确定STARTED不自动重发。当前已核三目标九次旧启动进入稳定三次账本，不能推论全部更早历史已统一入账；历史分散额度的全局原子统一仍按Backlog边界，不以方法已接通关闭全部预算义务。
 
 
+### 原生当前纠正的一次受保护追加（Store接点完成，正式链待接）
+
+普通三轮和旧API仍严格保持。已明确授权、且真实机制门通过的原生当前目标可绑定一个`SupplementalCorrectionBinding`；它只携带同Store、同source/cohort、原stable、现有native锚、原三轮history、授权及机制门摘要。Store不是授权解释器，Runtime/Context须先认证外部接受和真实CHECK收据。
+
+新数据位于独立`ontology-refinement-supplemental-corrections/<stable>/allowance.json`及唯一`slot.json`；旧目录严格集合和三份attempt/origin字节不改。登记不占模型额度；Provider边界在原共享预算锁和原stable记录锁内核完整原历史、来源锚和容量，再占唯一round4槽及同800预算。新槽一经占用不返还，换run/task/授权不新增；未知STARTED或缺终态不能据此追加。读取已有槽仅认证来源，不重新分派。
+
+当前Store的合法正例、未知历史、来源/授权/Store漂移及竞争反例通过；Refiner受限第四轮和原生Loop的成功/最后拒绝/保存恢复小夹具通过。当前Context授权、正式采用和独立JVM重开尚未接完，不把此单元称完整第四轮能力。设计和完整继续门见[低耦合详细设计](evidence-ontology/scoped-relation-refinement.md#第四槽的具体交接g2已通过后实施)。
+
 ### 分阶段本体的共享启动预算（L/C Runtime有限验收；R/B及新纠正待接）
 
 新页面范围的LOCAL、REFERENCE、COMPUTATION、BUSINESS_BINDING及其具名纠正共用一份预算，不以run、kind、提示或Schema版本重置。当前私有v12的LOCAL／COMPUTATION已完成冻结、实际Store转发、跨进程共额及绕过保护的有限验收；R/B派发及新纠正的完整来源准备尚未接通。正式新业务调用仍未启动，不能由L/C夹具推断全流程495次已端到端验收。旧refinement v1的目录、闭合Schema、400/6及稳定三次历史严格读取，不修改旧限额以容纳新运行。
@@ -207,6 +219,8 @@ ontology-refinement-budgets/<plan-id-sha256>/
 保留`reserveOntologyReadingStart`、`observeOntologyReadingStart`、`finishOntologyReadingStart`、`ontologyReadingBudget`及纠正用`reserveOntologyReadingRecordStart`这些有限职责。reservation先占授权，总额不退；观察到完整响应或`requestStarted=true`失败才登记已观测启动，快照分开报告保守reservation、已观测启动及在途，不能把reservation称为服务端实际次数。`finish`仅在尝试已确认结束并保存结果后释放在途，不返还总额；未知STARTED拒绝finish和重放。Java只能报告可观测Provider/进程尝试，服务内部重连无回执不得推断。
 
 **Store 当前状态。** 已在既有 Store 增加独立 `ontology-reading-budgets-v2` journal 和不可由调用方构造的 binding；首次读取或预留安装并冻结来源、完整入口列表和限额。reservation、observed、finished 均以不可变事件重建；纠正预留同时使用原 stable-record 锁和 attempt/origin 格式。初始化标记写入后的中断或记录不完整时拒绝继续，不自动回收槽位。Store 的直接验证已记录在进度文档；Runtime 和纠正 Provider 接线仍未完成。
+
+**显式追加段：Store已实现，正式Runtime待接。** `bindAuthorizedReadingCampaign`在原Store内绑定已批准授权的准确JSON：来源、完整入口集合、规范journal根摘要、前段cohort及快照、稳定授权ID、新增启动和并发上限。绑定在前段原锁内完成，为前段增加不可变封口收据；原limits和全部启动/观察/终态逐字保留，历史查询与认证继续，封口后拒绝前段新启动。新段仍用现有计数与文件锁；同授权跨run共用，改授权、复制到另一根、兄弟重复分叉及未知在途父段均拒绝。稳定目标的attempt/origin仍在原根共享，新授权不提供第四轮。后续追加必须接最新段，不能改初始limits。直接验证包含合法正例和上述反例；本次尚未将真实账本绑定新段，也未启动业务模型。完整CLI、收据采用和独立重开的新授权分派仍按[真实全链计划](../plans/frozen-source-real-e2e-unblocking.md)验收，不能用Store通过代替。
 
 **两个实际调用点。** 四kind继续汇入既有`OntologySingleEntryExecutor.executeUses`／`callUse`，仅新增带binding的重载。来源/身份/容量/已有终态/精确复用先核，真实`provider.generate`前reserve；成功或失败结果先保存，再确认finish。旧无binding入口保持历史行为，不用全局配置强迫默认Activity/Process改合同。纠正的第二调用点是`OntologyBusinessRefiner.call`：显式五参数execute重载使用同cohort，旧重载保持v1；物理attemptKey由既有Store从自身真实run、phase、taskKey和实际指纹生成，不接收调用方伪造run。新共享模式的input预算不得超过binding，历史无binding的400/6规则不变。新重载使用同cohort，并持有cohort与现有stable-record锁共同检查总额/在途/累计三次，复用原attempt/origin格式。不可变写入间崩溃时保守占用或明确拒绝，不调用Provider、不退款、不凭新plan获取第四次。历史三次账本仍是独立约束。
 
@@ -262,3 +276,50 @@ execution-config-v5冻结有效activityReading值及Step07实际输入编码/任
 Step07沿同一池保持单候选DRAFT→WRITE→RULE_REVIEW。新局部编号与WRITE约束只改变实际输入/Prompt/Schema/私有三阶段合同，见[Reconstructor](business-process-discovery/candidate-process-reconstructor.md)。目录/单次决策/归并仍各自pair或单次；没有新增业务去重模型、第四次写作或自动retry。完整候选失败仍按现有fatal停止新派发，不套用Activity单包失败继续策略。
 
 本轮真实模型调用0。后续执行先完成本次Activity范围的离线核对、正式CLI/scripted全链，再具名真实样例；用户看过样例并同意后才扩大全仓。旧批次/失败输出不改写。
+
+### 冻结授权段的执行恢复
+
+Store的`reopenOntologyReadingBudget`只恢复已存在的准确授权段，逐代核父账本、单后继封口、根路径、授权摘要和冻结来源/入口/数值，不在查询时新建段。`bindFrozenOntologyReadingBudget`保留历史普通身份的原绑定行为；非历史身份必须走上述已授权恢复。持久本体执行器的准备上下文核验、首轮派发和整理派发共用该入口，不能重新计算普通cohort后丢掉新授权身份。授权生成及新配置冻结仍由Runtime负责，目前该部分尚未完成真实派发验证。
+
+
+## Fresh Activity/Process shared reading budget
+
+Fresh Codex profiles declare `serviceTier: default` for normal speed or `serviceTier: fast` for
+authorized Fast runs. Both use the existing provided-materials provider with request and outcome
+observations. The normal route explicitly sets `service_tier="default"` and disables `fast_mode`.
+The saved runtime identity is `codex_subscription` for normal and `codex_subscription_fast`
+for Fast, with the configured model, effort and sandbox. Profiles without serviceTier retain
+their historical identity, normalized bytes and runtime factory.
+
+`sourceAnalysis.modelJobs.readingBudget` contains the exact existing `cohortId`,
+`sourceBasisSha256`, sorted original `entryIds`, `maxStarts`, and `maxConcurrency`.
+This campaign uses the already frozen 2,000/6 binding; these values are not universal framework limits.
+The fresh material's canonical selected-source basis must match. The budget's original entryIds remain exact; Activity packet scope is authenticated independently. The store
+reopens this binding in the same configured journal root. The immutable execution configuration
+saves the descriptor. It does not allocate new allowance. Every route selects the same single
+Codex provider. Configured global and provider caps cannot exceed the exact binding's concurrency
+limit. Fresh Activity/Process requires both the binding and an explicit tier. Both explicit tiers
+reject the legacy direct execution route.
+
+The thin admission adapter is inside `RunJournalStructuredProvider`, immediately around the
+actual client call. Completed journal replay makes no new reservation. Reservation rejection
+cannot call a client or fall back to an unpaid route. The existing store's monitor/file lock and
+admission events are shared with ontology; ontology's own starts remain accounted by its owner.
+Known ended success/failure releases concurrency; a structured proven no-start failure closes only
+the reservation's concurrency with its private proof. Reservations are not refunded. Unknown
+termination retains occupancy. Guard/replay, reservation, observed launch, and finish remain
+separate facts. No new ledger, retry engine or semantic validation is introduced.
+
+Direct deterministic verification and remaining build/test gates are recorded in
+[engineering progress](../../progress/java17-b1-b3-engineering.md).
+
+New explicit-fast ontology first-layer starts freeze a ceiling of six in the existing budget.
+Normal first-layer starts retain the old eight-slot default; frozen historical budgets reopen their
+saved ceiling. Runtime dispatch still obeys the configured per-run/provider cap.
+
+
+Saved first-layer execution passes its already authenticated orchestration budget into re-preparation.
+It uses `bindFrozenOntologyReadingBudget` with the exact saved cohort/source/entry IDs/limits;
+current CLI flags do not reconstruct a historical ceiling. This is necessary because execution
+Arguments do not repeat the original fast-start flag. The installed fake-Provider test first
+reproduced `FROZEN_REPREPARATION_DIFFERS` for a new frozen six-slot campaign before dispatch.

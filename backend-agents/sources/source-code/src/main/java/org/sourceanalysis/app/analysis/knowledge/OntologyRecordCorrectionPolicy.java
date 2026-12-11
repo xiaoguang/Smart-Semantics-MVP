@@ -26,6 +26,14 @@ public final class OntologyRecordCorrectionPolicy {
   public static final String VERSION_V2 = "ontology-record-correction-policy-v2";
   public static final String VERSION_V3 = "ontology-record-correction-policy-v3";
   public static final String VERSION_V5 = "ontology-record-correction-policy-v5";
+  static final String NATIVE_EXPRESSION_WITH_KNOWN_ISSUES =
+      "ontology-native-record-repair-with-expression-and-known-issues";
+  static final String NATIVE_LOCAL_CALL_STATE =
+      "ontology-native-record-repair-with-local-call-state";
+  static final String NATIVE_LOCAL_CALL_STATE_WITH_SOURCE_OPERAND =
+      "ontology-native-record-repair-with-local-call-state-and-source-operand";
+  static final List<String> LOCAL_CALL_STATES =
+      List.of("NOT_APPLICABLE", "CANDIDATE", "UNRESOLVED");
   private static final CanonicalJsonCodec CANONICAL = new CanonicalJsonCodec();
   private static final Set<String> TARGET_FIELDS =
       Set.of(
@@ -72,6 +80,639 @@ public final class OntologyRecordCorrectionPolicy {
     this.sourceBasisKey = requireText(sourceBasisKey, "source basis key");
     this.targets = List.copyOf(targets);
     if (this.targets.isEmpty()) throw invalid();
+  }
+
+  /** Finite permissions only. A parsed policy is not a Reader-issued source certificate. */
+  public static final class NativeRepairTarget {
+    private final ObjectNode wire;
+    private final List<String> allowed;
+    private final List<String> locked;
+    private final java.util.Map<String, ObjectNode> endpoints;
+
+    private NativeRepairTarget(ObjectNode wire, List<String> allowed, List<String> locked,
+        java.util.Map<String, ObjectNode> endpoints) {
+      this.wire = wire.deepCopy(); this.allowed = List.copyOf(allowed); this.locked = List.copyOf(locked);
+      this.endpoints = java.util.Map.copyOf(endpoints);
+    }
+
+    public ObjectNode toJson() { return wire.deepCopy(); }
+
+    /** Literal locations only, in already-authorized units. No business identity or support decision. */
+    com.fasterxml.jackson.databind.node.ArrayNode quoteLocations(ObjectNode current,String path,ObjectNode sources) {
+      if(current==null || !sha256(CANONICAL.encodeCanonical(current).copyToByteArray()).equals(text(wire,"currentPreimageSha256")))
+        throw new IllegalArgumentException("NATIVE_REPAIR_CURRENT_PREIMAGE_DRIFT");
+      if(!allowed.contains(path) || !path.matches(".*/evidence/[0-9]+") || !current.at(path).isObject())throw invalid();
+      String quote=current.at(path).path("quote").asText();var result=JsonNodeFactory.instance.arrayNode();
+      if(quote.isBlank())return result;
+      Set<String> seen=new HashSet<>();
+      for(JsonNode unit:wire.path("citationUnits")) {
+        int first=unit.path("startLine").asInt(),last=unit.path("endLine").asInt();
+        ObjectNode selection=JsonNodeFactory.instance.objectNode().put("unitRef",text((ObjectNode)unit,"unitRef")).put("startLine",first).put("endLine",last);
+        String body=citation(selection,sources).path("quote").asText();
+        for(boolean normalized:List.of(false,true)) {
+          String haystack=normalized?body.replace("\r\n","\n"):body,needle=normalized?quote.replace("\r\n","\n"):quote;
+          int at=haystack.indexOf(needle);
+          while(at>=0) {
+            int start=first,end;for(int i=0;i<at;i++)if(haystack.charAt(i)=='\n')start++;
+            end=start;for(int i=0;i<needle.length();i++)if(needle.charAt(i)=='\n')end++;
+            if(end<=last && seen.add(text((ObjectNode)unit,"unitRef")+":"+start+":"+end))result.addObject().put("unitRef",text((ObjectNode)unit,"unitRef"))
+                .put("startLine",start).put("endLine",end).put("unitStartLine",first).put("unitEndLine",last);
+            at=haystack.indexOf(needle,at+1);
+          }
+        }
+      }
+      return result;
+    }
+
+    /** Applies only the named leaves to a bounded record, never a publication or an ancestor tree. */
+    public ObjectNode apply(ObjectNode current, ObjectNode changes) {
+      return applyWithSources(current, changes, null);
+    }
+
+    public ObjectNode applyWithSources(ObjectNode current, ObjectNode changes, ObjectNode sources) {
+      if (current == null || changes == null || changes.isEmpty()
+          || !sha256(CANONICAL.encodeCanonical(current).copyToByteArray()).equals(text(wire, "currentPreimageSha256")))
+        throw new IllegalArgumentException("NATIVE_REPAIR_CURRENT_PREIMAGE_DRIFT");
+      ObjectNode after = current.deepCopy();
+      if (nativeLocalCallStateRepair(wire)
+          && (!"KNOWN".equals(current.at("/family/state").asText())
+              || !"UI_CURRENT".equals(current.at("/family/value").asText())
+              || !current.path("callState").isTextual()
+              || !Set.of("CONFIRMED_DIRECT", "CONFIRMED_INDIRECT")
+                  .contains(current.path("callState").asText())))
+        throw new IllegalArgumentException("NATIVE_REPAIR_LOCAL_CALL_STATE_PREIMAGE_INVALID");
+      var fields = changes.fields();
+      while (fields.hasNext()) {
+        var change = fields.next(); String path = change.getKey(); JsonNode replacement = change.getValue();
+        if (!allowed.contains(path)) throw new IllegalArgumentException("NATIVE_REPAIR_FIELD_NOT_ALLOWED");
+        if (nativeLocalCallStateRepair(wire) && "/callState".equals(path)) {
+          if (!replacement.isTextual() || !LOCAL_CALL_STATES.contains(replacement.asText()))
+            throw new IllegalArgumentException("NATIVE_REPAIR_LOCAL_CALL_STATE_INVALID");
+        } else if (sourceDirectionRepair(wire) && "/direction".equals(path)) {
+          if (!replacement.isTextual()
+              || !Set.of("FIRST_TO_SECOND", "SECOND_TO_FIRST").contains(replacement.asText()))
+            throw new IllegalArgumentException("NATIVE_REPAIR_DIRECTION_INVALID");
+          OntologyNativeReadingHandoff.projectSourceDirectionEndpoints(object(wire, "sourceDirectionContext"), current);
+        } else if (Set.of("/fromEntityRef", "/toEntityRef").contains(path)) {
+          if (!replacement.isTextual() || !endpoints.containsKey(replacement.asText()) || !current.at(path).isObject())
+            throw new IllegalArgumentException("NATIVE_REPAIR_ENDPOINT_OUTSIDE_MENU");
+          replacement = endpoints.get(replacement.asText()).deepCopy();
+        } else if (nativeOperandPath(text(wire, "category"), path, false) && wire.has("sourceOperandPaths")) {
+          if (nativeExpressionOperandRepair(wire))
+            nativeOperandSlot(text(wire, "category"), current, path);
+          if(!current.at(path).isObject() || !"MEASURE".equals(current.at(path+"/kind").asText()) || !replacement.isObject())
+            throw new IllegalArgumentException("NATIVE_REPAIR_SOURCE_OPERAND_INVALID");
+          ObjectNode choice=(ObjectNode)replacement;
+          if("MEASURE".equals(choice.path("kind").asText())) {
+            requireFields(choice,Set.of("kind","recordRef"));JsonNode ref=null;
+            for(JsonNode candidate:wire.path("operandCandidates"))if(path.equals(candidate.path("fieldPath").asText())
+                && text(choice,"recordRef").equals(candidate.path("recordRef").asText()))ref=candidate.path("nativeRef");
+            if(ref==null)throw new IllegalArgumentException("NATIVE_REPAIR_OPERAND_OUTSIDE_MENU");
+            if(nativeExpressionOperandRepair(wire)
+                && text(wire,"originalTaskKey").equals(ref.path("taskRef").asText())
+                && text(wire,"category").equals(ref.path("category").asText())
+                && text(wire,"recordPath").equals(ref.path("path").asText()))
+              throw new IllegalArgumentException("NATIVE_REPAIR_SELF_REFERENCE");
+            ObjectNode operand=JsonNodeFactory.instance.objectNode().put("kind","MEASURE");operand.set("ref",ref.deepCopy());replacement=operand;
+          } else {
+            requireFields(choice,Set.of("kind","expression","unitRef","startLine","endLine"));
+            if(!"SOURCE_EXPRESSION".equals(text(choice,"kind")))throw new IllegalArgumentException("NATIVE_REPAIR_SOURCE_OPERAND_INVALID");
+            ObjectNode locator=choice.deepCopy();locator.remove(List.of("kind","expression"));
+            String expression=strictText(choice,"expression");ObjectNode source=citation(locator,sources);
+            if(expression.length()>512 || !source.path("quote").asText().contains(expression))throw new IllegalArgumentException("NATIVE_REPAIR_OPERAND_NOT_IN_SOURCE");
+            String expressionField=Set.of("ontology-native-record-repair-with-source-expressions",NATIVE_EXPRESSION_WITH_KNOWN_ISSUES,
+                NATIVE_LOCAL_CALL_STATE_WITH_SOURCE_OPERAND)
+                .contains(wire.path("schemaVersion").asText())?"expression":"value";
+            replacement=JsonNodeFactory.instance.objectNode().put("kind","LITERAL").put(expressionField,expression);
+          }
+        } else if (path.matches("/formula/operands/[0-9]+/ref")) {
+          JsonNode selected=null;
+          for(JsonNode candidate:wire.path("operandCandidates"))
+            if(path.equals(candidate.path("fieldPath").asText()) && replacement.isTextual()
+                && replacement.asText().equals(candidate.path("recordRef").asText()))selected=candidate.path("nativeRef");
+          String parent=path.substring(0,path.length()-4);
+          if(selected==null || !current.at(path).isObject() || !"MEASURE".equals(current.at(parent+"/kind").asText()))
+            throw new IllegalArgumentException("NATIVE_REPAIR_OPERAND_OUTSIDE_MENU");
+          replacement=selected;
+        } else if (path.matches(".*/evidence/[0-9]+")) {
+          if (!replacement.isObject() || !current.at(path).isObject()) throw new IllegalArgumentException("NATIVE_REPAIR_CITATION_SLOT_INVALID");
+          replacement = citation((ObjectNode) replacement, sources);
+        } else if (nativeSummaryRepair(wire)
+            && Set.of("/valueSummary/state","/valueSummary/gaps").contains(path)) {
+          if(path.endsWith("/state")) {
+            if(!replacement.isTextual() || !Set.of("COMPLETE","PARTIAL","UNRESOLVED").contains(replacement.asText()))
+              throw new IllegalArgumentException("NATIVE_REPAIR_SUMMARY_STATE_INVALID");
+          } else {
+            if(!replacement.isArray() || !current.at(path).isArray())throw new IllegalArgumentException("NATIVE_REPAIR_SUMMARY_GAPS_INVALID");
+            for(JsonNode gap:replacement)if(!gap.isTextual() || gap.asText().isBlank())throw new IllegalArgumentException("NATIVE_REPAIR_SUMMARY_GAPS_INVALID");
+          }
+        } else if (!replacement.isTextual() || !current.at(path).isTextual()) {
+          throw new IllegalArgumentException("NATIVE_REPAIR_LEAF_TYPE_INVALID");
+        }
+        com.fasterxml.jackson.core.JsonPointer pointer = com.fasterxml.jackson.core.JsonPointer.compile(path);
+        JsonNode parent = after.at(pointer.head()); String leaf = pointer.last().getMatchingProperty();
+        if (parent instanceof ObjectNode object && object.has(leaf)) object.set(leaf, replacement.deepCopy());
+        else if (parent instanceof ArrayNode array && pointer.last().mayMatchElement()
+            && pointer.last().getMatchingIndex() >= 0 && pointer.last().getMatchingIndex() < array.size())
+          array.set(pointer.last().getMatchingIndex(), replacement.deepCopy());
+        else throw new IllegalArgumentException("NATIVE_REPAIR_TARGET_MISSING");
+      }
+      for (String path : locked)
+        if (!current.at(path).equals(after.at(path))) throw new IllegalArgumentException("NATIVE_REPAIR_LOCKED_FIELD_CHANGED");
+      return after;
+    }
+
+    private ObjectNode citation(ObjectNode locator, ObjectNode sources) {
+      requireFields(locator, Set.of("unitRef", "startLine", "endLine"));
+      if (sources == null || !locator.path("startLine").isIntegralNumber() || !locator.path("startLine").canConvertToInt()
+          || !locator.path("endLine").isIntegralNumber() || !locator.path("endLine").canConvertToInt())
+        throw new IllegalArgumentException("NATIVE_REPAIR_CITATION_SOURCE_REQUIRED");
+      ObjectNode declared = null, actual = null; String unit = text(locator, "unitRef");
+      for (JsonNode row : wire.path("citationUnits")) if (unit.equals(row.path("unitRef").asText())) declared = (ObjectNode) row;
+      for (JsonNode row : sources.path("codeUnits")) if (unit.equals(row.path("unitRef").asText())) {
+        if (actual != null || !(row instanceof ObjectNode value)) throw invalid(); actual = value;
+      }
+      if (declared == null || actual == null) throw new IllegalArgumentException("NATIVE_REPAIR_CITATION_OUTSIDE_MENU");
+      for (String field : List.of("sourceRef", "startLine", "endLine")) if (!declared.path(field).equals(actual.path(field)))
+        throw new IllegalArgumentException("NATIVE_REPAIR_CITATION_UNIT_DRIFT");
+      String body = null;
+      for (JsonNode row : sources.path("sourceUnits")) if (text(declared, "sourceRef").equals(row.path("sourceRef").asText())) {
+        if (body != null || !row.path("text").isTextual()) throw invalid(); body = row.path("text").asText();
+      }
+      if (body == null || !sha256(body.getBytes(StandardCharsets.UTF_8)).equals(text(declared, "bodySha256")))
+        throw new IllegalArgumentException("NATIVE_REPAIR_CITATION_BODY_DRIFT");
+      int first = locator.path("startLine").intValue(), last = locator.path("endLine").intValue(); String[] lines = body.split("\n", -1);
+      if (first < declared.path("startLine").intValue() || last > declared.path("endLine").intValue()
+          || last < first || first < 1 || last > lines.length) throw new IllegalArgumentException("NATIVE_REPAIR_CITATION_RANGE_INVALID");
+      String quote = String.join("\n", java.util.Arrays.copyOfRange(lines, first - 1, last));
+      if (quote.isBlank()) throw new IllegalArgumentException("NATIVE_REPAIR_CITATION_EMPTY");
+      return JsonNodeFactory.instance.objectNode().put("sourceRef", text(declared, "sourceRef"))
+          .put("quote", quote)
+          .put("contextBefore", "").put("contextAfter", "");
+    }
+  }
+
+  /** Finite set permissions; parsing this object is not a source or semantic certificate. */
+  public static final class NativeRelationSetTarget {
+    private final ObjectNode wire;
+    private final NativeRepairTarget base;
+    private NativeRelationSetTarget(ObjectNode wire, NativeRepairTarget base) {this.wire=wire.deepCopy();this.base=base;}
+    public ObjectNode toJson(){return wire.deepCopy();}
+    public ObjectNode basePolicy(){return object(wire,"baseRepairPolicy").deepCopy();}
+    public String recordRef(){return text(base.wire,"recordRef");}
+    public String stableIdentity(){return text(base.wire,"stableIdentity");}
+    public boolean programLocatedUnits(){return Set.of("ontology-native-relation-set-policy-with-program-located-units","ontology-native-relation-set-policy-with-shared-source-quotes").contains(wire.path("schemaVersion").asText());}
+    public boolean sharesSourceQuotes(){return "ontology-native-relation-set-policy-with-shared-source-quotes".equals(wire.path("schemaVersion").asText());}
+
+    /** Literal navigation inside one frozen source alias; never a semantic or whole-object acceptance. */
+    public ArrayNode locateContextQuote(String unitRef,String quote,ObjectNode sources) {
+      JsonNode selected=null;for(JsonNode unit:base.wire.path("citationUnits"))if(unitRef.equals(unit.path("unitRef").asText())) {
+        if(selected!=null)throw invalid();selected=unit;
+      }
+      if(selected==null)throw new IllegalArgumentException("RELATION_SET_CONTEXT_SOURCE_OUTSIDE_MENU");
+      ObjectNode range=JsonNodeFactory.instance.objectNode().put("unitRef",unitRef).put("startLine",selected.path("startLine").asInt()).put("endLine",selected.path("endLine").asInt());
+      ObjectNode full=base.citation(range,sources);ArrayNode found=JsonNodeFactory.instance.arrayNode();
+      if(quote==null||quote.isBlank())return found;
+      String body=full.path("quote").asText().replace("\r\n","\n"),needle=quote.replace("\r\n","\n");
+      for(int at=body.indexOf(needle);at>=0;at=body.indexOf(needle,at+1)) {
+        int first=range.path("startLine").asInt();for(int i=0;i<at;i++)if(body.charAt(i)=='\n')first++;
+        int last=first;for(int i=0;i<needle.length();i++)if(needle.charAt(i)=='\n')last++;
+        if(last<=range.path("endLine").asInt())found.addObject().put("unitRef",unitRef).put("sourceRef",full.path("sourceRef").asText())
+            .put("startLine",first).put("endLine",last).put("semanticAcceptance","NOT_ESTABLISHED_BY_LOCATION");
+      }
+      return found;
+    }
+
+    /** One bounded index and one digest per provided body, not repeated whole-material copies. */
+    public void verifyMaterialSources(ObjectNode material) {
+      java.util.Map<String,JsonNode> units=new java.util.HashMap<>(),bodies=new java.util.HashMap<>();
+      java.util.Map<String,String> digests=new java.util.HashMap<>();java.util.Map<String,Integer> lines=new java.util.HashMap<>();
+      for(JsonNode source:material.path("sourceUnits"))if(bodies.putIfAbsent(source.path("sourceRef").asText(),source)!=null)throw invalid();
+      for(JsonNode unit:material.path("codeUnits"))if(units.putIfAbsent(unit.path("unitRef").asText(),unit)!=null)throw invalid();
+      for(JsonNode declared:base.wire.path("citationUnits")) {
+        JsonNode unit=units.get(declared.path("unitRef").asText());String ref=declared.path("sourceRef").asText();JsonNode body=bodies.get(ref);
+        if(unit==null||body==null||!body.path("text").isTextual()||!unit.path("sourceRef").equals(declared.path("sourceRef"))||!unit.path("startLine").equals(declared.path("startLine"))||!unit.path("endLine").equals(declared.path("endLine")))throw new IllegalArgumentException("RELATION_SET_SOURCE_UNIT_DRIFT");
+        String actual=digests.computeIfAbsent(ref,k->sha256(body.path("text").asText().getBytes(StandardCharsets.UTF_8)));
+        int count=lines.computeIfAbsent(ref,k->{String s=body.path("text").asText();int n=1;for(int i=0;i<s.length();i++)if(s.charAt(i)=='\n')n++;return n;});
+        if(!actual.equals(declared.path("bodySha256").asText())||declared.path("startLine").asInt()<1||declared.path("endLine").asInt()>count)throw new IllegalArgumentException("RELATION_SET_SOURCE_BODY_DRIFT");
+      }
+    }
+
+    /** Source locations come from the original frozen menu; no file is selected by name. */
+    public ObjectNode materialize(ObjectNode current,ObjectNode proposal,ObjectNode sources) {
+      if(!sha256(CANONICAL.encodeCanonical(current).copyToByteArray()).equals(text(base.wire,"currentPreimageSha256")))
+        throw new IllegalArgumentException("RELATION_SET_PREIMAGE_DRIFT");
+      if(!wire.path("inboundReferences").isEmpty())throw new IllegalArgumentException("RELATION_SET_INBOUND_AUTHORITY_REQUIRED");
+      ObjectNode answers=object(proposal,"questionAnswers");if(answers.size()!=1)throw invalid();
+      ObjectNode answer=(ObjectNode)answers.elements().next();if(!"PROPOSE".equals(answer.path("outcome").asText()))throw invalid();
+      ObjectNode result=JsonNodeFactory.instance.objectNode().put("schemaVersion","ontology-current-relation-set")
+          .put("originalRecordRef",recordRef()).put("beforeSha256",text(base.wire,"currentPreimageSha256"));
+      result.set("originalValue",current.deepCopy());
+      ObjectNode retained=result.putObject("retainedOriginalFacets");
+      for(String field:List.of("optional","cardinality"))if(current.has(field))retained.set(field,current.path(field).deepCopy());
+      result.put("retainedOriginalFacetDisposition","NOT_TRANSFERRED_TO_NEW_RELATIONS");
+      ArrayNode relations=result.putArray("relations"), facets=result.putArray("facets"),reused=result.putArray("reusedRelations");
+      ObjectNode pool=result.putObject("evidencePool");
+      java.util.Map<String,ObjectNode> facts=new java.util.LinkedHashMap<>();Set<String> keys=new HashSet<>();
+      String proposalSha=sha256(CANONICAL.encodeCanonical(proposal).copyToByteArray());
+      for(JsonNode atom:OntologyRefinementMaterial.scopedLiveAtoms(proposal)) {
+        ObjectNode item=object((ObjectNode)atom,"value");
+        if("REUSE_EXISTING".equals(item.path("mode").asText())) {
+          String ref=text(item,"existingItemRef");ObjectNode snapshot=null;
+          for(JsonNode saved:wire.path("acceptedItems"))if(ref.equals(saved.path("itemRef").asText())) {if(snapshot!=null)throw invalid();snapshot=(ObjectNode)saved;}
+          if(snapshot==null||!keys.add(ref))throw new IllegalArgumentException("RELATION_SET_REUSE_OUTSIDE_AUTHORITY");
+          reused.add(snapshot.deepCopy());continue;
+        }
+        ObjectNode statement=object(item,"statement");if(!recordRef().equals(statement.path("targetRef").asText()))throw invalid();
+        if(!Set.of("RELATION_FACT","RELATION_FACET").contains(statement.path("kind").asText()))throw invalid();
+        String key=text(statement,"localKey");if(!key.matches("[A-Za-z][A-Za-z0-9_-]{0,31}")||!keys.add(key))throw new IllegalArgumentException("RELATION_SET_LOCAL_KEY_INVALID");
+        if(!"RELATION_FACT".equals(statement.path("kind").asText()))continue;
+        ObjectNode from=base.endpoints.get(statement.path("fromRef").asText()),to=base.endpoints.get(statement.path("toRef").asText());
+        if(from==null||to==null)throw new IllegalArgumentException("RELATION_SET_ENDPOINT_OUTSIDE_MENU");
+        if(statement.path("scopeRefs").isEmpty())throw invalid();
+        for(JsonNode scope:statement.path("scopeRefs"))if(!contains(wire.path("scopeRefs"),scope.asText()))throw invalid();
+        String id="derived-relation:"+sha256(CANONICAL.encodeCanonical(atom.path("atomRef")).copyToByteArray());
+        ObjectNode row=relations.addObject().put("recordRef",id).put("localKey",key).put("proposalAtomRef",atom.path("atomRef").asText());
+        String owner=sha256(CANONICAL.encodeCanonical(JsonNodeFactory.instance.arrayNode().add(stableIdentity()).add(proposalSha)).copyToByteArray());
+        row.putObject("definitionRef").put("taskRef","derived-relation-definitions:"+owner).put("category","relations").put("path","/relations/"+key);
+        ObjectNode definition=row.putObject("definition").put("schemaVersion","ontology-reviewed-derived-relation-definition");
+        for(String field:List.of("businessName","meaning","relationKind","scope","mechanism","nature","limitations","scopeRefs"))definition.set(field,statement.path(field).deepCopy());
+        for(String field:List.of("businessName","meaning","scope","mechanism","nature"))if(!definition.path(field).isTextual()||definition.path(field).asText().isBlank())throw invalid();
+        definition.put("fromRef",statement.path("fromRef").asText()).put("toRef",statement.path("toRef").asText());
+        definition.set("fromEntityRef",from.deepCopy());definition.set("toEntityRef",to.deepCopy());
+        definition.set("evidence",evidence(statement.path("evidence"),sources,pool,true));
+        ObjectNode carrier=object(statement,"carrier").deepCopy();
+        boolean known="KNOWN".equals(carrier.path("state").asText());
+        if(known&&(carrier.path("expression").asText().isBlank()||carrier.path("scopeExpression").asText().isBlank())
+            ||!known&&(!"UNKNOWN".equals(carrier.path("state").asText())||carrier.path("reason").asText().isBlank()))throw invalid();
+        carrier.set("evidence",evidence(carrier.path("evidence"),sources,pool,known));definition.set("carrier",carrier);
+        definition.putObject("facetReviewStates").put("cardinality","NOT_REVIEWED_FOR_THIS_RELATION").put("optional","NOT_REVIEWED_FOR_THIS_RELATION");
+        for(String field:List.of("connections","constraints","conditions","actions","results","jointFacetRefs"))definition.putArray(field);
+        facts.put(key,row);
+      }
+      if(relations.isEmpty()&&reused.isEmpty())throw new IllegalArgumentException("RELATION_SET_NO_RELATIONS");
+      for(JsonNode atom:OntologyRefinementMaterial.scopedLiveAtoms(proposal)) {
+        JsonNode raw=atom.at("/value/statement");if(!"RELATION_FACET".equals(raw.path("kind").asText()))continue;
+        ObjectNode statement=(ObjectNode)raw;String facet=text(statement,"facet"),scopeKind=text(statement,"scopeKind");
+        if(!Set.of("CONNECTION","CONSTRAINT","CONDITION","ACTION","RESULT").contains(facet))throw invalid();
+        Set<String> owners=new java.util.LinkedHashSet<>();for(JsonNode key:statement.path("ownerKeys"))if(!owners.add(key.asText())||!facts.containsKey(key.asText()))throw new IllegalArgumentException("RELATION_SET_FACET_OWNER_INVALID");
+        if(owners.isEmpty()||"PER_RELATION".equals(scopeKind)&&owners.size()!=1||!Set.of("PER_RELATION","RELATION_SET").contains(scopeKind))throw invalid();
+        for(JsonNode operation:statement.path("operationRefs"))if(!contains(wire.path("operationRefs"),operation.asText()))throw new IllegalArgumentException("RELATION_SET_OPERATION_OUTSIDE_MENU");
+        if(Set.of("CONDITION","ACTION","RESULT").contains(facet)&&statement.path("operationRefs").isEmpty())throw new IllegalArgumentException("RELATION_SET_OPERATION_REQUIRED");
+        if("CONNECTION".equals(facet)&&statement.path("connections").isEmpty())throw invalid();
+        ObjectNode row=statement.deepCopy().put("facetRef","derived-relation-facet:"+sha256(CANONICAL.encodeCanonical(atom.path("atomRef")).copyToByteArray()));
+        row.set("evidence",evidence(statement.path("evidence"),sources,pool,true));ArrayNode ownerRefs=row.putArray("ownerRefs");
+        String bucket=switch(facet){case "CONNECTION"->"connections";case "CONSTRAINT"->"constraints";case "CONDITION"->"conditions";case "ACTION"->"actions";default->"results";};
+        for(String key:owners){ObjectNode owner=facts.get(key);ownerRefs.add(owner.path("recordRef"));ObjectNode definition=object(owner,"definition");
+          definition.withArray("RELATION_SET".equals(scopeKind)?"jointFacetRefs":bucket).add(row.path("facetRef"));}
+        facets.add(row);
+      }
+      ObjectNode coverage=object(answer,"originalCoverage");Set<String> expected=new HashSet<>();current.fieldNames().forEachRemaining(k->{if(!Set.of("optional","cardinality").contains(k))expected.add("/"+k);});
+      Set<String> actual=new HashSet<>();coverage.fieldNames().forEachRemaining(actual::add);if(!expected.equals(actual))throw new IllegalArgumentException("RELATION_SET_COVERAGE_FIELDS_DIFFER");
+      for(String path:expected){ObjectNode disposition=object(coverage,path);String kind=text(disposition,"disposition");
+        for(JsonNode key:disposition.path("statementKeys"))if(!keys.contains(key.asText()))throw new IllegalArgumentException("RELATION_SET_COVERAGE_TARGET_MISSING");
+        if("RETAINED_UNRESOLVED".equals(kind)) {if(!programLocatedUnits()&&!"/limitations".equals(path)&&!("/conditions".equals(path)&&current.path("conditions").isEmpty()))throw new IllegalArgumentException("RELATION_SET_REQUIRED_CLAIM_UNRESOLVED");}
+        else if(!Set.of("MAPPED","CORRECTED_WITH_EVIDENCE").contains(kind)||disposition.path("statementKeys").isEmpty())throw invalid();
+      }
+      result.set("originalCoverage",coverage.deepCopy());return result;
+    }
+
+    /** Select only the subgraph explicitly checked under its own contract; never rewrite the proposal. */
+    public ObjectNode materializeReviewed(ObjectNode current,ObjectNode proposal,ObjectNode sources,ObjectNode review) {
+      JsonNode whole=review.path("replacementReview");
+      if(!"INDEPENDENTLY_ACCEPTED_SUBGRAPH".equals(whole.path("subject").asText())
+          ||!"ACCEPT".equals(whole.path("decision").asText())||!whole.path("remainingIssues").isArray()
+          ||!whole.path("remainingIssues").isEmpty())throw new IllegalArgumentException("RELATION_SET_SUBGRAPH_REVIEW_REQUIRED");
+      for(JsonNode unanswered:review.path("unansweredRequirements"))if(!unanswered.isArray()||!unanswered.isEmpty())
+        throw new IllegalArgumentException("RELATION_SET_SUBGRAPH_REVIEW_INCOMPLETE");
+      ObjectNode all=materialize(current,proposal,sources),verdicts=object(review,"atomicReviews");
+      java.util.Map<String,JsonNode> statements=new java.util.LinkedHashMap<>();
+      Set<String> accepted=new java.util.LinkedHashSet<>(),acceptedFacts=new java.util.LinkedHashSet<>(),expectedAtoms=new HashSet<>();
+      ArrayNode isolated=JsonNodeFactory.instance.arrayNode();
+      for(JsonNode atom:OntologyRefinementMaterial.scopedLiveAtoms(proposal)) {
+        String atomRef=text((ObjectNode)atom,"atomRef"),reviewKey=relationSetReviewKey(review,atom);expectedAtoms.add(reviewKey);
+        JsonNode value=atom.path("value"),statement=value.path("statement");
+        boolean reuse="REUSE_EXISTING".equals(value.path("mode").asText());
+        String key=reuse?value.path("existingItemRef").asText():statement.path("localKey").asText();
+        if(key.isBlank()||statements.putIfAbsent(key,reuse?value:statement)!=null)throw invalid();
+        JsonNode verdict=verdicts.path(reviewKey);String decision=verdict.path("decision").asText();
+        if(!Set.of("ACCEPT","REJECT","NEEDS_SOURCE").contains(decision)||!verdict.path("reason").isTextual())
+          throw new IllegalArgumentException("RELATION_SET_SUBGRAPH_REVIEW_INCOMPLETE");
+        if("ACCEPT".equals(decision)) {
+          accepted.add(key);if(reuse||"RELATION_FACT".equals(statement.path("kind").asText()))acceptedFacts.add(key);
+        } else isolated.addObject().put("localKey",key).put("atomRef",atomRef).put("decision",decision).put("reason",verdict.path("reason").asText());
+      }
+      Set<String> actualAtoms=new HashSet<>();verdicts.fieldNames().forEachRemaining(actualAtoms::add);
+      if(!expectedAtoms.equals(actualAtoms)||acceptedFacts.isEmpty())throw new IllegalArgumentException("RELATION_SET_SUBGRAPH_REVIEW_INCOMPLETE");
+      for(String key:accepted) {
+        JsonNode statement=statements.get(key);
+        if("RELATION_FACET".equals(statement.path("kind").asText()))for(JsonNode owner:statement.path("ownerKeys"))
+          if(!acceptedFacts.contains(owner.asText()))throw new IllegalArgumentException("RELATION_SET_SUBGRAPH_OWNER_NOT_ACCEPTED");
+        if("RELATION_FACT".equals(statement.path("kind").asText())) {
+          JsonNode roles=review.path("relationReviews").path(key);
+          for(String field:List.of("endpoints","fieldDirection","conditions","evidenceSupport"))
+            if(!"ACCEPT".equals(roles.path(field).asText())&&!("fieldDirection".equals(field)
+                &&!"REFERENCE".equals(statement.path("relationKind").asText())&&"NOT_APPLICABLE".equals(roles.path(field).asText())))
+              throw new IllegalArgumentException("RELATION_SET_SUBGRAPH_RELATION_NOT_ACCEPTED");
+        }
+      }
+      ObjectNode coverage=object(all,"originalCoverage"),reviewed=object(review,"coverageReviews");
+      Set<String> fields=new HashSet<>(),reviewedFields=new HashSet<>();coverage.fieldNames().forEachRemaining(fields::add);reviewed.fieldNames().forEachRemaining(reviewedFields::add);
+      if(!fields.equals(reviewedFields))throw new IllegalArgumentException("RELATION_SET_SUBGRAPH_COVERAGE_FIELDS_DIFFER");
+      for(String field:fields) {
+        JsonNode source=coverage.path(field),checked=reviewed.path(field),keys=checked.path("acceptedStatementKeys");
+        if(!"ACCEPT".equals(checked.path("decision").asText())||!checked.path("reason").isTextual()||!keys.isArray())
+          throw new IllegalArgumentException("RELATION_SET_SUBGRAPH_COVERAGE_NOT_ACCEPTED");
+        Set<String> seen=new HashSet<>();for(JsonNode key:keys)if(!key.isTextual()||!seen.add(key.asText())
+            ||!accepted.contains(key.asText())||!contains(source.path("statementKeys"),key.asText()))
+          throw new IllegalArgumentException("RELATION_SET_SUBGRAPH_COVERAGE_TARGET_NOT_ACCEPTED");
+        JsonNode old=current.at(field);boolean empty=old.isContainerNode()&&old.isEmpty();
+        boolean retained="RETAINED_UNRESOLVED".equals(source.path("disposition").asText())&&Set.of("/nature","/limitations").contains(field);
+        if(keys.isEmpty()&&(Set.of("/fromEntityRef","/toEntityRef","/carrier","/meaning","/relationKind","/mechanism","/evidence","/businessName").contains(field)||!empty&&!retained))
+          throw new IllegalArgumentException("RELATION_SET_SUBGRAPH_COVERAGE_REQUIRED");
+      }
+      ObjectNode result=all.deepCopy();ArrayNode relations=result.putArray("relations"),facets=result.putArray("facets"),reused=result.putArray("reusedRelations");
+      Set<String> facetRefs=new HashSet<>();for(JsonNode facet:all.path("facets"))if(accepted.contains(facet.path("localKey").asText())) {facets.add(facet.deepCopy());facetRefs.add(facet.path("facetRef").asText());}
+      for(JsonNode value:all.path("relations"))if(accepted.contains(value.path("localKey").asText())) {
+        ObjectNode row=(ObjectNode)value.deepCopy(),definition=object(row,"definition");
+        for(String bucket:List.of("connections","constraints","conditions","actions","results","jointFacetRefs")) {
+          JsonNode old=definition.path(bucket);ArrayNode kept=definition.putArray(bucket);for(JsonNode ref:old)if(facetRefs.contains(ref.asText()))kept.add(ref.deepCopy());
+        }
+        relations.add(row);
+      }
+      for(JsonNode row:all.path("reusedRelations"))if(accepted.contains(row.path("itemRef").asText()))reused.add(row.deepCopy());
+      result.set("reviewedCoverage",reviewed.deepCopy());result.set("isolatedItems",isolated);
+      result.put("reviewedSubject","INDEPENDENTLY_ACCEPTED_SUBGRAPH").put("proposalSha256",sha256(CANONICAL.encodeCanonical(proposal).copyToByteArray()))
+          .put("reviewSha256",sha256(CANONICAL.encodeCanonical(review).copyToByteArray()));
+      return result;
+    }
+
+    private ArrayNode evidence(JsonNode citations,ObjectNode sources,ObjectNode pool,boolean required) {
+      if(!citations.isArray()||required&&citations.isEmpty())throw new IllegalArgumentException("RELATION_SET_EVIDENCE_MISSING");
+      ArrayNode refs=JsonNodeFactory.instance.arrayNode();Set<String> seen=new HashSet<>();
+      for(JsonNode raw:citations){ObjectNode location=(ObjectNode)raw;
+        if(programLocatedUnits()) {
+          requireFields(location,Set.of("unitRef"));String selected=text(location,"unitRef");JsonNode registered=null;
+          for(JsonNode unit:base.wire.path("citationUnits"))if(selected.equals(unit.path("unitRef").asText())){if(registered!=null)throw invalid();registered=unit;}
+          if(registered==null)throw invalid();location=JsonNodeFactory.instance.objectNode().put("unitRef",selected).put("startLine",registered.path("startLine").asInt()).put("endLine",registered.path("endLine").asInt());
+        }
+        ObjectNode quote=base.citation(location,sources);String key="relation-evidence:"+sha256(CANONICAL.encodeCanonical(location).copyToByteArray());
+        ObjectNode entry=quote.deepCopy();entry.set("location",location.deepCopy());JsonNode prior=pool.path(key);if(!prior.isMissingNode()&&!prior.equals(entry))throw invalid();pool.set(key,entry);
+        if(seen.add(key))refs.addObject().put("evidenceRef",key);}
+      return refs;
+    }
+    private boolean contains(JsonNode values,String value){for(JsonNode item:values)if(item.isTextual()&&value.equals(item.asText()))return true;return false;}
+  }
+
+  /** One exact local namespace already present in the answer; never a business-name lookup. */
+  public static String relationSetReviewKey(ObjectNode review,JsonNode atom) {
+    if(!"ontology-native-relation-set-check-by-local-claim".equals(review.path("schemaVersion").asText()))return text((ObjectNode)atom,"atomRef");
+    JsonNode value=atom.path("value");String key="REUSE_EXISTING".equals(value.path("mode").asText())
+        ?value.path("existingItemRef").asText():value.at("/statement/localKey").asText();
+    if(key.isBlank())throw new IllegalArgumentException("RELATION_SET_LOCAL_REVIEW_KEY_REQUIRED");return key;
+  }
+
+  public static NativeRelationSetTarget reopenNativeRelationSet(ObjectNode wire) {
+    requireFields(wire,Set.of("schemaVersion","baseRepairPolicy","parentCatalogSha256","operationRefs","scopeRefs","acceptedItems","inboundReferences"));
+    if(!Set.of("ontology-native-relation-set-repair-policy","ontology-native-relation-set-policy-with-program-located-units","ontology-native-relation-set-policy-with-shared-source-quotes").contains(text(wire,"schemaVersion")))throw invalid();hash(text(wire,"parentCatalogSha256"));
+    NativeRepairTarget base=reopenNativeRepair(object(wire,"baseRepairPolicy"));if(!"relations".equals(base.wire.path("category").asText()))throw invalid();
+    for(String field:List.of("operationRefs","scopeRefs","acceptedItems","inboundReferences"))if(!wire.path(field).isArray())throw invalid();
+    for(String field:List.of("operationRefs","scopeRefs")){Set<String> values=new HashSet<>();for(JsonNode value:wire.path(field))if(!value.isTextual()||value.asText().isBlank()||!values.add(value.asText()))throw invalid();}
+    if(wire.path("scopeRefs").isEmpty()||!base.wire.path("citationUnits").isArray()||base.wire.path("citationUnits").isEmpty())throw invalid();
+    return new NativeRelationSetTarget(wire,base);
+  }
+
+  /** New native identity: a first correction may legitimately have original == current. */
+  public static final class NativeTypeTarget {
+    private final ObjectNode wire;
+    private NativeTypeTarget(ObjectNode wire) { this.wire = wire.deepCopy(); }
+    public ObjectNode toJson() { return wire.deepCopy(); }
+    public void verifyCurrent(ObjectNode current) {
+      if (current == null || !sha256(CANONICAL.encodeCanonical(current).copyToByteArray()).equals(text(wire, "currentPreimageSha256")))
+        throw new IllegalArgumentException("NATIVE_TYPE_CURRENT_PREIMAGE_DRIFT");
+    }
+    /** A derived namespace, not a claim that the type was present in an old raw response. */
+    public ObjectNode definitionAddress(String localKey) {
+      if (localKey == null || !localKey.matches("[A-Za-z][A-Za-z0-9_-]{0,31}")) throw invalid();
+      String owner = sha256(CANONICAL.encodeCanonical(JsonNodeFactory.instance.arrayNode()
+          .add(text(wire, "sourceBasisKey")).add(text(wire, "recordRef"))).copyToByteArray());
+      String id = sha256(CANONICAL.encodeCanonical(JsonNodeFactory.instance.arrayNode().add(owner).add(localKey)).copyToByteArray());
+      ObjectNode address = JsonNodeFactory.instance.objectNode().put("recordRef", "derived-type:" + id);
+      address.putObject("definitionRef").put("taskRef", "derived-type-definitions:" + owner)
+          .put("category", "entities").put("path", "/types/" + localKey);
+      return address;
+    }
+  }
+
+  public static NativeTypeTarget reopenNativeTypes(ObjectNode wire) {
+    requireFields(wire, Set.of("schemaVersion", "sourceBasisKey", "originalTaskKey", "category", "recordPath", "recordRef",
+        "originalPreimageSha256", "currentPreimageSha256", "originalRawSha256", "originalResponseSha256", "stableIdentity", "maxTypes", "memberCandidates"));
+    if (!"ontology-native-type-refinement-policy".equals(text(wire, "schemaVersion")) || !"entities".equals(text(wire, "category"))) throw invalid();
+    for (String field : List.of("sourceBasisKey", "originalTaskKey", "recordPath", "recordRef")) strictText(wire, field);
+    for (String field : List.of("originalPreimageSha256", "currentPreimageSha256", "originalRawSha256", "originalResponseSha256", "stableIdentity")) hash(text(wire, field));
+    if (!identity(text(wire, "sourceBasisKey"), text(wire, "originalTaskKey"), "entities", null,
+        text(wire, "recordPath"), text(wire, "originalPreimageSha256")).equals(text(wire, "stableIdentity"))
+        || !wire.path("maxTypes").isIntegralNumber() || !wire.path("maxTypes").canConvertToInt()
+        || wire.path("maxTypes").intValue() < 1 || wire.path("maxTypes").intValue() > 4 || !wire.path("memberCandidates").isArray()) throw invalid();
+    Set<String> seen = new HashSet<>();
+    ObjectNode original = JsonNodeFactory.instance.objectNode().put("taskRef", text(wire, "originalTaskKey"))
+        .put("category", "entities").put("path", text(wire, "recordPath"));
+    for (JsonNode value : wire.path("memberCandidates")) {
+      if (!(value instanceof ObjectNode member)) throw invalid();
+      requireFields(member, Set.of("memberRef", "nativeRef", "currentPreimageSha256", "fieldPath", "oldTypeRef"));
+      String ref = strictText(member, "memberRef"), field = strictText(member, "fieldPath");
+      if (!Set.of("/ownerEntityRef", "/fromEntityRef", "/toEntityRef").contains(field)
+          || !original.equals(member.path("oldTypeRef")) || !seen.add(ref + "\n" + field)) throw invalid();
+      hash(text(member, "currentPreimageSha256"));
+      ObjectNode nativeRef = object(member, "nativeRef"); requireFields(nativeRef, Set.of("taskRef", "category", "path"));
+      for (String name : List.of("taskRef", "category", "path")) strictText(nativeRef, name);
+    }
+    return new NativeTypeTarget(wire);
+  }
+
+  /** New native identity: a first correction may legitimately have original == current. */
+  public static NativeRepairTarget reopenNativeRepair(ObjectNode wire) {
+    Set<String> nativeFields = new HashSet<>(Set.of("schemaVersion", "sourceBasisKey", "originalTaskKey", "category", "recordPath",
+        "recordRef", "originalPreimageSha256", "currentPreimageSha256", "originalRawSha256", "originalResponseSha256",
+        "stableIdentity", "allowedFieldPaths", "lockedFieldPaths", "endpointCandidates"));
+    boolean expressionAndIssues=NATIVE_EXPRESSION_WITH_KNOWN_ISSUES.equals(wire.path("schemaVersion").asText());
+    boolean localSourceOperand=NATIVE_LOCAL_CALL_STATE_WITH_SOURCE_OPERAND.equals(wire.path("schemaVersion").asText());
+    boolean sourceDirection = sourceDirectionRepair(wire);
+    boolean sourceOperands=expressionAndIssues || localSourceOperand || Set.of("ontology-native-record-repair-with-source-operands","ontology-native-record-repair-with-source-expressions").contains(wire.path("schemaVersion").asText());
+    boolean summaryCompleteness=nativeSummaryRepair(wire);
+    boolean localCallState=nativeLocalCallStateRepair(wire);
+    if(sourceOperands)nativeFields.add("sourceOperandPaths");
+    if(sourceDirection)nativeFields.add("sourceDirectionContext");
+    if (wire.has("citationUnits")) nativeFields.add("citationUnits");
+    if (wire.has("operandCandidates")) nativeFields.add("operandCandidates");
+    if (wire.has("fieldOperationBindings")) nativeFields.add("fieldOperationBindings");
+    requireFields(wire, nativeFields);
+    if (!sourceOperands && !summaryCompleteness && !sourceDirection && !localCallState
+        && !"ontology-native-record-repair-policy".equals(text(wire, "schemaVersion"))) throw invalid();
+    for (String field : List.of("sourceBasisKey", "originalTaskKey", "category", "recordPath", "recordRef")) strictText(wire, field);
+    for (String field : List.of("originalPreimageSha256", "currentPreimageSha256", "originalRawSha256", "originalResponseSha256", "stableIdentity"))
+      hash(text(wire, field));
+    String category = text(wire, "category");
+    if (!Set.of("entities", "identities", "properties", "relations", "actions", "rules", "processes", "dimensions", "measures", "metrics")
+        .contains(category) || !text(wire, "recordPath").startsWith("/")) throw invalid();
+    if (!identity(text(wire, "sourceBasisKey"), text(wire, "originalTaskKey"), category, null,
+        text(wire, "recordPath"), text(wire, "originalPreimageSha256")).equals(text(wire, "stableIdentity"))) throw invalid();
+    List<String> allowed = nativePointers(wire.path("allowedFieldPaths")), locked = nativePointers(wire.path("lockedFieldPaths"));
+    if (allowed.isEmpty()) throw invalid();
+    if (localCallState && (!"measures".equals(category)
+        || !text(wire, "recordPath").matches("/bindingResults/[^/]+/quantityFamilies/UI_CURRENT/measures/[0-9]+")
+        || !allowed.contains("/callState") || locked.contains("/callState")
+        || !wire.path("endpointCandidates").isArray() || !wire.path("endpointCandidates").isEmpty()))
+      throw invalid();
+    if (sourceDirection) {
+      ObjectNode context = object(wire, "sourceDirectionContext");
+      if (!"relations".equals(category) || !allowed.equals(List.of("/direction"))
+          || locked.contains("/direction") || !wire.path("endpointCandidates").isArray()
+          || !wire.path("endpointCandidates").isEmpty()
+          || !text(wire, "recordPath").equals(context.path("bindingPath").asText() + "/relation")) throw invalid();
+      // This checks the compact wire shape and digest only; it does not issue source authority.
+      OntologyNativeReadingHandoff.projectSourceDirectionEndpoints(context,
+          JsonNodeFactory.instance.objectNode().put("direction", "FIRST_TO_SECOND"));
+    }
+    if(summaryCompleteness && !expressionAndIssues && (!"measures".equals(category) || !allowed.contains("/valueSummary/state")
+        || !locked.containsAll(List.of("/expression","/valueStages","/valueSummary/stageRefs","/ownerEntityRef"))))throw invalid();
+    List<String> sourcePaths=sourceOperands?nativePointers(wire.path("sourceOperandPaths")):List.of();
+    if(sourceOperands) {
+      List<String> paths=sourcePaths;
+      if((!expressionAndIssues && !localSourceOperand && !"metrics".equals(category)) || paths.isEmpty() || !allowed.containsAll(paths)
+          || !wire.path("citationUnits").isArray() || wire.path("citationUnits").isEmpty())throw invalid();
+      if(localSourceOperand && (paths.size()!=1 || !"measures".equals(category)))throw invalid();
+      for(String path:paths)if(!nativeOperandPath(category,path,false))throw invalid();
+      if(expressionAndIssues || localSourceOperand) {
+        for(String path:allowed)for(String lock:locked)
+          if(path.equals(lock) || path.startsWith(lock+"/") || lock.startsWith(path+"/"))throw invalid();
+        if(allowed.stream().anyMatch(path->path.startsWith("/valueSummary/"))
+            && (!"measures".equals(category) || !allowed.contains("/valueSummary/state")
+                || !locked.containsAll(List.of("/valueStages","/valueSummary/stageRefs","/ownerEntityRef"))))throw invalid();
+      }
+    }
+
+    Set<String> descriptions = Set.of("/name", "/meaning", "/identity", "/businessUnit", "/valueType", "/businessName", "/businessQuestion");
+    java.util.Map<String, java.util.Set<String>> operationBindings = new java.util.LinkedHashMap<>();
+    if (wire.has("fieldOperationBindings")) {
+      if (!wire.path("fieldOperationBindings").isArray()) throw invalid();
+      for (JsonNode value : wire.path("fieldOperationBindings")) {
+        if (!(value instanceof ObjectNode binding)) throw invalid();
+        requireFields(binding, Set.of("fieldPath", "operationRefs"));
+        String path = strictText(binding, "fieldPath"); java.util.Set<String> refs = new java.util.LinkedHashSet<>();
+        if (!allowed.contains(path) || !binding.path("operationRefs").isArray()) throw invalid();
+        for (JsonNode ref : binding.path("operationRefs"))
+          if (!ref.isTextual() || ref.asText().isBlank() || !refs.add(ref.asText())) throw invalid();
+        if (refs.isEmpty() || operationBindings.putIfAbsent(path, refs) != null) throw invalid();
+      }
+    }
+    for (String path : allowed) {
+      boolean endpoint = "relations".equals(category) && Set.of("/fromEntityRef", "/toEntityRef").contains(path);
+      boolean connection = "relations".equals(category) && Set.of("/carrier/value/expression", "/carrier/value/context/scopeExpression").contains(path);
+      boolean scopedText = "relations".equals(category) && path.matches("/(conditions|actions|outcomes)/[0-9]+/(expression|meaning|text|name)");
+      if (scopedText && !operationBindings.containsKey(path)) throw invalid();
+      boolean citation = path.matches(".*/evidence/[0-9]+") && wire.path("citationUnits").isArray() && !wire.path("citationUnits").isEmpty();
+      boolean operand="metrics".equals(category) && path.matches("/formula/operands/[0-9]+/ref")
+          && wire.path("operandCandidates").isArray() && !wire.path("operandCandidates").isEmpty();
+      boolean sourceOperand=sourceOperands && nativeOperandPath(category,path,false) && sourcePaths.contains(path);
+      boolean summaryField=summaryCompleteness && Set.of("/valueSummary/state","/valueSummary/gaps").contains(path);
+      boolean localCallField=localCallState && "/callState".equals(path);
+      if (localCallState && !localCallField && !citation && !(localSourceOperand && sourceOperand)) throw invalid();
+      if(summaryCompleteness && !summaryField && !citation && !(expressionAndIssues && sourceOperand))throw invalid();
+      if (!descriptions.contains(path) && !endpoint && !connection && !scopedText && !citation && !operand && !sourceOperand && !summaryField
+          && !(sourceDirection && "/direction".equals(path)) && !localCallField) throw invalid();
+      for (String other : allowed) if (!path.equals(other) && path.startsWith(other + "/")) throw invalid();
+    }
+    if(wire.has("operandCandidates")) {
+      java.util.Set<String> seen=new HashSet<>();java.util.Set<String> covered=new HashSet<>();
+      if((!expressionAndIssues && !localSourceOperand && !"metrics".equals(category)) || !wire.path("operandCandidates").isArray() || wire.path("operandCandidates").isEmpty())throw invalid();
+      for(JsonNode raw:wire.path("operandCandidates")) {
+        if(!(raw instanceof ObjectNode row))throw invalid();requireFields(row,Set.of("fieldPath","recordRef","nativeRef"));
+        String field=strictText(row,"fieldPath"), ref=strictText(row,"recordRef");
+        if(!allowed.contains(field) || !(field.matches("/formula/operands/[0-9]+/ref") || sourceOperands && nativeOperandPath(category,field,false)) || !seen.add(field+"\n"+ref))throw invalid();
+        ObjectNode nativeRef=object(row,"nativeRef");requireFields(nativeRef,Set.of("taskRef","category","path"));
+        if(!text(wire,"originalTaskKey").equals(strictText(nativeRef,"taskRef")) || !"measures".equals(strictText(nativeRef,"category"))
+            || !strictText(nativeRef,"path").matches("/ontology/measures/[0-9]+"))throw invalid();
+        covered.add(field);
+      }
+      for(String field:allowed)if(field.matches("/formula/operands/[0-9]+/ref") && !covered.contains(field))throw invalid();
+    }
+    if (!wire.path("endpointCandidates").isArray()) throw invalid();
+    java.util.Map<String, ObjectNode> endpoints = new java.util.LinkedHashMap<>();
+    for (JsonNode row : wire.path("endpointCandidates")) {
+      if (!(row instanceof ObjectNode entry)) throw invalid();
+      requireFields(entry, Set.of("recordRef", "nativeRef")); strictText(entry, "recordRef");
+      ObjectNode ref = object(entry, "nativeRef"); requireFields(ref, Set.of("taskRef", "category", "path"));
+      strictText(ref, "taskRef");
+      if (!"entities".equals(text(ref, "category")) || !text(ref, "path").startsWith("/")) throw invalid();
+      if (endpoints.putIfAbsent(text(entry, "recordRef"), ref.deepCopy()) != null) throw invalid();
+    }
+    for (String path : allowed) if (Set.of("/fromEntityRef", "/toEntityRef").contains(path) && endpoints.isEmpty()) throw invalid();
+    if (wire.has("citationUnits")) {
+      if (!wire.path("citationUnits").isArray()) throw invalid(); Set<String> seenUnits = new HashSet<>();
+      for (JsonNode row : wire.path("citationUnits")) {
+        if (!(row instanceof ObjectNode unit)) throw invalid();
+        requireFields(unit, Set.of("unitRef", "sourceRef", "bodySha256", "startLine", "endLine"));
+        strictText(unit, "unitRef"); strictText(unit, "sourceRef"); hash(text(unit, "bodySha256"));
+        if (!seenUnits.add(text(unit, "unitRef")) || !unit.path("startLine").isIntegralNumber() || !unit.path("startLine").canConvertToInt()
+            || !unit.path("endLine").isIntegralNumber() || !unit.path("endLine").canConvertToInt()
+            || unit.path("startLine").intValue() < 1 || unit.path("endLine").intValue() < unit.path("startLine").intValue()) throw invalid();
+      }
+    }
+    return new NativeRepairTarget(wire, allowed, locked, endpoints);
+  }
+
+  static boolean nativeSummaryRepair(JsonNode policy) {
+    return Set.of("ontology-native-record-repair-with-summary-completeness",NATIVE_EXPRESSION_WITH_KNOWN_ISSUES)
+        .contains(policy.path("schemaVersion").asText());
+  }
+
+  static boolean nativeLocalCallStateRepair(JsonNode policy) {
+    return Set.of(NATIVE_LOCAL_CALL_STATE,NATIVE_LOCAL_CALL_STATE_WITH_SOURCE_OPERAND)
+        .contains(policy.path("schemaVersion").asText());
+  }
+
+  private static boolean nativeExpressionOperandRepair(JsonNode policy) {
+    return Set.of(NATIVE_EXPRESSION_WITH_KNOWN_ISSUES,NATIVE_LOCAL_CALL_STATE_WITH_SOURCE_OPERAND)
+        .contains(policy.path("schemaVersion").asText());
+  }
+
+  static boolean sourceDirectionRepair(JsonNode policy) {
+    return "ontology-native-source-direction-repair-policy".equals(policy.path("schemaVersion").asText());
+  }
+
+  static boolean nativeOperandPath(String category,String path,boolean reference) {
+    String root="metrics".equals(category)?"/formula":"measures".equals(category)?"/expression":null;
+    return root!=null && path.matches(root+"/operands/[0-9]+"+(reference?"/ref":""));
+  }
+
+  record NativeOperandSlot(String root,int index,String operandPath) { }
+
+  /** The category selects the root; callers cannot supply an arbitrary patch path. */
+  static NativeOperandSlot nativeOperandSlot(String category,JsonNode before,String requestedPath) {
+    boolean reference=nativeOperandPath(category,requestedPath,true);
+    if(!reference && !nativeOperandPath(category,requestedPath,false))throw invalid();
+    String path=reference?requestedPath.substring(0,requestedPath.length()-4):requestedPath;
+    String root="metrics".equals(category)?"/formula":"/expression";
+    int index;
+    try { index=Integer.parseInt(path.substring((root+"/operands/").length())); }
+    catch(NumberFormatException tooLarge) { throw invalid(); }
+    JsonNode operands=before.at(root+"/operands");
+    if(!before.at(root).isObject() || !before.at(root+"/operator").isTextual()
+        || !operands.isArray() || index>=operands.size() || !operands.get(index).isObject())throw invalid();
+    return new NativeOperandSlot(root,index,path);
+  }
+
+  private static List<String> nativePointers(JsonNode values) {
+    if (!values.isArray()) throw invalid();
+    List<String> result = new ArrayList<>(); Set<String> seen = new HashSet<>();
+    for (JsonNode value : values) {
+      if (!value.isTextual() || !value.asText().startsWith("/") || !seen.add(value.asText())) throw invalid();
+      try { com.fasterxml.jackson.core.JsonPointer.compile(value.asText()); }
+      catch (IllegalArgumentException badPointer) { throw invalid(); }
+      result.add(value.asText());
+    }
+    return List.copyOf(result);
   }
 
   public static OntologyRecordCorrectionPolicy reopen(ObjectNode wire) {

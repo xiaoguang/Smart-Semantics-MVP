@@ -20,8 +20,45 @@ class OntologyRequestFactoryEvidenceProjectionTest {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final CanonicalJsonCodec CANONICAL = new CanonicalJsonCodec();
   private static final String PROJECTION_RULE = "ontology-model-evidence-projection-v1";
+  private static final String SHARED_PRIOR_READING_RULE =
+      "ontology-model-reading-with-shared-prior-references";
   private static final String PROJECTION_CLASS =
       "org.sourceanalysis.app.analysis.interpretation.ontology.OntologyModelEvidenceProjection";
+
+  @Test
+  void sourceLabelsFreezeDistinctRuleAndRestoreOnlyAuthenticatedExactLabels() throws Exception {
+    String rule = "ontology-model-reading-with-source-labels";
+    OntologyUseTaskPlannerTest.Fixture fixture = OntologyUseTestFixture.p03Scoped();
+    UseTaskManifest manifest = OntologyUseTaskPlannerTest.planForTests(fixture);
+    for (OntologyUseKind kind : List.of(OntologyUseKind.LOCAL, OntologyUseKind.COMPUTATION)) {
+      UseTaskManifest.Task task = taskFor(manifest, kind);
+      PreparedOntologyUseRequest old = prepare(new OntologyRequestFactory(OntologyRequestFactory.SCOPED_READING_PROJECTION), fixture, manifest, task);
+      PreparedOntologyUseRequest labeled = prepare(new OntologyRequestFactory(rule), fixture, manifest, task);
+      ObjectNode model = labeled.packet().modelEvidence();
+      assertThat(model.path("sourceLabels").isObject()).isTrue();
+      ObjectNode stripped = model.deepCopy(); stripped.remove("sourceLabels");
+      assertThat(CANONICAL.encodeCanonical(stripped)).isEqualTo(old.request().untrustedInputJson());
+      assertThat(labeled.request().untrustedInputJson()).isEqualTo(CANONICAL.encodeCanonical(model));
+      assertThat(labeled.request().systemInstructions()).isEqualTo(old.request().systemInstructions());
+      assertThat(labeled.request().outputJsonSchema()).isEqualTo(old.request().outputJsonSchema());
+      assertThat(labeled.validationPolicy()).isEqualTo(old.validationPolicy());
+      assertThat(labeled.fingerprint()).isNotEqualTo(old.fingerprint());
+      ObjectNode map = labeled.packet().sourceMap();
+      assertThat(map.at("/readingProjectionReceipt/ruleVersion").asText()).isEqualTo(rule);
+      OntologyRequestFactory.verifyScopedProjectionReceipt(rule, task, model, map);
+      assertThatThrownBy(() -> OntologyRequestFactory.verifyScopedProjectionReceipt(
+          OntologyRequestFactory.SCOPED_READING_PROJECTION, task, model, map)).isInstanceOf(IllegalArgumentException.class);
+      ObjectNode changed = model.deepCopy(); changed.withObject("/sourceLabels").put("foreign-alias", "other/File.vue");
+      ObjectNode changedMap = map.deepCopy();
+      ((ObjectNode) changedMap.path("readingProjectionReceipt")).put("modelEvidenceSha256", sha256(changed));
+      changedMap.put("readingProjectionReceiptSha256", sha256(changedMap.path("readingProjectionReceipt")));
+      assertThatThrownBy(() -> OntologyRequestFactory.verifyScopedProjectionReceipt(rule, task, changed, changedMap))
+          .isInstanceOf(IllegalArgumentException.class);
+      ObjectNode missing = model.deepCopy(); missing.remove("sourceLabels");
+      assertThatThrownBy(() -> OntologyRequestFactory.verifyScopedProjectionReceipt(rule, task, missing, map))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+  }
 
   @Test
   void distinguishesReferenceCapabilitiesByExactFrozenProtocol() throws Exception {
@@ -61,6 +98,11 @@ class OntologyRequestFactoryEvidenceProjectionTest {
       UseTaskManifest.Task task = taskFor(manifest, kind);
       PreparedOntologyUseRequest oldRequest = prepare(oldFactory, fixture, manifest, task);
       PreparedOntologyUseRequest newRequest = prepare(newFactory, fixture, manifest, task);
+      PreparedOntologyUseRequest distinctIssues = prepare(new OntologyRequestFactory(
+          PROJECTION_RULE, OntologyRequestFactory.DISTINCT_RECORD_ISSUES_VALIDATION), fixture, manifest, task);
+      assertThat(distinctIssues.request()).isEqualTo(newRequest.request());
+      assertThat(distinctIssues.fingerprint()).isNotEqualTo(newRequest.fingerprint());
+      assertThat(distinctIssues.validationPolicy()).isEqualTo(OntologyRequestFactory.DISTINCT_RECORD_ISSUES_VALIDATION);
       assertThat(newRequest.request().untrustedInputJson()).isEqualTo(oldRequest.request().untrustedInputJson());
       assertThat(newRequest.request().outputJsonSchema()).isEqualTo(oldRequest.request().outputJsonSchema());
       assertThat(newRequest.fingerprint()).isNotEqualTo(oldRequest.fingerprint());
@@ -120,6 +162,81 @@ class OntologyRequestFactoryEvidenceProjectionTest {
       assertThat(projected.request().outputJsonSchema()).isEqualTo(legacy.request().outputJsonSchema());
       assertThat(projected.request().maxOutputBytes()).isEqualTo(legacy.request().maxOutputBytes());
     }
+  }
+
+  @Test
+  void sharedPriorReadingRuleSendsModelViewAndKeepsFullValidationBasis() {
+    assertThat(OntologyRequestFactory.supportsScopedProjectionRule(SHARED_PRIOR_READING_RULE))
+        .isTrue();
+
+    OntologyScopedRelationRequestTest.ReferenceCase reference =
+        OntologyScopedRelationRequestTest.fixedPageGeneralLinkCase();
+    PreparedOntologyUseRequest legacy =
+        prepareScopedRelation(
+            new OntologyRequestFactory(OntologyRequestFactory.SCOPED_READING_PROJECTION),
+            reference);
+    PreparedOntologyUseRequest compact =
+        prepareScopedRelation(new OntologyRequestFactory(SHARED_PRIOR_READING_RULE), reference);
+
+    ObjectNode basis = compact.packet().validationBasis();
+    ObjectNode model = compact.packet().modelEvidence();
+    assertThat(basis).isEqualTo(legacy.packet().validationBasis());
+    assertThat(legacy.packet().modelEvidence().path("schemaVersion").asText())
+        .isEqualTo(OntologyRequestFactory.SCOPED_READING_PROJECTION);
+    assertThat(model).isNotEqualTo(legacy.packet().modelEvidence());
+    assertThat(model).isNotEqualTo(basis);
+    assertThat(model.path("taskPrerequisites")).isNotEqualTo(basis.path("taskPrerequisites"));
+    assertThat(compact.request().untrustedInputJson())
+        .isEqualTo(CANONICAL.encodeCanonical(model));
+    assertThat(compact.schema()).isEqualTo(legacy.schema());
+    assertThat(compact.request().outputJsonSchema())
+        .isEqualTo(legacy.request().outputJsonSchema());
+    assertThat(compact.fingerprint()).isNotEqualTo(legacy.fingerprint());
+
+    OntologyRequestFactory.verifyScopedProjectionReceipt(
+        SHARED_PRIOR_READING_RULE,
+        compact.packet().task(),
+        model,
+        compact.packet().sourceMap());
+    ObjectNode tampered = model.deepCopy();
+    ((ObjectNode) tampered.path("task")).put("kind", OntologyUseKind.LOCAL.name());
+    assertThatThrownBy(
+            () ->
+                OntologyRequestFactory.verifyScopedProjectionReceipt(
+                    SHARED_PRIOR_READING_RULE,
+                    compact.packet().task(),
+                    tampered,
+                    compact.packet().sourceMap()))
+        .isInstanceOf(IllegalArgumentException.class);
+
+    var response = OntologyScopedReferenceValidationTest.generalNoLinkResponse(legacy);
+    var validator = new OntologyResultValidator();
+    var legacyValidation = validator.validate(legacy, CANONICAL.encodeCanonical(response));
+    var validation = validator.validate(compact, CANONICAL.encodeCanonical(response));
+    assertThat(validation.structureValid())
+        .as("R2 validator issues: %s", validation.toJson())
+        .isTrue();
+    assertThat(validation.toJson())
+        .as("same captured R2 response under legacy/new full validation basis")
+        .isEqualTo(legacyValidation.toJson());
+    assertThat(validation.snapshot()).isPresent();
+  }
+
+  private static PreparedOntologyUseRequest prepareScopedRelation(
+      OntologyRequestFactory factory,
+      OntologyScopedRelationRequestTest.ReferenceCase reference) {
+    return factory.prepareScopedRelationUse(
+        reference.manifest(),
+        reference.task().taskRef(),
+        reference.fixture().corpus(),
+        reference.fixture().materials(),
+        reference.prerequisites(),
+        OntologyUseTaskPlannerTest.profile(),
+        OntologyUseTestFixture.executionIdentity(),
+        seedHash('a'),
+        seedHash('b'),
+        OntologyUseKind.REFERENCE,
+        "urn:sourceanalysis:ontology-reference-response-v2");
   }
 
   private static UseTaskManifest.Task taskFor(UseTaskManifest manifest, OntologyUseKind kind) {

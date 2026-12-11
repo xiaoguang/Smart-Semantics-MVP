@@ -1,6 +1,7 @@
 package org.sourceanalysis.app.analysis.knowledge;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -27,6 +28,7 @@ import org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextDocument;
 import org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextSet;
 import org.sourceanalysis.app.analysis.material.CodeReadingMaterialProfile;
 import org.sourceanalysis.app.analysis.material.CodeReadingMaterialSet;
+import org.sourceanalysis.app.analysis.persistence.PersistenceMaterialIndex;
 import org.sourceanalysis.app.artifact.AnalysisRunId;
 import org.sourceanalysis.app.artifact.AnalysisStepArtifactRoot;
 import org.sourceanalysis.app.artifact.AnalysisStepKey;
@@ -45,6 +47,58 @@ import org.sourceanalysis.app.artifact.ModuleReceiptId;
 import org.sourceanalysis.app.artifact.Sha256Digest;
 
 class FrozenAnalysisCorpusDualMaterialSourceTest {
+
+  @Test
+  void reopensAWholeMapperEndingWithCrlfAtTheSavedTerminalCursor() {
+    String xml = "<mapper>\r\n</mapper>\r\n";
+    var corpus = openMapperSource("MAPPER_RESOURCE", "src/Mapper.xml", 3, xml);
+
+    String ref = corpus.activitySourceRefs("activity:alpha").iterator().next();
+    assertThat(corpus.source(ref)).isEqualTo(new SourceReference(ref, "src/Mapper.xml", 1, 3, xml));
+    assertThat(corpus.activityJson("activity:alpha").path("sourceRefs").get(0).asText())
+        .isEqualTo(ref);
+    assertThat(corpus.activitySourceRefs("activity:beta")).doesNotContain(ref);
+  }
+
+  @Test
+  void rejectsUnprovedOutOfBoundsSourceRanges() {
+    String xml = "<mapper>\n</mapper>\n";
+    assertThatThrownBy(() -> openMapperSource("MAPPER_RESOURCE", "src/Mapper.xml", 4, xml))
+        .hasMessage("PROCESS_SOURCE_TEXT_RANGE_OUT_OF_BOUNDS");
+    assertThatThrownBy(() -> openMapperSource("MAPPER_RESOURCE", "src/Other.xml", 3, xml))
+        .hasMessage("PROCESS_SOURCE_TEXT_RANGE_OUT_OF_BOUNDS");
+    assertThatThrownBy(() -> openMapperSource("MAPPER_RESOURCE", "src/Mapper.xml", 3,
+        "<mapper>\n</mapper>"))
+        .hasMessage("PROCESS_SOURCE_TEXT_RANGE_OUT_OF_BOUNDS");
+    assertThatThrownBy(() -> openMapperSource("JAVA_METHOD", "method:alpha", 3, xml))
+        .hasMessage("PROCESS_SOURCE_TEXT_RANGE_OUT_OF_BOUNDS");
+    assertThatThrownBy(() -> openMapperSource("MAPPER_RESOURCE", "src/Mapper.xml", 3, xml,
+        "<mapper>\n<changed/>\n"))
+        .hasMessage("PROCESS_SOURCE_TEXT_RANGE_OUT_OF_BOUNDS");
+  }
+
+  private static DefaultBusinessProcessDiscovery.FrozenCorpus openMapperSource(
+      String kind, String unitRef, int endLine, String xml) {
+    return openMapperSource(kind, unitRef, endLine, xml, xml);
+  }
+
+  private static DefaultBusinessProcessDiscovery.FrozenCorpus openMapperSource(
+      String kind, String unitRef, int endLine, String xml, String savedXml) {
+    var existing = step05Materials();
+    var alpha = existing.packets().get(0);
+    var location = new CodeReadingMaterialSet.UnitLocation(kind, unitRef, "src/Mapper.xml", 1, endLine);
+    var persistence = new CodeReadingMaterialSet.PersistenceSelection(List.of(
+        new PersistenceMaterialIndex.Resource("src/Mapper.xml", "fixture", savedXml, List.of())),
+        List.of(), List.of(), List.of(), List.of());
+    var mapper = new CodeReadingMaterialSet.Packet(alpha.packetId(), alpha.entries(), alpha.methods(),
+        alpha.calls(), persistence, List.of(new CodeReadingMaterialSet.SourceReference("source:1", location)),
+        alpha.unselectedUnits(), alpha.limitations(), alpha.selfContainedUtf8Bytes(), alpha.frontendSelection());
+    var materials = new CodeReadingMaterialSet(existing.header(),
+        List.of(mapper, existing.packets().get(1)), existing.coverage());
+    var source = new FrozenProcessSourceCorpus(sourceTextSet(List.of(text("src/Mapper.xml", xml),
+        text("src/main/java/example/BetaService.java", "class BetaService {}\n"))));
+    return DefaultBusinessProcessDiscovery.FrozenCorpus.open(step05Activities(), materials, source);
+  }
 
   @Test
   void readsLegacyAndKeepsEqualStep05ShortReferencesIsolatedByPacket() {

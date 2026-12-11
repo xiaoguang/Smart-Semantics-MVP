@@ -23,6 +23,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.sourceanalysis.app.adapter.provider.CodexSubscriptionStructuredProvider;
 import org.sourceanalysis.app.adapter.provider.StructuredModelProvider;
 import org.sourceanalysis.app.adapter.provider.StructuredModelRequest;
 import org.sourceanalysis.app.adapter.provider.StructuredModelResponse;
@@ -54,6 +55,9 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
   static final String CATALOG_MERGE_REVIEW = "BUSINESS_CATALOG_MERGE_REVIEW";
   static final String MATERIAL_SELECTION = "PROCESS_MATERIAL_SELECTION";
   static final String READING_CHECK = "PROCESS_READING_CHECK";
+  static final String GLOBAL_ASSESSMENT = "PROCESS_GLOBAL_ASSESSMENT";
+  static final String CANDIDATE_MATERIAL = "PROCESS_CANDIDATE_MATERIAL";
+  static final String BOUNDED_READING_CHECK = "PROCESS_BOUNDED_READING_CHECK";
   static final String PROCESS_DRAFT = "BUSINESS_PROCESS_DRAFT";
   static final String PROCESS_WRITE = "BUSINESS_PROCESS_WRITE";
   static final String PROCESS_RULE_REVIEW = "BUSINESS_PROCESS_RULE_REVIEW";
@@ -76,6 +80,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
   private static final Set<String> CERTAINTIES = Set.of("CONFIRMED", "INFERRED", "UNRESOLVED");
   private static final int INITIAL_PREVIEW_LINES = 120;
   private static final int SAVED_SOURCE_LOCATOR_LINES = 8;
+  private static final String REMOVED_MEMBER_REASON = "目录审阅将该活动移出全部候选，未提供新的过程归属。";
   private static final Comparator<String> UTF8_ORDER =
       (left, right) -> {
         byte[] leftBytes = left.getBytes(StandardCharsets.UTF_8);
@@ -99,16 +104,27 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
 
   private final StructuredModelProvider provider;
   private final ModelJobExecutionConfiguration modelJobs;
+  private final boolean boundedReading;
   private final CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
 
   public DefaultBusinessProcessDiscovery(StructuredModelProvider provider) {
-    this.provider = Objects.requireNonNull(provider, "structured model provider");
-    this.modelJobs = null;
+    this(Objects.requireNonNull(provider, "structured model provider"), null, false);
   }
 
   private DefaultBusinessProcessDiscovery(ModelJobExecutionConfiguration modelJobs) {
-    this.provider = null;
-    this.modelJobs = Objects.requireNonNull(modelJobs, "model job execution configuration");
+    this(null, Objects.requireNonNull(modelJobs, "model job execution configuration"), false);
+  }
+
+  private DefaultBusinessProcessDiscovery(
+      StructuredModelProvider provider, ModelJobExecutionConfiguration modelJobs, boolean boundedReading) {
+    this.provider = provider;
+    this.modelJobs = modelJobs;
+    this.boundedReading = boundedReading;
+  }
+
+  /** Selects the bounded request contract for the caller's current Step05 execution. */
+  public DefaultBusinessProcessDiscovery withBoundedProcessReading() {
+    return new DefaultBusinessProcessDiscovery(provider, modelJobs, true);
   }
 
   /**
@@ -154,10 +170,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
         sample.request.codeReadingMaterialCheckpoint());
   }
 
-  /**
-   * Opens the fixed corpus and completes the real catalog stage without reconstructing candidates.
-   */
-  CatalogSample discoverCatalogSample(ProcessDiscoveryRequest request) {
+  private CatalogInput openCatalogInput(ProcessDiscoveryRequest request) {
     Objects.requireNonNull(request, "process discovery request");
     FrozenProcessSourceCorpus sourceText;
     FrozenCorpus corpus;
@@ -176,21 +189,130 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
                 activity ->
                     ActivityIndexCard.from(activity, corpus.sourceGroup(activity.activityId())))
             .toList();
-    CatalogResult savedOrNewCatalog =
-        request.savedCatalogInput() == null
-            ? discoverCatalog(cards, request.profile())
-            : reopenCatalogInput(request.savedCatalogInput(), cards);
     if (!request.usesCodeReadingMaterials() && request.sourceTextReader() != null) {
       sourceText =
           new FrozenProcessSourceCorpus(
               request.sourceTextReader().reopen(request.sourceInventoryReference()));
     }
-    MaterialSelection selection =
-        selectMaterials(savedOrNewCatalog, cards, corpus, sourceText, request);
+    ReadingNavigation navigation = boundedReading && request.usesCodeReadingMaterials()
+        ? ReadingNavigation.create(cards, corpus, sourceText) : null;
+    return new CatalogInput(corpus, sourceText, cards, navigation);
+  }
+
+  /** Opens the fixed corpus and completes the real catalog stage without reconstructing candidates. */
+  CatalogSample discoverCatalogSample(ProcessDiscoveryRequest request) {
+    CatalogInput input = openCatalogInput(request);
+    FrozenCorpus corpus = input.corpus();
+    FrozenProcessSourceCorpus sourceText = input.sourceText();
+    List<ActivityIndexCard> cards = input.cards();
+    ReadingNavigation navigation = input.navigation();
+    CatalogCapacityPlan capacityPlan = null;
+    if (request.savedCatalogInput() == null) {
+      capacityPlan = navigation == null
+          ? planCatalogCapacity(cards, corpus, sourceText, request.profile(), request.focusQuestion())
+          : planCatalogCapacity(cards, corpus, sourceText, request.profile(), request.focusQuestion(), navigation);
+    }
+    CatalogResult savedOrNewCatalog =
+        capacityPlan == null
+            ? reopenCatalogInput(request.savedCatalogInput(), cards)
+            : discoverCatalog(cards, request.profile(), capacityPlan);
+    MaterialSelection selection = navigation == null
+        ? selectMaterials(savedOrNewCatalog, cards, corpus, sourceText, request, capacityPlan)
+        : assessCatalog(savedOrNewCatalog, cards, sourceText, request, capacityPlan, navigation);
     CatalogResult catalog =
         selection.catalogWith(selection.candidates(), selection.changedDispositions(), cards);
-    return new CatalogSample(request, corpus, cards, catalog, selection, sourceText);
+    return new CatalogSample(request, corpus, cards, catalog, selection, sourceText, navigation);
   }
+
+  /** Read-only capacity and physical-start bound for fresh bounded Step07 execution. */
+  public ProcessCapacityPreparation prepareCapacity(ProcessDiscoveryRequest request) {
+    Objects.requireNonNull(request, "process discovery request");
+    if (!boundedReading || !request.usesCodeReadingMaterials() || request.savedCatalogInput() != null) {
+      throw failure("PROCESS_CAPACITY_PREFLIGHT_REQUIRES_FRESH_BOUNDED_STEP05");
+    }
+    CatalogInput input = openCatalogInput(request);
+    ProcessDiscoveryProfile profile = request.profile();
+    CatalogCapacityPlan plan = planCatalogCapacity(input.cards(), input.corpus(), input.sourceText(),
+        profile, request.focusQuestion(), input.navigation(), false);
+    List<ProcessRequestCapacity> requests = new ArrayList<>();
+    int shardCount = plan.shards().size();
+    ObjectNode finalCatalogSchema;
+    ModelJobProviderBinding summary = binding("repositorySummary", 0);
+    if (shardCount == 1) {
+      List<ActivityIndexCard> shard = plan.shards().get(0);
+      ObjectNode body = catalogInput(shard, List.of());
+      finalCatalogSchema = catalogSchema(shard);
+      addPairCapacity(requests, "business-catalog", CATALOG_DRAFT, CATALOG_REVIEW,
+          body, canonicalJson.encodeCanonical(body).size(),
+          finalCatalogSchema, plan.mergeOutputBytes(), profile, summary);
+    } else {
+      for (int ordinal = 0; ordinal < shardCount; ordinal++) {
+        List<ActivityIndexCard> shard = plan.shards().get(ordinal);
+        ObjectNode body = catalogShardInput(shard, ordinal, shardCount);
+        addPairCapacity(requests, "business-catalog-shard-" + ordinal, CATALOG_SHARD_DRAFT, CATALOG_SHARD_REVIEW,
+            body, canonicalJson.encodeCanonical(body).size(), catalogSchema(shard),
+            plan.shardOutputBytes().get(ordinal), profile, binding("processGroup", ordinal));
+      }
+      finalCatalogSchema = mergedCatalogSchema(plan.references().localIds());
+      addPairCapacity(requests, "business-catalog-merge", CATALOG_MERGE_DRAFT, CATALOG_MERGE_REVIEW,
+          plan.mergeBase(), plan.maximumMergeInputBytes(), finalCatalogSchema, plan.mergeOutputBytes(),
+          profile, summary);
+    }
+    int catalogStarts = requests.size();
+    requests.add(requestCapacity("process-global-assessment", GLOBAL_ASSESSMENT, plan.selectionBase(),
+        plan.maximumSelectionInputBytes(), plan.selectionSchema(), profile.maxModelOutputBytes(), profile,
+        summary));
+    // Only the saved catalog REVIEW and global assessment can create a candidate entering this graph.
+    long maximumCandidates = input.cards().isEmpty() ? 0
+        : (long) plan.mergeOutputBytes() / minimumCandidateObjectBytes(finalCatalogSchema, "candidateProcesses")
+            + (long) profile.maxModelOutputBytes()
+                / minimumCandidateObjectBytes(plan.selectionSchema(), "candidateChanges");
+    long maximumStarts = catalogStarts + 1L + maximumCandidates * 5 + (maximumCandidates == 0 ? 0 : 2);
+    return new ProcessCapacityPreparation(input.cards().size(), shardCount, catalogStarts, 1,
+        maximumCandidates, maximumStarts, requests);
+  }
+
+  private int minimumCandidateObjectBytes(ObjectNode schema, String field) {
+    ObjectNode lowerBound = JsonNodeFactory.instance.objectNode();
+    schema.at("/properties/" + field + "/items/required")
+        .forEach(key -> lowerBound.put(key.asText(), 0)); // Every JSON field value occupies at least one byte.
+    return canonicalJson.encodeCanonical(lowerBound).size();
+  }
+
+  private void addPairCapacity(List<ProcessRequestCapacity> requests, String taskId, String draftKind,
+      String reviewKind, ObjectNode body, long maximumInputBytes, ObjectNode schema, int outputBytes,
+      ProcessDiscoveryProfile profile, ModelJobProviderBinding binding) {
+    requests.add(requestCapacity(taskId + "-draft", draftKind, body, maximumInputBytes, schema,
+        outputBytes, profile, binding));
+    requests.add(requestCapacity(taskId + "-review", reviewKind, body,
+        maximumInputBytes + outputBytes + 15L, schema, outputBytes, profile, binding));
+  }
+
+  private ProcessRequestCapacity requestCapacity(String taskId, String kind, ObjectNode fixedBody,
+      long maximumInputBytes, ObjectNode schema, int outputBytes, ProcessDiscoveryProfile profile,
+      ModelJobProviderBinding binding) {
+    ImmutableBytes body = canonicalJson.encodeCanonical(fixedBody);
+    ImmutableBytes schemaBytes = canonicalJson.encodeCanonical(schema);
+    int room = availableInputBytes(taskId, kind, schema, outputBytes, profile, binding);
+    if (maximumInputBytes > room) throw capacityFailure(kind, taskId, maximumInputBytes, room, false);
+    StructuredModelRequest fixed = new StructuredModelRequest(taskId, kind,
+        BusinessProcessPromptCatalog.instructionsFor(kind), body, schemaBytes, outputBytes);
+    long maximumPromptUnits = fixed.presentedPrompt().length() + maximumInputBytes - body.size();
+    return new ProcessRequestCapacity(taskId, kind, body.size(), maximumInputBytes, room,
+        schemaBytes.size(), outputBytes, maximumPromptUnits, providedPromptLimit(binding));
+  }
+
+  public record ProcessCapacityPreparation(int activityCount, int catalogShards, int catalogStarts,
+      int globalStarts, long maximumCandidates, long maximumPhysicalStarts,
+      List<ProcessRequestCapacity> preDispatchRequests) {
+    public ProcessCapacityPreparation {
+      preDispatchRequests = List.copyOf(preDispatchRequests);
+    }
+  }
+
+  public record ProcessRequestCapacity(String taskId, String taskKind, int fixedInputBytes,
+      long maximumInputBytes, int inputLimitBytes, int schemaBytes, int reservedOutputBytes,
+      long maximumPromptUtf16Units, Integer promptLimitUtf16Units) {}
 
   /**
    * Verifies the persisted execution selection against an independently reopened source basis
@@ -285,20 +407,101 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       List<ActivityIndexCard> cards,
       FrozenCorpus corpus,
       FrozenProcessSourceCorpus sourceText,
-      ProcessDiscoveryRequest request) {
-    ObjectNode input =
-        materialSelectionInput(catalog, cards, corpus, sourceText, request.focusQuestion());
+      ProcessDiscoveryRequest request,
+      CatalogCapacityPlan capacityPlan) {
+    CatalogActivityReferences references = capacityPlan == null ? null : capacityPlan.references();
+    ObjectNode input = references == null
+        ? materialSelectionInput(catalog, cards, corpus, sourceText, request.focusQuestion())
+        : compactMaterialSelectionInput(capacityPlan.selectionBase(), catalog, references);
+    ObjectNode schema = references == null
+        ? materialSelectionSchema(cards, corpus, sourceText)
+        : capacityPlan.selectionSchema();
     requireInputCapacity(
         input, request.profile(), "PROCESS_MATERIAL_SELECTION_INPUT_CAPACITY_EXCEEDED");
     return singleDecision(
         MATERIAL_SELECTION,
         "process-material-selection",
         input,
-        materialSelectionSchema(cards, corpus, sourceText),
+        schema,
         request.profile(),
         binding("repositorySummary", 0),
         "process-reading-selection",
-        value -> parseMaterialSelection(value, catalog, cards));
+        value -> parseMaterialSelection(
+            references == null ? value : references.expandSelection(value), catalog, cards));
+  }
+
+  private MaterialSelection assessCatalog(
+      CatalogResult catalog, List<ActivityIndexCard> cards, FrozenProcessSourceCorpus sourceText,
+      ProcessDiscoveryRequest request, CatalogCapacityPlan capacityPlan, ReadingNavigation navigation) {
+    ObjectNode base = capacityPlan == null
+        ? globalAssessmentInput(cards, sourceText, request.focusQuestion(), navigation.references())
+        : capacityPlan.selectionBase();
+    ObjectNode schema = capacityPlan == null
+        ? globalAssessmentSchema(navigation.references().localIds()) : capacityPlan.selectionSchema();
+    ObjectNode input = compactMaterialSelectionInput(base, catalog, navigation.references());
+    return boundedDecision(GLOBAL_ASSESSMENT, "process-global-assessment", input, schema,
+        request.profile(), binding("repositorySummary", 0), "process-global-assessment", value -> {
+          ObjectNode expanded = navigation.references().expandSelection(value);
+          for (JsonNode candidate : array(expanded, "candidateChanges")) {
+            object(candidate).putArray("initialReadingRequests");
+          }
+          MaterialSelection selected = parseMaterialSelection(expanded, catalog, cards);
+          if (selected.candidates().stream().map(Candidate::localId).distinct().count()
+              != selected.candidates().size()) {
+            throw failure("PROCESS_MATERIAL_SELECTION_DUPLICATE_CANDIDATE");
+          }
+          return selected;
+        });
+  }
+
+  private ObjectNode globalAssessmentInput(
+      List<ActivityIndexCard> cards, FrozenProcessSourceCorpus sourceText,
+      String focusQuestion, CatalogActivityReferences references) {
+    ObjectNode input = JsonNodeFactory.instance.objectNode();
+    input.put("task", GLOBAL_ASSESSMENT);
+    input.set("activityIndex", activityDirectory(cards, references, true));
+    ArrayNode descriptions = input.putArray("projectDescriptions");
+    sourceText.files().forEach(file -> addProjectDescription(sourceText, file, descriptions));
+    input.putArray("savedCatalogCandidates");
+    input.putArray("savedActivityDispositions");
+    input.put("focusQuestion", focusQuestion);
+    return input;
+  }
+
+  private List<SourceReadRequest> selectCandidateMaterials(
+      int ordinal, Candidate candidate, ObjectNode investigationContext, FrozenCorpus corpus,
+      ProcessDiscoveryRequest request, ReadingNavigation navigation) {
+    ObjectNode input = JsonNodeFactory.instance.objectNode().put("task", CANDIDATE_MATERIAL);
+    CatalogActivityReferences references = navigation.references();
+    input.set("candidate", references.localCandidate(candidate.toJson()));
+    input.set("investigationQuestions", investigationContext.path("investigationQuestions"));
+    ArrayNode members = input.putArray("activityMembers");
+    candidate.uses().stream().map(CandidateUse::activityId).distinct().forEach(activityId ->
+        members.add(references.navigationCard(activityId, corpus)));
+    ArrayNode context = input.putArray("contextActivities");
+    candidate.contextActivityIds().forEach(activityId ->
+        context.add(references.navigationCard(activityId, corpus)));
+    navigation.addSourceMenus(input);
+    return boundedDecision(CANDIDATE_MATERIAL,
+        "process-candidate-material-" + idSuffix(candidate.candidateId()), input,
+        candidateMaterialSchema(candidate, navigation), request.profile(), binding("processGroup", ordinal),
+        "process-candidate-material", value -> {
+          if (!candidate.candidateId().equals(text(value, "candidateId"))) {
+            throw failure("PROCESS_CANDIDATE_MATERIAL_OWNER_INVALID");
+          }
+          return requireBoundedReadRequests(array(value, "initialReadingRequests"), navigation);
+        });
+  }
+
+  private List<SourceReadRequest> requireBoundedReadRequests(ArrayNode values, ReadingNavigation navigation) {
+    List<SourceReadRequest> requests = sourceReadRequests(values);
+    for (SourceReadRequest request : requests) {
+      if (("SOURCE_REF".equals(request.kind()) && !navigation.sourceLocators().has(request.sourceRef()))
+          || (!"SOURCE_REF".equals(request.kind()) && !navigation.fileKeys().contains(request.fileKey()))) {
+        throw failure("PROCESS_READING_REQUEST_INVALID");
+      }
+    }
+    return requests;
   }
 
   private ObjectNode materialSelectionInput(
@@ -307,6 +510,16 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       FrozenCorpus corpus,
       FrozenProcessSourceCorpus sourceText,
       String focusQuestion) {
+    return materialSelectionInput(catalog, cards, corpus, sourceText, focusQuestion, null);
+  }
+
+  private ObjectNode materialSelectionInput(
+      CatalogResult catalog,
+      List<ActivityIndexCard> cards,
+      FrozenCorpus corpus,
+      FrozenProcessSourceCorpus sourceText,
+      String focusQuestion,
+      CatalogActivityReferences references) {
     ObjectNode input = JsonNodeFactory.instance.objectNode();
     input.put("task", MATERIAL_SELECTION);
     ArrayNode candidates = input.putArray("savedCatalogCandidates");
@@ -322,7 +535,13 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
               item.put("reason", disposition.reason());
             });
     ArrayNode activities = input.putArray("activityIndexCards");
-    cards.forEach(card -> activities.add(card.toNavigationJson(corpus)));
+    cards.forEach(card -> {
+      ObjectNode navigation = card.toNavigationJson(corpus, references != null);
+      if (references != null) {
+        navigation.put("activityId", references.localId(card.activityId()));
+      }
+      activities.add(navigation);
+    });
     ArrayNode files = input.putArray("files");
     ArrayNode descriptions = input.putArray("projectDescriptions");
     if (sourceText != null) {
@@ -336,18 +555,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
                 item.put("mediaType", file.mediaType());
                 item.put("sizeBytes", file.sizeBytes());
                 item.put("lineCount", file.lineCount());
-                String name = file.path().substring(file.path().lastIndexOf('/') + 1);
-                if (name.equalsIgnoreCase("README")
-                    || name.toUpperCase(java.util.Locale.ROOT).startsWith("README.")) {
-                  FrozenProcessSourceCorpus.SourceText description =
-                      sourceText.read(
-                          file.fileKey(), FrozenProcessSourceCorpus.ReadRange.wholeFile());
-                  ObjectNode saved = descriptions.addObject();
-                  saved.put("fileKey", file.fileKey());
-                  saved.put("path", description.path());
-                  saved.put("complete", description.complete());
-                  saved.put("text", description.text());
-                }
+                addProjectDescription(sourceText, file, descriptions);
               });
     }
     if (focusQuestion == null) {
@@ -355,8 +563,41 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     } else {
       input.put("focusQuestion", focusQuestion);
     }
-    input.put(
-        "instruction", "先从已保存项目说明与全部导航提出可修正的系统/业务假设，再提出调查问题、跨活动候选和实际阅读请求；旧目录是输入，不新增分类调用，也不编写详细过程。");
+    String instruction = "先从已保存项目说明与全部导航提出可修正的系统/业务假设，再提出调查问题、跨活动候选和实际阅读请求；旧目录是输入，不新增分类调用，也不编写详细过程。";
+    if (references != null) {
+      instruction += "活动编号沿用合并索引。已存候选按candidateLocalId引用，候选范围沿用原用途。";
+    }
+    input.put("instruction", instruction);
+    return input;
+  }
+
+  private static void addProjectDescription(
+      FrozenProcessSourceCorpus sourceText, FrozenProcessSourceCorpus.SourceFile file,
+      ArrayNode descriptions) {
+    String name = file.path().substring(file.path().lastIndexOf('/') + 1);
+    if (name.equalsIgnoreCase("README") || name.toUpperCase(java.util.Locale.ROOT).startsWith("README.")) {
+      FrozenProcessSourceCorpus.SourceText description =
+          sourceText.read(file.fileKey(), FrozenProcessSourceCorpus.ReadRange.wholeFile());
+      descriptions.addObject().put("fileKey", file.fileKey()).put("path", description.path())
+          .put("complete", description.complete()).put("text", description.text());
+    }
+  }
+
+  private static ObjectNode compactMaterialSelectionInput(
+      ObjectNode base, CatalogResult catalog, CatalogActivityReferences references) {
+    ObjectNode input = base.deepCopy();
+    ArrayNode candidates = input.putArray("savedCatalogCandidates");
+    for (Candidate candidate : catalog.candidates()) {
+      ObjectNode value = candidate.toJson();
+      value.remove(List.of("candidateId", "scope", "contextActivityIds"));
+      references.remapUses(value.path("activityUses"), false);
+      candidates.add(value);
+    }
+    ArrayNode dispositions = input.putArray("savedActivityDispositions");
+    for (ProcessCoverage.ActivityDisposition disposition : catalog.activityDispositions()) {
+      dispositions.addObject().put("activityId", references.localId(disposition.activityId()))
+          .put("disposition", disposition.disposition()).put("reason", disposition.reason());
+    }
     return input;
   }
 
@@ -469,12 +710,15 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       List<ActivityIndexCard> cards,
       FrozenCorpus corpus,
       FrozenProcessSourceCorpus sourceText,
-      ProcessDiscoveryRequest request) {
+      ProcessDiscoveryRequest request,
+      ReadingNavigation navigation) {
+    List<SourceReadRequest> requested = navigation == null ? initialRequests
+        : selectCandidateMaterials(ordinal, candidate, investigationContext, corpus, request, navigation);
     PacketMaterials initial =
         packetMaterials(
             candidate,
             candidate.contextActivityIds(),
-            initialRequests,
+            requested,
             corpus,
             sourceText,
             List.of(),
@@ -496,19 +740,24 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
                 initial.readingRecords().stream().map(ReadingRecord::recordId).toList(),
                 List.of(),
                 initial.sources()));
-    ObjectNode input =
-        readingCheckInput(initialPacket, corpus, cards, sourceText, initial.readingRecords());
-    requireInputCapacity(input, request.profile(), "PROCESS_READING_CHECK_INPUT_CAPACITY_EXCEEDED");
-    ReadingCheck check =
-        singleDecision(
-            READING_CHECK,
-            "process-reading-check-" + idSuffix(candidate.candidateId()),
-            input,
-            readingCheckSchema(initialPacket, corpus, cards, sourceText),
-            request.profile(),
-            binding("processGroup", ordinal),
-            "process-reading-check",
-            value -> parseReadingCheck(value, candidate, cards, initial.readingRecords()));
+    ObjectNode input = readingCheckInput(initialPacket, corpus, cards, sourceText,
+        initial.readingRecords(), navigation);
+    ObjectNode schema = readingCheckSchema(initialPacket, corpus, cards, sourceText, navigation);
+    ReadingCheck check;
+    if (navigation == null) {
+      requireInputCapacity(input, request.profile(), "PROCESS_READING_CHECK_INPUT_CAPACITY_EXCEEDED");
+      check = singleDecision(READING_CHECK, "process-reading-check-" + idSuffix(candidate.candidateId()),
+          input, schema, request.profile(), binding("processGroup", ordinal), "process-reading-check",
+          value -> parseReadingCheck(value, candidate, cards, initial.readingRecords()));
+    } else {
+      check = boundedDecision(BOUNDED_READING_CHECK,
+          "process-bounded-reading-check-" + idSuffix(candidate.candidateId()), input, schema,
+          request.profile(), binding("processGroup", ordinal), "process-bounded-reading-check", value -> {
+            requireBoundedReadRequests(array(value, "supplementaryRequests"), navigation);
+            return parseReadingCheck(navigation.references().expandReadingCheck(value), candidate,
+                cards, initial.readingRecords());
+          });
+    }
     List<ReadingRecord> retained =
         initial.readingRecords().stream()
             .filter(record -> check.retainedReadingRecordIds().contains(record.recordId()))
@@ -572,7 +821,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
                       sample.cards,
                       sample.corpus,
                       sample.sourceText,
-                      sample.request))
+                      sample.request, sample.navigation))
           .toList();
     }
     List<BoundedModelJobExecutor.ModelJob<ReadingPacket>> jobs = new ArrayList<>();
@@ -601,7 +850,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
                       sample.cards,
                       sample.corpus,
                       sample.sourceText,
-                      sample.request)));
+                      sample.request, sample.navigation)));
     }
     return executor().execute(jobs, ignored -> {}).stream()
         .map(BoundedModelJobExecutor.CompletedJob::result)
@@ -618,13 +867,18 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
 
   private ObjectNode materialSelectionSchema(
       List<ActivityIndexCard> cards, FrozenCorpus corpus, FrozenProcessSourceCorpus sourceText) {
+    return materialSelectionSchemaForReferences(cardIds(cards), corpus, sourceText);
+  }
+
+  private ObjectNode materialSelectionSchemaForReferences(
+      List<String> activityIds, FrozenCorpus corpus, FrozenProcessSourceCorpus sourceText) {
     ObjectNode root = objectSchema();
     ObjectNode properties = root.putObject("properties");
     properties.set("systemAssessment", systemAssessmentSchema());
     properties.set(
-        "candidateChanges", arraySchema(selectionCandidateSchema(cards, corpus, sourceText)));
-    properties.set("oldCandidateDecisions", arraySchema(oldCandidateDecisionSchema(cards)));
-    properties.set("changedActivityDispositions", arraySchema(activityDispositionSchema(cards)));
+        "candidateChanges", arraySchema(selectionCandidateSchema(activityIds, corpus, sourceText)));
+    properties.set("oldCandidateDecisions", arraySchema(oldCandidateDecisionSchema()));
+    properties.set("changedActivityDispositions", arraySchema(activityDispositionSchema(activityIds)));
     required(
         root,
         "systemAssessment",
@@ -632,6 +886,46 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
         "oldCandidateDecisions",
         "changedActivityDispositions");
     return root;
+  }
+
+  private ObjectNode globalAssessmentSchema(List<String> activityIds) {
+    ObjectNode schema = objectSchema();
+    schema.putObject("$defs").set("globalActivityId", activityIds.isEmpty() ? textSchema() : enumSchema(activityIds));
+    ObjectNode properties = schema.putObject("properties");
+    properties.set("systemAssessment", systemAssessmentSchema());
+    ObjectNode candidate = objectSchema();
+    ObjectNode fields = candidate.putObject("properties");
+    for (String field : List.of("candidateLocalId", "name", "purpose", "scope")) {
+      fields.set(field, textSchema());
+    }
+    fields.set("activityUses", arraySchema(readingCheckCandidateUseSchema()));
+    fields.set("contextActivityIds", enumArrayReferenceSchema("globalActivityId", activityIds));
+    fields.set("investigationQuestions", stringsSchema());
+    required(candidate, "candidateLocalId", "name", "purpose", "scope", "activityUses",
+        "contextActivityIds", "investigationQuestions");
+    ObjectNode changes = arraySchema(candidate);
+    ObjectNode dispositions = arraySchema(readingCheckActivityDispositionSchema());
+    if (activityIds.isEmpty()) {
+      changes.put("maxItems", 0);
+      dispositions.put("maxItems", 0);
+    }
+    properties.set("candidateChanges", changes);
+    properties.set("oldCandidateDecisions", arraySchema(oldCandidateDecisionSchema()));
+    properties.set("changedActivityDispositions", dispositions);
+    required(schema, "systemAssessment", "candidateChanges", "oldCandidateDecisions",
+        "changedActivityDispositions");
+    return schema;
+  }
+
+  private ObjectNode candidateMaterialSchema(Candidate candidate, ReadingNavigation navigation) {
+    ObjectNode schema = objectSchema();
+    ObjectNode definitions = schema.putObject("$defs");
+    definitions.set("frozenFileKey", enumSchema(navigation.fileKeys()));
+    ObjectNode properties = schema.putObject("properties");
+    properties.set("candidateId", enumSchema(List.of(candidate.candidateId())));
+    properties.set("initialReadingRequests", arraySchema(boundedSourceReadRequestSchema(navigation)));
+    required(schema, "candidateId", "initialReadingRequests");
+    return schema;
   }
 
   private ObjectNode systemAssessmentSchema() {
@@ -669,9 +963,10 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       ReadingPacket packet,
       FrozenCorpus corpus,
       List<ActivityIndexCard> cards,
-      FrozenProcessSourceCorpus sourceText) {
+      FrozenProcessSourceCorpus sourceText,
+      ReadingNavigation navigation) {
     ObjectNode root = objectSchema();
-    List<String> activityIds = cardIds(cards);
+    List<String> activityIds = navigation == null ? cardIds(cards) : navigation.references().localIds();
     List<String> fileKeys =
         sourceText == null
             ? List.of()
@@ -690,8 +985,8 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     activityUses.put("minItems", 1);
     properties.set("activityUses", activityUses);
     properties.set("contextActivityIds", enumArrayReferenceSchema("globalActivityId", activityIds));
-    properties.set(
-        "supplementaryRequests", arraySchema(readingCheckSourceReadRequestSchema(corpus)));
+    properties.set("supplementaryRequests", arraySchema(navigation == null
+        ? readingCheckSourceReadRequestSchema(corpus) : boundedSourceReadRequestSchema(navigation)));
     properties.set("unresolvedQuestions", stringsSchema());
     List<String> readingRecordIds = new ArrayList<>();
     packet
@@ -740,9 +1035,21 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
   private ObjectNode readingCheckSourceReadRequestSchema(FrozenCorpus corpus) {
     List<String> sourceRefs =
         corpus.sourceReferences().stream().map(SourceReference::ref).sorted(UTF8_ORDER).toList();
+    return referencedFileReadRequests(sourceRefs, false);
+  }
+
+  private ObjectNode boundedSourceReadRequestSchema(ReadingNavigation navigation) {
+    List<String> sources = new ArrayList<>();
+    navigation.sourceLocators().fieldNames().forEachRemaining(sources::add);
+    return referencedFileReadRequests(sources, true);
+  }
+
+  private ObjectNode referencedFileReadRequests(List<String> sourceRefs, boolean omitUnavailableSources) {
     ObjectNode variants = JsonNodeFactory.instance.objectNode();
     ArrayNode anyOf = variants.putArray("anyOf");
-    anyOf.add(sourceReadRequestVariant("SOURCE_REF", enumSchema(sourceRefs), null, false, false));
+    if (!omitUnavailableSources || !sourceRefs.isEmpty()) {
+      anyOf.add(sourceReadRequestVariant("SOURCE_REF", enumSchema(sourceRefs), null, false, false));
+    }
     anyOf.add(
         sourceReadRequestVariant(
             "WHOLE_FILE", null, definitionReference("frozenFileKey"), false, false));
@@ -756,15 +1063,15 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
   }
 
   private ObjectNode selectionCandidateSchema(
-      List<ActivityIndexCard> cards, FrozenCorpus corpus, FrozenProcessSourceCorpus sourceText) {
+      List<String> activityIds, FrozenCorpus corpus, FrozenProcessSourceCorpus sourceText) {
     ObjectNode schema = objectSchema();
     ObjectNode properties = schema.putObject("properties");
     properties.set("candidateLocalId", textSchema());
     properties.set("name", textSchema());
     properties.set("purpose", textSchema());
     properties.set("scope", textSchema());
-    properties.set("activityUses", arraySchema(candidateUseSchema(cards)));
-    properties.set("contextActivityIds", enumArraySchema(cardIds(cards)));
+    properties.set("activityUses", arraySchema(candidateUseSchema(activityIds)));
+    properties.set("contextActivityIds", enumArraySchema(activityIds));
     properties.set("investigationQuestions", stringsSchema());
     properties.set(
         "initialReadingRequests", arraySchema(sourceReadRequestSchema(corpus, sourceText)));
@@ -781,7 +1088,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     return schema;
   }
 
-  private ObjectNode oldCandidateDecisionSchema(List<ActivityIndexCard> cards) {
+  private ObjectNode oldCandidateDecisionSchema() {
     ObjectNode schema = objectSchema();
     ObjectNode properties = schema.putObject("properties");
     properties.set("candidateLocalId", textSchema());
@@ -792,10 +1099,10 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     return schema;
   }
 
-  private ObjectNode candidateUseSchema(List<ActivityIndexCard> cards) {
+  private ObjectNode candidateUseSchema(List<String> activityIds) {
     ObjectNode use = objectSchema();
     ObjectNode properties = use.putObject("properties");
-    properties.set("activityId", enumSchema(cardIds(cards)));
+    properties.set("activityId", enumSchema(activityIds));
     properties.set("role", enumSchema(CANDIDATE_ROLES.stream().sorted().toList()));
     properties.set("variant", textSchema());
     required(use, "activityId", "role", "variant");
@@ -1158,7 +1465,8 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       FrozenCorpus corpus,
       List<ActivityIndexCard> cards,
       FrozenProcessSourceCorpus sourceText,
-      List<ReadingRecord> records) {
+      List<ReadingRecord> records,
+      ReadingNavigation boundedNavigation) {
     ObjectNode input = packetInput(packet, corpus);
     Map<String, SourceReference> checkSources = new LinkedHashMap<>();
     Map<SourceIdentity, SourceReference> sourcesByIdentity = new LinkedHashMap<>();
@@ -1222,13 +1530,24 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
                                   source.startLine() + SAVED_SOURCE_LOCATOR_LINES - 1)))
                       .text());
             });
+    if (boundedNavigation != null) {
+      input.put("task", BOUNDED_READING_CHECK);
+      CatalogActivityReferences references = boundedNavigation.references();
+      input.set("candidate", references.localCandidate(object(input.path("candidate"))));
+      ObjectNode detail = object(input.path("readingPacket"));
+      detail.set("candidate", references.localCandidate(object(detail.path("candidate"))));
+      references.remapUses(array(detail, "reviewedActivities"), false);
+      input.set("allActivityNavigation", boundedNavigation.checkActivities());
+      boundedNavigation.addSourceMenus(input);
+      return input;
+    }
     input.put("task", READING_CHECK);
     ArrayNode navigation = input.putArray("activityIndexCards");
     cards.stream()
         .filter(card -> !packet.activityIds().contains(card.activityId()))
         .forEach(
             card -> {
-              ObjectNode value = card.toNavigationJson(corpus);
+              ObjectNode value = card.toNavigationJson(corpus, false);
               value.remove("terms");
               navigation.add(value);
             });
@@ -1301,25 +1620,263 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     return value.isInt() && value.intValue() >= 0 ? value.intValue() : -1;
   }
 
-  private CatalogResult discoverCatalog(
-      List<ActivityIndexCard> cards, ProcessDiscoveryProfile profile) {
+  private CatalogCapacityPlan planCatalogCapacity(
+      List<ActivityIndexCard> cards,
+      FrozenCorpus corpus,
+      FrozenProcessSourceCorpus sourceText,
+      ProcessDiscoveryProfile profile,
+      String focusQuestion) {
+    return planCatalogCapacity(cards, corpus, sourceText, profile, focusQuestion, null);
+  }
+
+  private CatalogCapacityPlan planCatalogCapacity(
+      List<ActivityIndexCard> cards,
+      FrozenCorpus corpus,
+      FrozenProcessSourceCorpus sourceText,
+      ProcessDiscoveryProfile profile,
+      String focusQuestion,
+      ReadingNavigation navigation) {
+    return planCatalogCapacity(cards, corpus, sourceText, profile, focusQuestion, navigation, true);
+  }
+
+  private CatalogCapacityPlan planCatalogCapacity(
+      List<ActivityIndexCard> cards, FrozenCorpus corpus, FrozenProcessSourceCorpus sourceText,
+      ProcessDiscoveryProfile profile, String focusQuestion, ReadingNavigation navigation,
+      boolean recordRefusal) {
     List<List<ActivityIndexCard>> shards = catalogShards(cards, profile);
+    if (shards.size() == 1 && navigation == null) {
+      return new CatalogCapacityPlan(shards, List.of(), null, 0, null, null, null, 0, 0);
+    }
+
+    CatalogActivityReferences references = navigation == null
+        ? CatalogActivityReferences.from(cards) : navigation.references();
+    ObjectNode mergeBase = compactCatalogMergeInput(cards, references);
+    ObjectNode mergeSchema = mergedCatalogSchema(references.localIds());
+    CatalogResult empty = new CatalogResult(List.of(), List.of(), List.of(), List.of(), List.of());
+    ObjectNode selectionBase = navigation == null
+        ? materialSelectionInput(empty, cards, corpus, sourceText, focusQuestion, references)
+        : globalAssessmentInput(cards, sourceText, focusQuestion, references);
+    ObjectNode selectionSchema = navigation == null
+        ? materialSelectionSchemaForReferences(references.localIds(), corpus, sourceText)
+        : globalAssessmentSchema(references.localIds());
+    int selectionLimit = availableInputBytes(
+        navigation == null ? "process-material-selection" : "process-global-assessment",
+        navigation == null ? MATERIAL_SELECTION : GLOBAL_ASSESSMENT, selectionSchema,
+        profile.maxModelOutputBytes(), profile, binding("repositorySummary", 0));
+    int mergeFloor = minimumCatalogOutputBytes(references.localIds());
+    // Candidate fields come from REVIEW. The reconciled denominator can also borrow DRAFT reasons.
+    int fallbackReasonBytes = canonicalJson.encodeCanonical(
+        JsonNodeFactory.instance.textNode(REMOVED_MEMBER_REASON)).size();
+    long selectionFixed = (long) canonicalJson.encodeCanonical(selectionBase).size()
+        + (long) fallbackReasonBytes * cards.size();
+    long mergeFixed = (long) canonicalJson.encodeCanonical(mergeBase).size() + shards.size() - 1;
+    int mergeLimit = (int) Math.min(profile.maxModelOutputBytes(),
+        Math.max(0, (selectionLimit - selectionFixed) / 2));
+
+    if (navigation != null && mergeLimit < mergeFloor) {
+      throw capacityFailure(GLOBAL_ASSESSMENT, "process-global-assessment",
+          selectionFixed + 2L * mergeFloor, selectionLimit, recordRefusal);
+    }
+    if (shards.size() == 1) {
+      List<ActivityIndexCard> shard = shards.get(0);
+      int minimum = minimumCatalogOutputBytes(cardIds(shard));
+      int output = Math.min(mergeLimit, maximumPairOutput("business-catalog", CATALOG_DRAFT,
+          CATALOG_REVIEW, canonicalJson.encodeCanonical(catalogInput(shard, List.of())).size(),
+          catalogSchema(shard), profile, binding("repositorySummary", 0)));
+      if (output < minimum) throw failure("PROCESS_CATALOG_REVIEW_INPUT_CAPACITY_EXCEEDED");
+      return new CatalogCapacityPlan(shards, List.of(), references, output, mergeBase,
+          selectionBase, selectionSchema, 0, selectionFixed + 2L * output);
+    }
+
+    List<CatalogShardCapacity> shardCapacities = new ArrayList<>();
+    long minimumShardBytes = 0;
+    for (int ordinal = 0; ordinal < shards.size(); ordinal++) {
+      List<ActivityIndexCard> shard = shards.get(ordinal);
+      ObjectNode input = catalogShardInput(shard, ordinal, shards.size());
+      ObjectNode schema = catalogSchema(shard);
+      int floor = minimumCatalogOutputBytes(cardIds(shard));
+      int limit = maximumPairOutput(
+          "business-catalog-shard-" + ordinal, CATALOG_SHARD_DRAFT, CATALOG_SHARD_REVIEW,
+          canonicalJson.encodeCanonical(input).size(), schema, profile, binding("processGroup", ordinal));
+      int maxIdExpansion = shard.stream().mapToInt(card -> {
+        int local = references.localId(card.activityId()).length() + 2;
+        return Math.max(0, local - canonicalJson.encodeCanonical(
+            JsonNodeFactory.instance.textNode(card.activityId())).size());
+      }).max().orElse(0);
+      CatalogShardCapacity shardCapacity = new CatalogShardCapacity(floor, limit, maxIdExpansion);
+      shardCapacities.add(shardCapacity);
+      minimumShardBytes += shardCapacity.normalizedOutput(floor);
+    }
+
+    ModelJobProviderBinding mergeBinding = binding("repositorySummary", 0);
+    String draftId = "business-catalog-merge-draft";
+    int mergeDraftLimit = availableInputBytes(
+        draftId, CATALOG_MERGE_DRAFT, mergeSchema, mergeFloor, profile, mergeBinding);
+    if (mergeFixed + minimumShardBytes > mergeDraftLimit) {
+      throw failure("PROCESS_CATALOG_MERGE_INPUT_CAPACITY_EXCEEDED");
+    }
+    int mergeReviewLimit = availableInputBytes(
+        "business-catalog-merge-review", CATALOG_MERGE_REVIEW, mergeSchema,
+        mergeFloor, profile, mergeBinding);
+    if (mergeFixed + minimumShardBytes + mergeFloor + 15 > mergeReviewLimit) {
+      throw failure("PROCESS_CATALOG_MERGE_REVIEW_INPUT_CAPACITY_EXCEEDED");
+    }
+    if (mergeLimit < mergeFloor) {
+      throw failure("PROCESS_MATERIAL_SELECTION_INPUT_CAPACITY_EXCEEDED");
+    }
+    for (CatalogShardCapacity shard : shardCapacities) {
+      if (shard.maximumOutput() < shard.minimumOutput()) {
+        throw failure("PROCESS_CATALOG_SHARD_REVIEW_INPUT_CAPACITY_EXCEEDED");
+      }
+    }
+
+    // Share remaining room by the measured minimum envelope sizes. Larger consumers stop at
+    // their own feasible maximum, rather than claiming capacity from a smaller provider lane.
+    int low = 0;
+    int high = profile.maxModelOutputBytes();
+    List<Integer> shardOutput = List.of();
+    int mergeOutput = 0;
+    long maximumMergeInput = 0;
+    while (low <= high) {
+      int extra = low + (high - low) / 2;
+      int proposedMerge = (int) Math.min(mergeLimit, (long) mergeFloor + extra);
+      List<Integer> proposedShards = new ArrayList<>();
+      long mergedInput = mergeFixed;
+      for (CatalogShardCapacity shard : shardCapacities) {
+        int proposed = (int) Math.min(shard.maximumOutput(),
+            shard.minimumOutput() + (long) extra * shard.minimumOutput() / mergeFloor);
+        proposedShards.add(proposed);
+        mergedInput += shard.normalizedOutput(proposed);
+      }
+      int maximumMergeOutput = maximumPairOutput(
+          "business-catalog-merge", CATALOG_MERGE_DRAFT, CATALOG_MERGE_REVIEW,
+          mergedInput, mergeSchema, profile, mergeBinding);
+      if (proposedMerge <= maximumMergeOutput) {
+        mergeOutput = proposedMerge;
+        shardOutput = List.copyOf(proposedShards);
+        maximumMergeInput = mergedInput;
+        if (extra == high) {
+          break;
+        }
+        low = extra + 1;
+      } else {
+        high = extra - 1;
+      }
+    }
+    if (mergeOutput == 0) {
+      throw failure("PROCESS_CATALOG_MERGE_REVIEW_INPUT_CAPACITY_EXCEEDED");
+    }
+    return new CatalogCapacityPlan(
+        shards, shardOutput, references, mergeOutput, mergeBase, selectionBase, selectionSchema,
+        maximumMergeInput, selectionFixed + 2L * mergeOutput);
+  }
+
+  private int minimumCatalogOutputBytes(List<String> activityIds) {
+    ObjectNode response = JsonNodeFactory.instance.objectNode();
+    response.putArray("businessAreas");
+    response.putArray("aliases");
+    response.putArray("candidateProcesses");
+    ArrayNode dispositions = response.putArray("activityDispositions");
+    activityIds.forEach(id -> dispositions.addObject().put("activityId", id)
+        .put("disposition", "UNCLASSIFIED").put("reason", "-"));
+    response.putArray("unresolvedQuestions");
+    return canonicalJson.encodeCanonical(response).size();
+  }
+
+  private int maximumPairOutput(
+      String taskBase, String draft, String review, long input, ObjectNode schema,
+      ProcessDiscoveryProfile profile, ModelJobProviderBinding binding) {
+    long maximum = (long) profile.maxModelInputBytes() - input - 15;
+    Integer promptLimit = providedPromptLimit(binding);
+    if (promptLimit != null) {
+      if (input > promptLimit - fixedPromptUnits(draft)) return 0;
+      maximum = Math.min(maximum, promptLimit - fixedPromptUnits(review) - input - 15);
+    }
+    if (binding.capacity() != null) {
+      var schemaBytes = canonicalJson.encodeCanonical(schema);
+      int providerDraft = binding.capacity().availableInputBytes(taskBase + "-draft", draft,
+          BusinessProcessPromptCatalog.instructionsFor(draft), schemaBytes, 0);
+      int providerReview = binding.capacity().availableInputBytes(taskBase + "-review", review,
+          BusinessProcessPromptCatalog.instructionsFor(review), schemaBytes, 0);
+      maximum = Math.min(maximum, providerDraft - input);
+      maximum = Math.min(maximum, (providerReview - input - 15) / 2);
+    }
+    return (int) Math.max(0, Math.min(profile.maxModelOutputBytes(), maximum));
+  }
+
+  private int availableInputBytes(
+      String taskId, String taskKind, ObjectNode schema, int outputBytes,
+      ProcessDiscoveryProfile profile, ModelJobProviderBinding binding) {
+    int available = profile.maxModelInputBytes();
+    Integer promptLimit = providedPromptLimit(binding);
+    if (promptLimit != null) {
+      available = Math.min(available, Math.max(0, promptLimit - fixedPromptUnits(taskKind)));
+    }
+    if (binding.capacity() == null) return available;
+    return Math.min(available, binding.capacity().availableInputBytes(
+        taskId, taskKind, BusinessProcessPromptCatalog.instructionsFor(taskKind),
+        canonicalJson.encodeCanonical(schema), outputBytes));
+  }
+
+  private Integer providedPromptLimit(ModelJobProviderBinding binding) {
+    ModelRuntimeIdentityV1 identity = binding.expectedRuntimeIdentity();
+    if (!boundedReading || identity == null) return null;
+    return switch (identity.upstreamProvider()) {
+      case "codex_subscription", "codex_subscription_fast", "codex_subscription_normal_refinement" ->
+          CodexSubscriptionStructuredProvider.providedMaterialsPromptUtf16Limit();
+      default -> null;
+    };
+  }
+
+  private static int fixedPromptUnits(String kind) {
+    ImmutableBytes empty = ImmutableBytes.copyOf(new byte[0]);
+    return new StructuredModelRequest(kind, kind, BusinessProcessPromptCatalog.instructionsFor(kind),
+        empty, empty, 1).presentedPrompt().length();
+  }
+
+  private IllegalArgumentException capacityFailure(
+      String taskKind, String taskId, long actual, int capacity) {
+    return capacityFailure(taskKind, taskId, actual, capacity, true);
+  }
+
+  private IllegalArgumentException capacityFailure(
+      String taskKind, String taskId, long actual, int capacity, boolean recordRefusal) {
+    String reason = taskKind + "_INPUT_CAPACITY_EXCEEDED";
+    if (recordRefusal && boundedReading && modelJobs != null) {
+      ObjectNode receipt = JsonNodeFactory.instance.objectNode()
+          .put("schemaVersion", "process-reading-capacity-refusal").put("status", "FAILED")
+          .put("reason", reason).put("runId", modelJobs.runId().value())
+          .put("taskKind", taskKind).put("taskId", taskId)
+          .put("actualBytes", actual).put("maximumBytes", capacity)
+          .put("providerDispatchedForRole", false);
+      new PrivateModelJobResultStore(modelJobs.journalDirectory(), modelJobs.runId(), "process-capacity")
+          .writeTerminalFailure(taskId, receipt);
+    }
+    return failure(reason + " " + taskId + " actualBytes=" + actual + " maximumBytes=" + capacity);
+  }
+
+  private CatalogResult discoverCatalog(
+      List<ActivityIndexCard> cards, ProcessDiscoveryProfile profile, CatalogCapacityPlan plan) {
+    List<List<ActivityIndexCard>> shards = plan.shards();
     if (shards.size() == 1) {
       ObjectNode input = catalogInput(shards.get(0), List.of());
+      boolean bounded = plan.references() != null;
       ObjectNode reviewed =
-          draftAndReview(
+          draftAndReviewPair(
               CATALOG_DRAFT,
               CATALOG_REVIEW,
               "business-catalog",
               input,
               catalogSchema(shards.get(0)),
-              profile,
+              bounded ? withCatalogOutputLimit(profile, plan.mergeOutputBytes()) : profile,
               binding("repositorySummary", 0),
-              "process-catalog");
+              "process-catalog", bounded).review().value();
       return parseCatalog(reviewed, cards);
     }
-    List<ObjectNode> shardCatalogs = discoverCatalogShards(shards, profile);
-    ObjectNode mergeInput = catalogInput(cards, shardCatalogs);
+    List<ObjectNode> shardCatalogs = discoverCatalogShards(shards, plan.shardOutputBytes(), profile);
+    ObjectNode mergeInput = plan.mergeBase();
+    ArrayNode catalogs = mergeInput.withArray("reviewedShardCatalogs");
+    shardCatalogs.forEach(shard -> catalogs.add(plan.references().remapCatalog(shard, false)));
     requireInputCapacity(mergeInput, profile, "PROCESS_CATALOG_MERGE_INPUT_CAPACITY_EXCEEDED");
     ReviewedPair reviewed =
         draftAndReviewPair(
@@ -1327,19 +1884,23 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
             CATALOG_MERGE_REVIEW,
             "business-catalog-merge",
             mergeInput,
-            mergedCatalogSchema(cards),
-            profile,
+            mergedCatalogSchema(plan.references().localIds()),
+            withCatalogOutputLimit(profile, plan.mergeOutputBytes()),
             binding("repositorySummary", 0),
-            "process-catalog");
-    return parseMergedCatalogReview(reviewed.draft().value(), reviewed.review().value(), cards);
+            "process-catalog",
+            true);
+    return parseMergedCatalogReview(
+        plan.references().remapCatalog(reviewed.draft().value(), true),
+        plan.references().remapCatalog(reviewed.review().value(), true), cards);
   }
 
   private List<ObjectNode> discoverCatalogShards(
-      List<List<ActivityIndexCard>> shards, ProcessDiscoveryProfile profile) {
+      List<List<ActivityIndexCard>> shards, List<Integer> outputBytes, ProcessDiscoveryProfile profile) {
     if (modelJobs == null) {
       List<ObjectNode> result = new ArrayList<>();
       for (int index = 0; index < shards.size(); index++) {
-        result.add(discoverCatalogShard(shards.get(index), index, shards.size(), profile));
+        result.add(discoverCatalogShard(shards.get(index), index, shards.size(),
+            withCatalogOutputLimit(profile, outputBytes.get(index))));
       }
       return List.copyOf(result);
     }
@@ -1349,16 +1910,17 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       ObjectNode input = catalogShardInput(shards.get(index), index, shards.size());
       ObjectNode schema = catalogSchema(shards.get(index));
       ModelJobProviderBinding binding = binding("processGroup", ordinal);
+      ProcessDiscoveryProfile shardProfile = withCatalogOutputLimit(profile, outputBytes.get(index));
       jobs.add(
           new BoundedModelJobExecutor.ModelJob<>(
               "catalog-shard-" + ordinal,
               inputFingerprint(
-                  CATALOG_SHARD_DRAFT, CATALOG_SHARD_REVIEW, input, schema, profile, binding),
+                  CATALOG_SHARD_DRAFT, CATALOG_SHARD_REVIEW, input, schema, shardProfile, binding),
               binding,
               () ->
                   new IndexedJson(
                       ordinal,
-                      discoverCatalogShard(shards.get(ordinal), ordinal, shards.size(), profile))));
+                      discoverCatalogShard(shards.get(ordinal), ordinal, shards.size(), shardProfile))));
     }
     return executor().execute(jobs, ignored -> {}).stream()
         .map(BoundedModelJobExecutor.CompletedJob::result)
@@ -1370,7 +1932,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
   private ObjectNode discoverCatalogShard(
       List<ActivityIndexCard> shard, int ordinal, int pageCount, ProcessDiscoveryProfile profile) {
     ObjectNode reviewed =
-        draftAndReview(
+        draftAndReviewPair(
             CATALOG_SHARD_DRAFT,
             CATALOG_SHARD_REVIEW,
             "business-catalog-shard-" + ordinal,
@@ -1378,9 +1940,16 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
             catalogSchema(shard),
             profile,
             binding("processGroup", ordinal),
-            "process-catalog");
+            "process-catalog", true).review().value();
     parseCatalog(reviewed, shard);
     return reviewed;
+  }
+
+  private static ProcessDiscoveryProfile withCatalogOutputLimit(ProcessDiscoveryProfile profile, int bytes) {
+    return new ProcessDiscoveryProfile(profile.maxCardsPerCatalogShard(),
+        profile.maxActivitiesPerCandidate(), profile.maxRequestedSourceRefs(),
+        profile.maxRequestedSourceChars(), profile.maxModelInputBytes(), bytes,
+        profile.maxProcessesPerCandidate(), profile.maxValuesPerField(), profile.maxTextCharsPerValue());
   }
 
   private ObjectNode catalogShardInput(List<ActivityIndexCard> shard, int ordinal, int pageCount) {
@@ -1653,8 +2222,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       proposed.add(card);
       boolean countExceeded = proposed.size() > profile.maxCardsPerCatalogShard();
       boolean bytesExceeded =
-          canonicalJson.encodeCanonical(catalogInput(proposed, List.of())).size()
-              > profile.maxModelInputBytes();
+          !catalogShardCanFit(proposed, result.size(), cards.size(), profile);
       if (!current.isEmpty() && (countExceeded || bytesExceeded)) {
         result.add(List.copyOf(current));
         current.clear();
@@ -1671,6 +2239,15 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       result.add(List.copyOf(current));
     }
     return List.copyOf(result);
+  }
+
+  private boolean catalogShardCanFit(List<ActivityIndexCard> cards, int ordinal, int maxPages,
+      ProcessDiscoveryProfile profile) {
+    ObjectNode input = catalogShardInput(cards, ordinal, maxPages);
+    return maximumPairOutput("business-catalog-shard-" + ordinal,
+        CATALOG_SHARD_DRAFT, CATALOG_SHARD_REVIEW, canonicalJson.encodeCanonical(input).size(),
+        catalogSchema(cards), profile, binding("processGroup", ordinal))
+        >= minimumCatalogOutputBytes(cardIds(cards));
   }
 
   private Consolidated consolidate(
@@ -1708,21 +2285,6 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     return new Consolidated(finalCatalog, coverage);
   }
 
-  private ObjectNode draftAndReview(
-      String draftKind,
-      String reviewKind,
-      String taskBase,
-      ObjectNode input,
-      ObjectNode schema,
-      ProcessDiscoveryProfile profile,
-      ModelJobProviderBinding binding,
-      String phase) {
-    return draftAndReviewPair(
-            draftKind, reviewKind, taskBase, input, schema, profile, binding, phase)
-        .review()
-        .value();
-  }
-
   private ReviewedPair draftAndReviewPair(
       String draftKind,
       String reviewKind,
@@ -1732,23 +2294,47 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       ProcessDiscoveryProfile profile,
       ModelJobProviderBinding binding,
       String phase) {
+    return draftAndReviewPair(draftKind, reviewKind, taskBase, input, schema, profile, binding,
+        phase, false);
+  }
+
+  private ReviewedPair draftAndReviewPair(
+      String draftKind, String reviewKind, String taskBase, ObjectNode input, ObjectNode schema,
+      ProcessDiscoveryProfile profile, ModelJobProviderBinding binding, String phase,
+      boolean requireCanonicalOutputLimit) {
     requireInputCapacity(input, profile, "PROCESS_MODEL_INPUT_CAPACITY_EXCEEDED");
     String fingerprint = inputFingerprint(draftKind, reviewKind, input, schema, profile, binding);
     ReviewedPair reused = reopenPair(phase, taskBase, fingerprint, binding);
     if (reused != null) {
+      if (requireCanonicalOutputLimit) {
+        requireCatalogOutputCapacity(reused.draft(), profile);
+        requireCatalogOutputCapacity(reused.review(), profile);
+      }
       return reused;
     }
     ModelCall draft = call(draftKind, taskBase + "-draft", input, schema, profile, binding);
+    if (requireCanonicalOutputLimit) {
+      requireCatalogOutputCapacity(draft, profile);
+    }
     ObjectNode reviewInput = input.deepCopy();
     reviewInput.set("actualDraft", draft.value());
     requireInputCapacity(reviewInput, profile, "PROCESS_MODEL_REVIEW_INPUT_CAPACITY_EXCEEDED");
     ModelCall review =
         call(reviewKind, taskBase + "-review", reviewInput, schema, profile, binding);
+    if (requireCanonicalOutputLimit) {
+      requireCatalogOutputCapacity(review, profile);
+    }
     if (!draft.runtimeIdentity().equals(review.runtimeIdentity())) {
       throw failure("PROCESS_JOB_RUNTIME_IDENTITY_MISMATCH");
     }
     savePair(phase, taskBase, fingerprint, binding, draft, review);
     return new ReviewedPair(draft, review);
+  }
+
+  private void requireCatalogOutputCapacity(ModelCall modelCall, ProcessDiscoveryProfile profile) {
+    if (canonicalJson.encodeCanonical(modelCall.value()).size() > profile.maxModelOutputBytes()) {
+      throw failure("PROCESS_CATALOG_CANONICAL_RESPONSE_CAPACITY_EXCEEDED");
+    }
   }
 
   private ModelCall call(
@@ -1758,17 +2344,26 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       ObjectNode schema,
       ProcessDiscoveryProfile profile,
       ModelJobProviderBinding binding) {
+    String instructions = BusinessProcessPromptCatalog.instructionsFor(taskKind);
+    ImmutableBytes inputBytes = canonicalJson.encodeCanonical(input);
+    ImmutableBytes schemaBytes = canonicalJson.encodeCanonical(schema);
+    if (boundedReading && binding.capacity() != null) {
+      int room = binding.capacity().availableInputBytes(
+          taskId, taskKind, instructions, schemaBytes, profile.maxModelOutputBytes());
+      if (inputBytes.size() > room) throw capacityFailure(taskKind, taskId, inputBytes.size(), room);
+    }
+    StructuredModelRequest request = new StructuredModelRequest(
+        taskId, taskKind, instructions, inputBytes, schemaBytes, profile.maxModelOutputBytes());
+    Integer promptLimit = providedPromptLimit(binding);
+    if (promptLimit != null && (long) inputBytes.size() + fixedPromptUnits(taskKind) > promptLimit) {
+      int actualUnits = request.presentedPrompt().length();
+      if (actualUnits > promptLimit) {
+        throw failure(taskKind + "_PROMPT_UTF16_CAPACITY_EXCEEDED " + taskId
+            + " actualUnits=" + actualUnits + " maximumUnits=" + promptLimit);
+      }
+    }
     StructuredModelResponse response =
-        binding
-            .provider()
-            .generate(
-                new StructuredModelRequest(
-                    taskId,
-                    taskKind,
-                    BusinessProcessPromptCatalog.instructionsFor(taskKind),
-                    canonicalJson.encodeCanonical(input),
-                    canonicalJson.encodeCanonical(schema),
-                    profile.maxModelOutputBytes()));
+        binding.provider().generate(request);
     if (binding.expectedRuntimeIdentity() != null
         && !binding.expectedRuntimeIdentity().equals(response.runtimeIdentity())) {
       throw failure("PROCESS_JOB_RUNTIME_IDENTITY_MISMATCH");
@@ -1778,6 +2373,25 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       throw failure("PROCESS_MODEL_RESPONSE_INVALID");
     }
     return new ModelCall(value, response.runtimeIdentity());
+  }
+
+  private <T> T boundedDecision(
+      String taskKind, String jobKey, ObjectNode input, ObjectNode schema,
+      ProcessDiscoveryProfile profile, ModelJobProviderBinding binding, String phase,
+      Function<ObjectNode, T> parseDecision) {
+    int actual = canonicalJson.encodeCanonical(input).size();
+    int room = availableInputBytes(jobKey, taskKind, schema, profile.maxModelOutputBytes(), profile, binding);
+    if (actual > room) throw capacityFailure(taskKind, jobKey, actual, room);
+    Schema contract = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12).getSchema(schema);
+    return singleDecision(taskKind, jobKey, input, schema, profile, binding, phase, value -> {
+      requireIntermediateSchema(value, contract, taskKind + "_RESPONSE_INVALID");
+      return parseDecision.apply(value);
+    });
+  }
+
+  private static boolean boundedDecisionKind(String taskKind) {
+    return GLOBAL_ASSESSMENT.equals(taskKind) || CANDIDATE_MATERIAL.equals(taskKind)
+        || BOUNDED_READING_CHECK.equals(taskKind);
   }
 
   /** Executes one saved reading decision; unlike a process pair it has no DRAFT/REVIEW wrapper. */
@@ -1791,6 +2405,16 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       String phase,
       Function<ObjectNode, T> parseDecision) {
     String fingerprint = decisionFingerprint(taskKind, input, schema, profile, binding);
+    boolean bounded = boundedDecisionKind(taskKind);
+    if (bounded && modelJobs != null) {
+      ObjectNode own = new PrivateModelJobResultStore(modelJobs.journalDirectory(), modelJobs.runId(), phase)
+          .readClaimedProcessReadingDecision(jobKey, taskKind, fingerprint, binding.quotaScope(),
+              binding.expectedRuntimeIdentity(), input).orElse(null);
+      if (own != null) {
+        requireBoundedSavedRequest(own, taskKind, input, schema);
+        return parseDecision.apply(object(own.path("response")));
+      }
+    }
     if (modelJobs != null && modelJobs.reuseFromModelBatchId() != null) {
       PrivateModelJobResultStore source =
           new PrivateModelJobResultStore(
@@ -1801,6 +2425,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
                   jobKey, fingerprint, binding.quotaScope(), binding.expectedRuntimeIdentity())
               .orElse(null);
       if (saved != null) {
+        if (bounded) requireBoundedSavedRequest(saved, taskKind, input, schema);
         T decision = parseDecision.apply(object(saved.path("response")));
         ObjectNode copied = saved.deepCopy();
         copied.put("runId", modelJobs.runId().value());
@@ -1831,10 +2456,26 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       identity.put("sandbox", response.runtimeIdentity().sandbox());
       record.set("input", input);
       record.set("response", response.value());
+      if (bounded) {
+        record.put("systemInstructions", BusinessProcessPromptCatalog.instructionsFor(taskKind));
+        record.set("outputSchema", schema);
+      }
       new PrivateModelJobResultStore(modelJobs.journalDirectory(), modelJobs.runId(), phase)
           .writeDecision(jobKey, record);
     }
     return decision;
+  }
+
+  private void requireBoundedSavedRequest(
+      ObjectNode saved, String taskKind, ObjectNode input, ObjectNode schema) {
+    if (!taskKind.equals(saved.path("taskKind").asText())
+        || !BusinessProcessPromptCatalog.instructionsFor(taskKind).equals(saved.path("systemInstructions").asText())
+        || !(saved.path("input") instanceof ObjectNode savedInput)
+        || !(saved.path("outputSchema") instanceof ObjectNode savedSchema)
+        || !canonicalJson.encodeCanonical(input).equals(canonicalJson.encodeCanonical(savedInput))
+        || !canonicalJson.encodeCanonical(schema).equals(canonicalJson.encodeCanonical(savedSchema))) {
+      throw failure("PROCESS_READING_DECISION_REQUEST_INVALID");
+    }
   }
 
   private ModelJobProviderBinding binding(String phase, int ordinal) {
@@ -2261,7 +2902,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
                 disposition.put("reason", baseline.reason());
               } else if ("PROCESS_MEMBER".equals(baseline.disposition())) {
                 disposition.put("disposition", "UNCLASSIFIED");
-                disposition.put("reason", "目录审阅将该活动移出全部候选，未提供新的过程归属。");
+                disposition.put("reason", REMOVED_MEMBER_REASON);
               } else {
                 disposition.put("disposition", baseline.disposition());
                 disposition.put("reason", baseline.reason());
@@ -2827,6 +3468,45 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     return input;
   }
 
+  private static ObjectNode compactCatalogMergeInput(
+      List<ActivityIndexCard> cards, CatalogActivityReferences references) {
+    ObjectNode input = JsonNodeFactory.instance.objectNode();
+    input.put("task", "MERGE_CATALOG");
+    ArrayNode rows = input.putArray("activityIndexCards");
+    for (ActivityIndexCard card : cards) {
+      ObjectNode row = rows.addObject().put("activityId", references.localId(card.activityId()))
+          .put("name", card.name()).put("businessPurpose", card.businessPurpose());
+      if (card.sourceGroup() != null) {
+        row.set("sourceGroup", card.sourceGroup().toGroupPositionJson());
+      }
+    }
+    input.putArray("reviewedShardCatalogs");
+    input.put("instruction", "用活动索引和已审分片目录统一业务领域、候选关系和活动处置；"
+        + "使用索引中的原有编号，允许候选跨分片，不在本轮编写详细过程。");
+    return input;
+  }
+
+  private static ObjectNode activityDirectory(
+      List<ActivityIndexCard> cards, CatalogActivityReferences references, boolean globalAssessment) {
+    ObjectNode directory = JsonNodeFactory.instance.objectNode();
+    ArrayNode columns = directory.putArray("columns");
+    columns.add("activityId").add("name").add("businessPurpose");
+    if (globalAssessment) columns.add("businessObjects").add("terms");
+    columns.add("packetKey").add("groupPosition").add("groupSize");
+    ArrayNode rows = directory.putArray("rows");
+    for (ActivityIndexCard card : cards) {
+      ArrayNode row = rows.addArray().add(references.localId(card.activityId()))
+          .add(card.name()).add(card.businessPurpose());
+      if (globalAssessment) {
+        strings(row.addArray(), card.businessObjects());
+        strings(row.addArray(), card.terms());
+      }
+      ActivitySourceGroup group = card.sourceGroup();
+      row.add(group.packetKey()).add(group.groupPosition()).add(group.groupSize());
+    }
+    return directory;
+  }
+
   private static List<SourceReference> packetSources(
       FrozenCorpus corpus, List<ReadingPacket> packets) {
     Map<String, SourceReference> sources = new LinkedHashMap<>();
@@ -3064,12 +3744,16 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
   }
 
   private ObjectNode catalogSchema(List<ActivityIndexCard> cards) {
+    return catalogSchemaForReferences(cardIds(cards));
+  }
+
+  private ObjectNode catalogSchemaForReferences(List<String> activityIds) {
     ObjectNode root = objectSchema();
     ObjectNode properties = root.putObject("properties");
-    properties.set("businessAreas", arraySchema(areaSchema(cards)));
+    properties.set("businessAreas", arraySchema(areaSchema(activityIds)));
     properties.set("aliases", arraySchema(aliasSchema()));
-    properties.set("candidateProcesses", arraySchema(candidateSchema(cards)));
-    properties.set("activityDispositions", arraySchema(activityDispositionSchema(cards)));
+    properties.set("candidateProcesses", arraySchema(candidateSchema(activityIds)));
+    properties.set("activityDispositions", arraySchema(activityDispositionSchema(activityIds)));
     properties.set("unresolvedQuestions", stringsSchema());
     required(
         root,
@@ -3081,11 +3765,11 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     return root;
   }
 
-  private ObjectNode mergedCatalogSchema(List<ActivityIndexCard> cards) {
-    ObjectNode schema = catalogSchema(cards);
+  private ObjectNode mergedCatalogSchema(List<String> activityIds) {
+    ObjectNode schema = catalogSchemaForReferences(activityIds);
     ObjectNode dispositions = (ObjectNode) schema.path("properties").path("activityDispositions");
-    dispositions.put("minItems", cards.size());
-    dispositions.put("maxItems", cards.size());
+    dispositions.put("minItems", activityIds.size());
+    dispositions.put("maxItems", activityIds.size());
     return schema;
   }
 
@@ -3143,13 +3827,13 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     return root;
   }
 
-  private ObjectNode areaSchema(List<ActivityIndexCard> cards) {
+  private ObjectNode areaSchema(List<String> activityIds) {
     ObjectNode schema = objectSchema();
     ObjectNode properties = schema.putObject("properties");
     properties.set("areaLocalId", textSchema());
     properties.set("name", textSchema());
     properties.set("purpose", textSchema());
-    properties.set("activityIds", enumArraySchema(cardIds(cards)));
+    properties.set("activityIds", enumArraySchema(activityIds));
     required(schema, "areaLocalId", "name", "purpose", "activityIds");
     return schema;
   }
@@ -3163,7 +3847,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     return schema;
   }
 
-  private ObjectNode candidateSchema(List<ActivityIndexCard> cards) {
+  private ObjectNode candidateSchema(List<String> activityIds) {
     ObjectNode schema = objectSchema();
     ObjectNode properties = schema.putObject("properties");
     properties.set("candidateLocalId", textSchema());
@@ -3171,7 +3855,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     properties.set("purpose", textSchema());
     ObjectNode use = objectSchema();
     ObjectNode useProperties = use.putObject("properties");
-    useProperties.set("activityId", enumSchema(cardIds(cards)));
+    useProperties.set("activityId", enumSchema(activityIds));
     useProperties.set("role", enumSchema(CANDIDATE_ROLES.stream().sorted().toList()));
     useProperties.set("variant", textSchema());
     required(use, "activityId", "role", "variant");
@@ -3180,10 +3864,10 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     return schema;
   }
 
-  private ObjectNode activityDispositionSchema(List<ActivityIndexCard> cards) {
+  private ObjectNode activityDispositionSchema(List<String> activityIds) {
     ObjectNode schema = objectSchema();
     ObjectNode properties = schema.putObject("properties");
-    properties.set("activityId", enumSchema(cardIds(cards)));
+    properties.set("activityId", enumSchema(activityIds));
     properties.set("disposition", enumSchema(ACTIVITY_DISPOSITIONS.stream().sorted().toList()));
     properties.set("reason", textSchema());
     required(schema, "activityId", "disposition", "reason");
@@ -3835,6 +4519,171 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
 
   private record IndexedJson(int ordinal, ObjectNode value) {}
 
+  private record CatalogInput(FrozenCorpus corpus, FrozenProcessSourceCorpus sourceText,
+      List<ActivityIndexCard> cards, ReadingNavigation navigation) {}
+
+  private record CatalogCapacityPlan(
+      List<List<ActivityIndexCard>> shards,
+      List<Integer> shardOutputBytes,
+      CatalogActivityReferences references,
+      int mergeOutputBytes,
+      ObjectNode mergeBase,
+      ObjectNode selectionBase,
+      ObjectNode selectionSchema,
+      long maximumMergeInputBytes,
+      long maximumSelectionInputBytes) {}
+
+  private record CatalogShardCapacity(int minimumOutput, int maximumOutput, int maxIdExpansion) {
+    long normalizedOutput(int bytes) {
+      // Every replaced reference occupied at least three bytes as a JSON string.
+      return bytes + (long) (bytes / 3) * maxIdExpansion;
+    }
+  }
+
+  /** A shared outbound directory for one frozen Step05 corpus, without source content. */
+  private record ReadingNavigation(
+      CatalogActivityReferences references, ObjectNode checkActivities, ObjectNode files,
+      Set<String> fileKeys, ObjectNode sourceLocators) {
+    static ReadingNavigation create(List<ActivityIndexCard> cards, FrozenCorpus corpus,
+        FrozenProcessSourceCorpus sourceText) {
+      CatalogActivityReferences refs = CatalogActivityReferences.from(cards);
+      ObjectNode files = JsonNodeFactory.instance.objectNode();
+      ArrayNode columns = files.putArray("columns");
+      columns.add("fileKey").add("directoryIndex").add("fileName").add("lineCount").add("sizeBytes");
+      List<FrozenProcessSourceCorpus.SourceFile> sourceFiles = sourceText.files();
+      List<String> media = sourceFiles.stream().map(FrozenProcessSourceCorpus.SourceFile::mediaType)
+          .distinct().toList();
+      boolean shareMediaType = media.size() == 1;
+      if (shareMediaType) files.put("mediaType", media.get(0));
+      else columns.add("mediaType");
+      Map<String, Integer> directoryIndices = new LinkedHashMap<>();
+      ArrayNode directories = files.putArray("directories");
+      ArrayNode rows = files.putArray("rows");
+      Map<String, String> keysByPath = new HashMap<>();
+      for (FrozenProcessSourceCorpus.SourceFile file : sourceFiles) {
+        int separator = file.path().lastIndexOf('/');
+        String directory = separator < 0 ? "" : file.path().substring(0, separator);
+        int index = directoryIndices.computeIfAbsent(directory, path -> {
+          directories.add(path);
+          return directories.size() - 1;
+        });
+        ArrayNode row = rows.addArray().add(file.fileKey()).add(index).add(file.path().substring(separator + 1))
+            .add(file.lineCount()).add(file.sizeBytes());
+        if (!shareMediaType) row.add(file.mediaType());
+        // FrozenProcessSourceCorpus assigns F by this same authenticated file order.
+        if (!("F" + rows.size()).equals(file.fileKey())
+            || keysByPath.put(file.path(), file.fileKey()) != null) {
+          throw failure("PROCESS_READING_FILE_DIRECTORY_INVALID");
+        }
+      }
+      ObjectNode locators = JsonNodeFactory.instance.objectNode();
+      for (SourceReference source : corpus.sourceReferences()) {
+        String file = keysByPath.get(source.file());
+        if (file == null) throw failure("PROCESS_READING_SOURCE_DIRECTORY_INVALID");
+        locators.putArray(source.ref()).add(file).add(source.startLine()).add(source.endLine());
+      }
+      return new ReadingNavigation(refs, activityDirectory(cards, refs, false), files,
+          Set.copyOf(keysByPath.values()), locators);
+    }
+
+    void addSourceMenus(ObjectNode input) {
+      input.set("allFiles", files);
+      input.set("allSourceLocators", sourceLocators);
+    }
+  }
+
+  private record CatalogActivityReferences(
+      Map<String, String> localByGlobal, Map<String, ActivityIndexCard> cardsByLocal) {
+    static CatalogActivityReferences from(List<ActivityIndexCard> cards) {
+      Map<String, String> localByGlobal = new LinkedHashMap<>();
+      Map<String, ActivityIndexCard> cardsByLocal = new LinkedHashMap<>();
+      for (ActivityIndexCard card : cards) {
+        String local = "A" + (cardsByLocal.size() + 1);
+        if (localByGlobal.putIfAbsent(card.activityId(), local) != null) {
+          throw failure("PROCESS_CATALOG_DUPLICATE_ACTIVITY_REFERENCE");
+        }
+        cardsByLocal.put(local, card);
+      }
+      return new CatalogActivityReferences(localByGlobal, cardsByLocal);
+    }
+
+    List<String> localIds() {
+      return List.copyOf(cardsByLocal.keySet());
+    }
+
+    String localId(String global) {
+      return remap(global, false);
+    }
+
+    ObjectNode navigationCard(String global, FrozenCorpus corpus) {
+      String id = localId(global);
+      return cardsByLocal.get(id).toNavigationJson(corpus, true).put("activityId", id);
+    }
+
+    ObjectNode localCandidate(ObjectNode value) {
+      ObjectNode result = value.deepCopy();
+      remapUses(array(result, "activityUses"), false);
+      remapIds(array(result, "contextActivityIds"), false);
+      return result;
+    }
+
+    ObjectNode remapCatalog(ObjectNode value, boolean toGlobal) {
+      ObjectNode result = value.deepCopy();
+      for (JsonNode area : array(result, "businessAreas")) {
+        remapIds(array(object(area), "activityIds"), toGlobal);
+      }
+      for (JsonNode candidate : array(result, "candidateProcesses")) {
+        remapUses(array(object(candidate), "activityUses"), toGlobal);
+      }
+      remapUses(array(result, "activityDispositions"), toGlobal);
+      return result;
+    }
+
+    ObjectNode expandSelection(ObjectNode value) {
+      ObjectNode result = value.deepCopy();
+      for (JsonNode candidate : array(result, "candidateChanges")) {
+        remapUses(array(object(candidate), "activityUses"), true);
+        remapIds(array(object(candidate), "contextActivityIds"), true);
+      }
+      remapUses(array(result, "changedActivityDispositions"), true);
+      return result;
+    }
+
+    ObjectNode expandReadingCheck(ObjectNode value) {
+      ObjectNode result = value.deepCopy();
+      remapUses(array(result, "activityUses"), true);
+      remapIds(array(result, "contextActivityIds"), true);
+      remapUses(array(result, "changedActivityDispositions"), true);
+      return result;
+    }
+
+    void remapUses(JsonNode uses, boolean toGlobal) {
+      for (JsonNode item : uses) {
+        ObjectNode row = object(item);
+        row.put("activityId", remap(text(row, "activityId"), toGlobal));
+      }
+    }
+
+    private void remapIds(ArrayNode ids, boolean toGlobal) {
+      for (int index = 0; index < ids.size(); index++) {
+        JsonNode id = ids.get(index);
+        if (!id.isTextual()) {
+          throw failure("PROCESS_CATALOG_ACTIVITY_REFERENCE_INVALID");
+        }
+        ids.set(index, JsonNodeFactory.instance.textNode(remap(id.textValue(), toGlobal)));
+      }
+    }
+
+    private String remap(String id, boolean toGlobal) {
+      ActivityIndexCard card = toGlobal ? cardsByLocal.get(id) : null;
+      String result = toGlobal ? card == null ? null : card.activityId() : localByGlobal.get(id);
+      if (result == null) {
+        throw failure("PROCESS_CATALOG_ACTIVITY_REFERENCE_INVALID");
+      }
+      return result;
+    }
+  }
+
   private record IndexedCandidate(int ordinal, CandidateResult value) {}
 
   private record IndexedRawCandidate(int ordinal, RawCandidateResult value) {}
@@ -3848,6 +4697,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
     private final CatalogResult catalog;
     private final MaterialSelection selection;
     private final FrozenProcessSourceCorpus sourceText;
+    private final ReadingNavigation navigation;
 
     private CatalogSample(
         ProcessDiscoveryRequest request,
@@ -3855,13 +4705,15 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
         List<ActivityIndexCard> cards,
         CatalogResult catalog,
         MaterialSelection selection,
-        FrozenProcessSourceCorpus sourceText) {
+        FrozenProcessSourceCorpus sourceText,
+        ReadingNavigation navigation) {
       this.request = request;
       this.corpus = corpus;
       this.cards = cards;
       this.catalog = catalog;
       this.selection = selection;
       this.sourceText = sourceText;
+      this.navigation = navigation;
     }
 
     List<String> candidateIds() {
@@ -4190,6 +5042,11 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       int groupPosition,
       int groupSize) {
 
+    ObjectNode toGroupPositionJson() {
+      return JsonNodeFactory.instance.objectNode()
+          .put("packetKey", packetKey).put("groupPosition", groupPosition).put("groupSize", groupSize);
+    }
+
     ObjectNode toJson() {
       ObjectNode value = JsonNodeFactory.instance.objectNode();
       value.put("packetKey", packetKey);
@@ -4265,7 +5122,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
       return value;
     }
 
-    ObjectNode toNavigationJson(FrozenCorpus corpus) {
+    ObjectNode toNavigationJson(FrozenCorpus corpus, boolean compactSourceGroup) {
       ObjectNode value = JsonNodeFactory.instance.objectNode();
       value.put("activityId", activityId);
       value.put("name", name);
@@ -4277,7 +5134,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
           value.putArray("sourceRefs"),
           corpus.activitySourceRefs(activityId).stream().sorted(UTF8_ORDER).toList());
       if (sourceGroup != null) {
-        value.set("sourceGroup", sourceGroup.toJson());
+        value.set("sourceGroup", compactSourceGroup ? sourceGroup.toGroupPositionJson() : sourceGroup.toJson());
       }
       return value;
     }
@@ -4476,9 +5333,7 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
         PacketSourceKey key = sourceKeys.get(index);
         CodeReadingMaterialSet.UnitLocation location = packetSources.get(key).location();
         FrozenProcessSourceCorpus.SourceText text =
-            sourceText.read(
-                location.path(),
-                FrozenProcessSourceCorpus.ReadRange.of(location.startLine(), location.endLine()));
+            reopenMaterialSource(sourceText, packetsById.get(key.packetId()), location);
         String finalRef = "S" + (index + 1);
         finalRefs.put(key, finalRef);
         sources.put(
@@ -4516,6 +5371,31 @@ public final class DefaultBusinessProcessDiscovery implements BusinessProcessDis
           Map.copyOf(statements),
           Map.copyOf(sourceGroups),
           unexplained);
+    }
+
+    private static FrozenProcessSourceCorpus.SourceText reopenMaterialSource(
+        FrozenProcessSourceCorpus sourceText, CodeReadingMaterialSet.Packet packet,
+        CodeReadingMaterialSet.UnitLocation location) {
+      if ("MAPPER_RESOURCE".equals(location.unitKind())
+          && location.unitRef().equals(location.path())
+          && location.startLine() == 1) {
+        var whole = sourceText.read(location.path(), FrozenProcessSourceCorpus.ReadRange.wholeFile());
+        if (location.endLine() == whole.endLine()) {
+          return whole;
+        }
+        if (location.endLine() == whole.endLine() + 1
+            && whole.text().endsWith("\n")
+            && location.endLine() == whole.text().chars().filter(c -> c == '\n').count() + 1
+            && packet.persistence().resources().stream().anyMatch(resource ->
+                resource.resourcePath().equals(location.unitRef())
+                    && resource.rawSource().equals(whole.text()))) {
+          // Step05 stores the full mapper endpoint as the cursor after its final LF.
+          return new FrozenProcessSourceCorpus.SourceText(
+              whole.path(), 1, location.endLine(), whole.text(), true);
+        }
+      }
+      return sourceText.read(location.path(),
+          FrozenProcessSourceCorpus.ReadRange.of(location.startLine(), location.endLine()));
     }
 
     private static Map<String, ActivitySourceGroup> sourceGroups(

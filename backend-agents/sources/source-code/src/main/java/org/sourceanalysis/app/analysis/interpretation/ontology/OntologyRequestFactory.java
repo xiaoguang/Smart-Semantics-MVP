@@ -26,8 +26,18 @@ public final class OntologyRequestFactory {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final CanonicalJsonCodec CANONICAL = new CanonicalJsonCodec();
   public static final String SCOPED_PROJECTION_V1 = OntologyModelEvidenceProjection.RULE_VERSION;
+  public static final String SCOPED_READING_PROJECTION = OntologyModelEvidenceProjection.READING_RULE_VERSION;
+  public static final String SCOPED_SOURCE_LABELS_READING_PROJECTION =
+      OntologyModelEvidenceProjection.SOURCE_LABELS_READING_RULE_VERSION;
+  public static final String SCOPED_SHARED_PRIOR_READING_PROJECTION =
+      OntologyModelEvidenceProjection.SHARED_PRIOR_READING_RULE_VERSION;
   public static final String FIRST_LAYER_MATERIAL_V2 = "ontology-use-material-projection-v2";
   public static final String FIRST_LAYER_VALIDATION_V2 = "ontology-use-validation-v2";
+  public static final String DISTINCT_RECORD_ISSUES_VALIDATION =
+      "ontology-use-validation-with-distinct-record-issues";
+  public static final String READING_DRIVEN_VALIDATION = "ontology-reading-driven-basic-validation";
+  public static final String READING_DRIVEN_LITERAL_EVIDENCE_VALIDATION =
+      "ontology-reading-driven-literal-evidence-validation";
   private final String scopedProjectionRule;
   private final String firstLayerValidationPolicy;
 
@@ -41,43 +51,180 @@ public final class OntologyRequestFactory {
 
   /** Only a runtime binding authenticated against v38 may select the new first-layer rules. */
   public OntologyRequestFactory(String scopedProjectionRule, String firstLayerValidationPolicy) {
-    if (scopedProjectionRule != null
-        && !OntologyModelEvidenceProjection.RULE_VERSION.equals(scopedProjectionRule)) {
+    if (scopedProjectionRule != null && !supportsScopedProjectionRule(scopedProjectionRule)) {
       throw new IllegalArgumentException("ONTOLOGY_MODEL_EVIDENCE_RULE_INVALID");
     }
     this.scopedProjectionRule = scopedProjectionRule;
     if (firstLayerValidationPolicy != null
-        && (!FIRST_LAYER_VALIDATION_V2.equals(firstLayerValidationPolicy) || scopedProjectionRule == null)) {
+        && (!supportsFirstLayerValidationPolicy(firstLayerValidationPolicy) || scopedProjectionRule == null)) {
       throw new IllegalArgumentException("ONTOLOGY_FIRST_LAYER_RULE_INVALID");
     }
     this.firstLayerValidationPolicy = firstLayerValidationPolicy;
   }
 
+  public static boolean supportsScopedProjectionRule(String rule) {
+    return SCOPED_PROJECTION_V1.equals(rule) || isScopedReadingProjection(rule);
+  }
+
+  public static boolean isScopedReadingProjection(String rule) {
+    return SCOPED_READING_PROJECTION.equals(rule) || SCOPED_SHARED_PRIOR_READING_PROJECTION.equals(rule)
+        || SCOPED_SOURCE_LABELS_READING_PROJECTION.equals(rule);
+  }
+
+  public static String sharedPriorReadingPromptSha256() {
+    return java.util.HexFormat.of().formatHex(sha256(resource(
+        "prompts/evidence-ontology/shared-prior-reading/common.zh.txt").getBytes(StandardCharsets.UTF_8)));
+  }
+
+  /** Exact frozen validation rules; old requests retain their first-failure behavior. */
+  public static boolean supportsFirstLayerValidationPolicy(String policy) {
+    return FIRST_LAYER_VALIDATION_V2.equals(policy) || DISTINCT_RECORD_ISSUES_VALIDATION.equals(policy)
+        || isReadingDrivenValidationPolicy(policy);
+  }
+
+  /** The two exact ordinary contracts; historical validation policies remain separate. */
+  public static boolean isReadingDrivenValidationPolicy(String policy) {
+    return READING_DRIVEN_VALIDATION.equals(policy)
+        || READING_DRIVEN_LITERAL_EVIDENCE_VALIDATION.equals(policy);
+  }
+
+  /** Selects the exact output resource used in both actual requests and frozen resource bundles. */
+  public static String readingDrivenOutputResourceName(String policy) {
+    if (READING_DRIVEN_VALIDATION.equals(policy)) return "reading-driven-records/output.zh.txt";
+    if (READING_DRIVEN_LITERAL_EVIDENCE_VALIDATION.equals(policy))
+      return "reading-driven-records/literal-evidence.zh.txt";
+    throw new IllegalArgumentException("unknown ordinary reading validation policy");
+  }
+
   private PreparedUse scopedPacket(PreparedUse assembled, ObjectNode input, ObjectNode sourceMap) {
     if (scopedProjectionRule == null)
       return new PreparedUse(assembled.task(), input, sourceMap, assembled.organizationReceipt());
-    if (sourceMap.has("projectionReceipt") || sourceMap.has("projectionReceiptSha256")) {
+    if (sourceMap.has("projectionReceipt") || sourceMap.has("projectionReceiptSha256")
+        || hasReadingMarkers(sourceMap)) {
       throw new IllegalArgumentException("ONTOLOGY_MODEL_EVIDENCE_RECEIPT_INVALID");
     }
     var projection = OntologyModelEvidenceProjection.project(input);
     ObjectNode receipt = projection.receipt();
     sourceMap.set("projectionReceipt", receipt);
     sourceMap.put("projectionReceiptSha256", hex(sha256(CANONICAL.encodeCanonical(receipt).copyToByteArray())));
-    return new PreparedUse(assembled.task(), projection.input(), sourceMap, assembled.organizationReceipt());
+    ObjectNode basis = projection.input();
+    if (!isScopedReadingProjection(scopedProjectionRule))
+      return new PreparedUse(assembled.task(), basis, sourceMap, assembled.organizationReceipt());
+    OntologyModelEvidenceProjection.requireRestorableReading(assembled.task(), basis);
+    var reading = SCOPED_SHARED_PRIOR_READING_PROJECTION.equals(scopedProjectionRule)
+        ? OntologyModelEvidenceProjection.projectSharedPriorReading(basis, sourceMap)
+        : SCOPED_SOURCE_LABELS_READING_PROJECTION.equals(scopedProjectionRule)
+        ? OntologyModelEvidenceProjection.projectReadingWithSourceLabels(basis, sourceMap)
+        : OntologyModelEvidenceProjection.projectReading(basis, sourceMap);
+    ObjectNode readingReceipt = reading.receipt();
+    sourceMap.set("readingProjectionReceipt", readingReceipt);
+    sourceMap.put("readingProjectionReceiptSha256", hex(sha256(CANONICAL.encodeCanonical(readingReceipt).copyToByteArray())));
+    ObjectNode model = reading.input();
+    if (!basis.equals(restoreScopedReading(scopedProjectionRule, assembled.task(), model, readingReceipt, sourceMap)))
+      throw new IllegalArgumentException("ONTOLOGY_MODEL_EVIDENCE_RECEIPT_INVALID");
+    return new PreparedUse(assembled.task(), basis, model, sourceMap, assembled.organizationReceipt());
   }
 
   private void requireScopedProjection(PreparedUse packet) {
     ObjectNode map = packet.sourceMap();
     if (scopedProjectionRule == null) {
-      if (map.has("projectionReceipt") || map.has("projectionReceiptSha256"))
+      if (map.has("projectionReceipt") || map.has("projectionReceiptSha256") || hasReadingMarkers(map))
         throw new IllegalArgumentException("ONTOLOGY_MODEL_EVIDENCE_RECEIPT_INVALID");
       return;
     }
-    verifyScopedProjectionReceipt(packet.task(), packet.input(), map);
+    verifyScopedProjectionReceipt(scopedProjectionRule, packet.task(), packet.modelEvidence(), map);
+    if (isScopedReadingProjection(scopedProjectionRule)
+        && !packet.input().equals(restoreScopedReading(scopedProjectionRule, packet.task(),
+            packet.modelEvidence(), (ObjectNode) map.get("readingProjectionReceipt"), map)))
+      throw new IllegalArgumentException("ONTOLOGY_MODEL_EVIDENCE_RECEIPT_INVALID");
   }
 
   /** Recomputes a task receipt after the caller has authenticated its frozen rule and outcome. */
   public static void verifyScopedProjectionReceipt(UseTaskManifest.Task task, ObjectNode input, ObjectNode map) {
+    if (map == null || hasReadingMarkers(map))
+      throw new IllegalArgumentException("ONTOLOGY_MODEL_EVIDENCE_RECEIPT_INVALID");
+    verifyV1Receipt(task, input, map);
+  }
+
+  /** Recomputes the rule selected by the authenticated outer run; this does not authenticate it. */
+  public static void verifyScopedProjectionReceipt(String expectedRule, UseTaskManifest.Task task,
+      ObjectNode actualModel, ObjectNode map) {
+    verifiedScopedProjectionBasis(expectedRule, task, actualModel, map);
+  }
+
+  /**
+   * Restores an ordinary captured input after its caller authenticates the capture, frozen rule,
+   * manifest and prerequisite owners. This does not issue source or execution authority.
+   */
+  public static ObjectNode restoreReadingDrivenInput(String expectedRule, UseTaskManifest manifest,
+      String taskRef, ObjectNode actualModel, ObjectNode sourceMap, OntologyUsePrerequisites prerequisites) {
+    UseTaskManifest.Task task = Objects.requireNonNull(manifest, "manifest").task(taskRef);
+    ObjectNode basis = verifiedScopedProjectionBasis(expectedRule, task, actualModel, sourceMap);
+    ObjectNode expectedTask = JSON.createObjectNode().put("taskRef", task.taskRef()).put("kind", task.kind().name());
+    if (task.kind() == OntologyUseKind.REFERENCE || task.kind() == OntologyUseKind.BUSINESS_BINDING)
+      expectedTask.set("kindVariant", task.recipeMetadata().path("kindVariant"));
+    task.entryIds().forEach(expectedTask.putArray("entryIds")::add);
+    task.useRefs().forEach(expectedTask.putArray("useRefs")::add);
+    if (!"ontology-reading-driven-input".equals(basis.path("schemaVersion").asText())
+        || !manifest.sourceKey().equals(sourceMap.path("sourceKey").asText())
+        || !CANONICAL.encodeCanonical(expectedTask).equals(CANONICAL.encodeCanonical(basis.path("task"))))
+      throw new IllegalArgumentException("ORDINARY_READING_RESTORATION_IDENTITY_MISMATCH");
+    OntologyUseRequestAssembler.verifyReadingDrivenAuthority(manifest, taskRef, sourceMap,
+        Objects.requireNonNull(prerequisites, "prerequisites"), basis);
+    return basis.deepCopy();
+  }
+
+  /** Rechecks the selected-endpoint schema without retaining or restoring another task's input. */
+  public static void verifyScopedSelectedEndpointSchema(String expectedRule, UseTaskManifest.Task task,
+      ObjectNode actualModel, ObjectNode map, JsonNode actualSchema) {
+    ObjectNode basis = verifiedScopedProjectionBasis(expectedRule, task, actualModel, map);
+    if (task.kind() != OntologyUseKind.REFERENCE || actualSchema == null
+        || !CANONICAL.encodeCanonical(OntologyUseWireContract.schemaForSelectedEndpoints(task.taskRef(), basis))
+            .equals(CANONICAL.encodeCanonical(actualSchema)))
+      throw new IllegalArgumentException("ONTOLOGY_SELECTED_ENDPOINT_SCHEMA_DRIFT");
+  }
+
+  /** Verifies the distinct source-selection schema against its authenticated projected basis. */
+  public static void verifyScopedSourceSelectionSchema(String expectedRule, UseTaskManifest.Task task,
+      ObjectNode actualModel, ObjectNode map, JsonNode actualSchema) {
+    ObjectNode basis = verifiedScopedProjectionBasis(expectedRule, task, actualModel, map);
+    if (task.kind() != OntologyUseKind.REFERENCE || actualSchema == null
+        || !CANONICAL.encodeCanonical(OntologyUseWireContract.schemaForSourceSelection(task.taskRef(), basis))
+            .equals(CANONICAL.encodeCanonical(actualSchema)))
+      throw new IllegalArgumentException("ONTOLOGY_SOURCE_SELECTION_SCHEMA_DRIFT");
+  }
+
+  private static ObjectNode verifiedScopedProjectionBasis(String expectedRule, UseTaskManifest.Task task,
+      ObjectNode actualModel, ObjectNode map) {
+    if (SCOPED_PROJECTION_V1.equals(expectedRule)) {
+      verifyScopedProjectionReceipt(task, actualModel, map);
+      return actualModel;
+    }
+    if (!isScopedReadingProjection(expectedRule) || map == null
+        || !(map.get("readingProjectionReceipt") instanceof ObjectNode receipt)
+        || !map.path("readingProjectionReceiptSha256").isTextual()
+        || !hex(sha256(CANONICAL.encodeCanonical(receipt).copyToByteArray()))
+            .equals(map.path("readingProjectionReceiptSha256").textValue()))
+      throw new IllegalArgumentException("ONTOLOGY_MODEL_EVIDENCE_RECEIPT_INVALID");
+    ObjectNode basis = restoreScopedReading(expectedRule, task, actualModel, receipt, map);
+    verifyV1Receipt(task, basis, map);
+    return basis;
+  }
+
+  private static ObjectNode restoreScopedReading(String rule, UseTaskManifest.Task task,
+      ObjectNode model, ObjectNode receipt, ObjectNode map) {
+    return SCOPED_SHARED_PRIOR_READING_PROJECTION.equals(rule)
+        ? OntologyModelEvidenceProjection.restoreSharedPriorReading(task, model, receipt, map)
+        : SCOPED_SOURCE_LABELS_READING_PROJECTION.equals(rule)
+        ? OntologyModelEvidenceProjection.restoreReadingWithSourceLabels(task, model, receipt, map)
+        : OntologyModelEvidenceProjection.restoreReading(task, model, receipt, map);
+  }
+
+  private static boolean hasReadingMarkers(ObjectNode map) {
+    return map.has("readingProjectionReceipt") || map.has("readingProjectionReceiptSha256");
+  }
+
+  private static void verifyV1Receipt(UseTaskManifest.Task task, ObjectNode input, ObjectNode map) {
     if (task == null || input == null || map == null || !task.taskRef().equals(input.path("task").path("taskRef").asText()))
       throw new IllegalArgumentException("ONTOLOGY_MODEL_EVIDENCE_RECEIPT_INVALID");
     JsonNode gaps = task.recipe().get("gaps");
@@ -114,6 +261,20 @@ public final class OntologyRequestFactory {
   /** Reopens a captured R3 reference request without establishing source or runtime authority. */
   public static PreparedOntologyUseRequest reopenCapturedReferenceRequest(
       UseTaskManifest manifest, ObjectNode preparedSnapshot) {
+    return reopenCapturedReferenceRequest(manifest, preparedSnapshot, false);
+  }
+
+  /**
+   * Recovers only the legacy R2 capture. Source, frozen validation policy and original scope
+   * must still be authenticated by the caller; this object alone grants no reuse authority.
+   */
+  public static PreparedOntologyUseRequest reopenCapturedLegacyReferenceRequest(
+      UseTaskManifest manifest, ObjectNode preparedSnapshot) {
+    return reopenCapturedReferenceRequest(manifest, preparedSnapshot, true);
+  }
+
+  private static PreparedOntologyUseRequest reopenCapturedReferenceRequest(
+      UseTaskManifest manifest, ObjectNode preparedSnapshot, boolean legacy) {
     Objects.requireNonNull(manifest, "manifest");
     ObjectNode snapshot = Objects.requireNonNull(preparedSnapshot, "preparedSnapshot").deepCopy();
     String taskRef = snapshot.path("taskRef").asText();
@@ -134,11 +295,29 @@ public final class OntologyRequestFactory {
     ImmutableBytes schemaBytes = decodeCapturedBytes(requestValue, "outputSchemaBase64");
     JsonNode inputValue = CANONICAL.parseCanonical(inputBytes);
     JsonNode schema = CANONICAL.parseCanonical(schemaBytes);
-    if (!(inputValue instanceof ObjectNode input)
-        || !java.util.Set.of("ontology-use-input-v3", "ontology-use-input-v4").contains(input.path("schemaVersion").asText())
-        || !"urn:sourceanalysis:ontology-reference-response-v3".equals(schema.path("$id").asText())
-        || !taskRef.equals(schema.path("properties").path("taskRef").path("const").asText())) {
+    if (!(inputValue instanceof ObjectNode model))
       throw new IllegalArgumentException("invalid captured R3 request identity");
+    ObjectNode sourceMap = (ObjectNode) snapshot.get("sourceMap");
+    String modelRule = model.path("schemaVersion").textValue();
+    boolean reading = isScopedReadingProjection(modelRule);
+    if (reading != hasReadingMarkers(sourceMap))
+      throw new IllegalArgumentException("invalid captured R3 request projection");
+    ObjectNode input = model;
+    if (reading) {
+      verifyScopedProjectionReceipt(modelRule, task, model, sourceMap);
+      input = restoreScopedReading(modelRule, task, model,
+          (ObjectNode) sourceMap.get("readingProjectionReceipt"), sourceMap);
+    }
+    boolean inputVersionMatches = legacy
+        ? "ontology-use-input-v2".equals(input.path("schemaVersion").asText())
+        : java.util.Set.of("ontology-use-input-v3", "ontology-use-input-v4")
+            .contains(input.path("schemaVersion").asText());
+    String responseContract = legacy ? "urn:sourceanalysis:ontology-reference-response-v2"
+        : "urn:sourceanalysis:ontology-reference-response-v3";
+    if (!inputVersionMatches || !responseContract.equals(schema.path("$id").asText())
+        || !taskRef.equals(schema.path("properties").path("taskRef").path("const").asText())) {
+      throw new IllegalArgumentException(legacy ? "invalid captured R2 request identity"
+          : "invalid captured R3 request identity");
     }
     ObjectNode expectedTask = JSON.createObjectNode();
     expectedTask.put("taskRef", taskRef);
@@ -152,12 +331,12 @@ public final class OntologyRequestFactory {
         || !OntologyUseJobOutcome.sameCanonical(expectedTask, input.get("task"))) {
       throw new IllegalArgumentException("captured reference task does not match manifest");
     }
-    ObjectNode sourceMap = (ObjectNode) snapshot.get("sourceMap");
     if (!(sourceMap.get("preparationReceipt") instanceof ObjectNode receipt)) {
       throw new IllegalArgumentException("captured reference preparation receipt is missing");
     }
     OntologyUseWireContract.requireProviderCompatible(schema);
-    PreparedUse packet = new PreparedUse(task, input, sourceMap, receipt);
+    PreparedUse packet = reading ? new PreparedUse(task, input, model, sourceMap, receipt)
+        : new PreparedUse(task, input, sourceMap, receipt);
     StructuredModelRequest request = new StructuredModelRequest(
         taskRef, task.kind().name(), requestValue.path("systemInstructions").textValue(),
         inputBytes, schemaBytes, requestValue.path("maxOutputBytes").intValue());
@@ -223,6 +402,10 @@ public final class OntologyRequestFactory {
       OntologyUsePrerequisites prerequisites,
       OntologyProfile profile,
       ObjectNode executionIdentity) {
+    if (isReadingDrivenValidationPolicy(firstLayerValidationPolicy))
+      throw new IllegalArgumentException("ordinary reading requires its frozen scoped protocol");
+    if (isScopedReadingProjection(scopedProjectionRule))
+      throw new IllegalArgumentException("ONTOLOGY_MODEL_EVIDENCE_RULE_INVALID");
     Objects.requireNonNull(manifest, "manifest");
     Objects.requireNonNull(taskRef, "taskRef");
     Objects.requireNonNull(corpus, "corpus");
@@ -277,6 +460,12 @@ public final class OntologyRequestFactory {
       String finalTaskRefsSha256,
       OntologyUseKind readingKind,
       String modelProtocol) {
+    if (isReadingDrivenValidationPolicy(firstLayerValidationPolicy)) {
+      if (manifest.task(taskRef).kind() != OntologyUseKind.LOCAL)
+        throw new IllegalArgumentException("invalid ordinary LOCAL kind");
+      return prepareReadingDrivenUse(manifest, taskRef, corpus, materials, OntologyUsePrerequisites.none(),
+          profile, executionIdentity, scopeReceiptSha256, finalTaskRefsSha256, readingKind, modelProtocol, List.of());
+    }
     if (manifest.task(taskRef).kind() != OntologyUseKind.LOCAL
         || (readingKind != null && readingKind != OntologyUseKind.LOCAL)
         || !"urn:sourceanalysis:ontology-local-response-v1".equals(modelProtocol)
@@ -301,9 +490,9 @@ public final class OntologyRequestFactory {
     input = packet.input();
     JsonNode schema = OntologySchemaFactory.forUseTask(packet.task().kind(), taskRef, input);
     OntologyUseWireContract.requireProviderCompatible(schema);
-    UsePrompts prompts = usePrompts(OntologyUseKind.LOCAL);
+    UsePrompts prompts = readingPrompts(usePrompts(OntologyUseKind.LOCAL));
     StructuredModelRequest request = new StructuredModelRequest(
-        taskRef, OntologyUseKind.LOCAL.name(), prompts.instructions(), CANONICAL.encodeCanonical(input),
+        taskRef, OntologyUseKind.LOCAL.name(), prompts.instructions(), CANONICAL.encodeCanonical(packet.modelEvidence()),
         CANONICAL.encodeCanonical(schema), outputReserve(profile.maxModelOutputBytes()));
     ObjectNode measurements = measurements(packet, request);
     enforceUseCapacity(profile, request, measurements);
@@ -347,13 +536,43 @@ public final class OntologyRequestFactory {
       OntologyUseKind readingKind, String modelProtocol,
       List<OntologyRunInputs.PrerequisiteRun> prerequisiteRuns,
       org.sourceanalysis.app.adapter.cli.VerifiedNativeRecordCorrectionTarget nativeTarget) {
+    return prepareScopedRelationUse(manifest, taskRef, corpus, materials, prerequisites, profile,
+        executionIdentity, scopeReceiptSha256, finalTaskRefsSha256, readingKind, modelProtocol,
+        prerequisiteRuns, nativeTarget, null);
+  }
+
+  public PreparedOntologyUseRequest prepareScopedRelationUse(
+      UseTaskManifest manifest, String taskRef, OntologyEvidenceCorpus corpus,
+      OntologyUseMaterials materials, OntologyUsePrerequisites prerequisites, OntologyProfile profile,
+      ObjectNode executionIdentity, String scopeReceiptSha256, String finalTaskRefsSha256,
+      OntologyUseKind readingKind, String modelProtocol,
+      List<OntologyRunInputs.PrerequisiteRun> prerequisiteRuns,
+      org.sourceanalysis.app.adapter.cli.VerifiedNativeRecordCorrectionTarget nativeTarget,
+      org.sourceanalysis.app.adapter.cli.VerifiedSourceSelectionReading sourceSelection) {
+    if (isReadingDrivenValidationPolicy(firstLayerValidationPolicy)) {
+      OntologyUseKind kind = manifest.task(taskRef).kind();
+      if ((kind != OntologyUseKind.REFERENCE && kind != OntologyUseKind.BUSINESS_BINDING)
+          || nativeTarget != null || sourceSelection != null)
+        throw new IllegalArgumentException("invalid ordinary relation selection");
+      return prepareReadingDrivenUse(manifest, taskRef, corpus, materials, prerequisites, profile,
+          executionIdentity, scopeReceiptSha256, finalTaskRefsSha256, readingKind, modelProtocol, prerequisiteRuns);
+    }
+    if (nativeTarget != null && isScopedReadingProjection(scopedProjectionRule))
+      throw new IllegalArgumentException("ONTOLOGY_MODEL_EVIDENCE_RULE_INVALID");
     OntologyUseKind kind = manifest.task(taskRef).kind();
     ReferenceReadingCapability reference = kind == OntologyUseKind.REFERENCE
         ? ReferenceReadingCapability.forReferenceProtocol(modelProtocol) : null;
-    boolean groupedSourceUnits =
-        reference == ReferenceReadingCapability.GROUPED_SOURCE_UNITS_AND_PRIOR_CORROBORATION;
+    boolean sourceSelectionMode = reference == ReferenceReadingCapability.SOURCE_SELECTION_READING;
+    if (sourceSelectionMode != (sourceSelection != null)
+        || (sourceSelectionMode && (nativeTarget != null || !taskRef.equals(sourceSelection.taskRef())
+            || !SCOPED_READING_PROJECTION.equals(scopedProjectionRule)
+            || !DISTINCT_RECORD_ISSUES_VALIDATION.equals(firstLayerValidationPolicy))))
+      throw new IllegalArgumentException("invalid authenticated source-selection reading");
+    boolean groupedSourceUnits = reference != null && reference.groupedSourceUnitsAndPriorCorroboration();
     boolean corroboration = reference != null && reference.corroborationPrompt() != null;
-    boolean sourceUnits = reference != null && reference != ReferenceReadingCapability.SCOPED_ENDPOINTS;
+    boolean selectedEndpoints = reference == ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES;
+    boolean sourceUnits = reference != null && reference != ReferenceReadingCapability.SCOPED_ENDPOINTS
+        && !selectedEndpoints;
     if ((kind != OntologyUseKind.REFERENCE && kind != OntologyUseKind.BUSINESS_BINDING)
         || (readingKind != null && readingKind != kind)
         || !(reference != null || (kind == OntologyUseKind.BUSINESS_BINDING
@@ -386,6 +605,11 @@ public final class OntologyRequestFactory {
         throw new IllegalArgumentException("invalid authenticated correction feedback");
       input.set("correctionFeedback", nativeTarget.correctionFeedback());
     }
+    if (sourceSelectionMode) {
+      if (!input.path("fixedComparisons").has(sourceSelection.comparisonKey()))
+        throw new IllegalArgumentException("source-selection comparison is absent");
+      input.set("correctionFeedback", sourceSelection.feedback());
+    }
     ObjectNode taskSourceMap = assembled.sourceMap();
     input.put("schemaVersion", groupedSourceUnits ? "ontology-use-input-v4" : sourceUnits ? "ontology-use-input-v3" : "ontology-use-input-v2");
     if (sourceUnits) OntologyUseRequestAssembler.issueReferenceEvidenceUnits(input, taskSourceMap, taskRef);
@@ -394,19 +618,24 @@ public final class OntologyRequestFactory {
         groupedSourceUnits ? "ontology-reference-prior-corroboration-v2" : "ontology-reference-prior-corroboration-v1");
     PreparedUse packet = scopedPacket(assembled, input, taskSourceMap);
     input = packet.input();
-    JsonNode schema = OntologySchemaFactory.forUseTask(kind, taskRef, input);
+    JsonNode schema = sourceSelectionMode ? OntologyUseWireContract.schemaForSourceSelection(taskRef, input)
+        : selectedEndpoints ? OntologyUseWireContract.schemaForSelectedEndpoints(taskRef, input)
+        : OntologySchemaFactory.forUseTask(kind, taskRef, input);
     OntologyUseWireContract.requireProviderCompatible(schema);
     UsePrompts prompts = reference == null ? scopedRelationBindingPrompts() : switch (reference) {
       case SCOPED_ENDPOINTS -> scopedEndpointReferencePrompts();
+      case SELECTED_ENDPOINTS_WITH_QUOTES -> selectedEndpointReferencePrompts();
       case SOURCE_UNITS -> sourceUnitReferencePrompts();
-      case PRIOR_CORROBORATION, GROUPED_SOURCE_UNITS_AND_PRIOR_CORROBORATION ->
+      case READING_DRIVEN_RECORDS -> throw new IllegalArgumentException("ordinary protocol requires ordinary validation");
+      case PRIOR_CORROBORATION, GROUPED_SOURCE_UNITS_AND_PRIOR_CORROBORATION, SOURCE_SELECTION_READING ->
           referenceCorroborationPrompts(reference);
     };
-    if (nativeTarget != null && nativeTarget.correctionFeedback() != null)
+    if (sourceSelectionMode || (nativeTarget != null && nativeTarget.correctionFeedback() != null))
       prompts = new UsePrompts(prompts.common(), prompts.current(), prompts.output() + "\n\n"
           + resource("prompts/evidence-ontology/use-first-v3/reference-corroboration-v2-feedback.zh.txt"));
+    prompts = readingPrompts(prompts);
     StructuredModelRequest request = new StructuredModelRequest(taskRef, kind.name(),
-        prompts.instructions(), CANONICAL.encodeCanonical(input), CANONICAL.encodeCanonical(schema),
+        prompts.instructions(), CANONICAL.encodeCanonical(packet.modelEvidence()), CANONICAL.encodeCanonical(schema),
         outputReserve(profile.maxModelOutputBytes()));
     ObjectNode measurements = measurements(packet, request);
     enforceUseCapacity(profile, request, measurements);
@@ -417,6 +646,13 @@ public final class OntologyRequestFactory {
     else scope.put("readingKind", readingKind.name());
     scope.set("prerequisiteRuns", OntologyRuntimeCodec.prerequisiteRunsToJson(frozenRuns));
     scope.put("modelProtocol", modelProtocol);
+    if (sourceSelectionMode) {
+      ObjectNode binding = scope.putObject("sourceSelectionReading");
+      binding.put("sourceBasisSha256", sourceSelection.sourceBasisSha256());
+      binding.put("originalRequestSha256", sourceSelection.originalRequestSha256());
+      binding.put("comparisonKey", sourceSelection.comparisonKey());
+      binding.put("authenticationSha256", sourceSelection.authenticationSha256());
+    }
     String fingerprint = useFingerprint(manifest, packet, prerequisites, profile, identity, prompts, schema, request, scope);
     return new PreparedOntologyUseRequest(packet, request, fingerprint, schema, measurements, identity, firstLayerValidationPolicy);
   }
@@ -439,6 +675,19 @@ public final class OntologyRequestFactory {
       String finalTaskRefsSha256, OntologyUseKind readingKind, String modelProtocol,
       List<OntologyRunInputs.PrerequisiteRun> prerequisiteRuns,
       org.sourceanalysis.app.adapter.cli.VerifiedNativeRecordCorrectionTarget nativeTarget) {
+    requireScopedRelationResultBinding(manifest, outcome, prepared, corpus, materials, prerequisites,
+        profile, scopeReceiptSha256, finalTaskRefsSha256, readingKind, modelProtocol,
+        prerequisiteRuns, nativeTarget, null);
+  }
+
+  public void requireScopedRelationResultBinding(
+      UseTaskManifest manifest, OntologyUseJobOutcome outcome, PreparedOntologyUseRequest prepared,
+      OntologyEvidenceCorpus corpus, OntologyUseMaterials materials,
+      OntologyUsePrerequisites prerequisites, OntologyProfile profile, String scopeReceiptSha256,
+      String finalTaskRefsSha256, OntologyUseKind readingKind, String modelProtocol,
+      List<OntologyRunInputs.PrerequisiteRun> prerequisiteRuns,
+      org.sourceanalysis.app.adapter.cli.VerifiedNativeRecordCorrectionTarget nativeTarget,
+      org.sourceanalysis.app.adapter.cli.VerifiedSourceSelectionReading sourceSelection) {
     if (manifest == null || outcome == null || prepared == null || corpus == null
         || materials == null || prerequisites == null || profile == null
         || prerequisiteRuns == null) {
@@ -448,7 +697,7 @@ public final class OntologyRequestFactory {
     try {
       expected = prepareScopedRelationUse(manifest, outcome.taskRef(), corpus, materials,
           prerequisites, profile, prepared.executionIdentity(), scopeReceiptSha256,
-          finalTaskRefsSha256, readingKind, modelProtocol, prerequisiteRuns, nativeTarget);
+          finalTaskRefsSha256, readingKind, modelProtocol, prerequisiteRuns, nativeTarget, sourceSelection);
     } catch (NullPointerException invalid) {
       throw new IllegalArgumentException("invalid scoped relation result binding arguments", invalid);
     }
@@ -494,6 +743,11 @@ public final class OntologyRequestFactory {
       UseTaskManifest manifest, OntologyUseJobOutcome outcome, PreparedOntologyUseRequest prepared,
       OntologyProfile profile, String scopeReceiptSha256, String finalTaskRefsSha256,
       OntologyUseKind readingKind) {
+    if (isReadingDrivenValidationPolicy(firstLayerValidationPolicy)) {
+      requireReadingDrivenIndependentResultBinding(manifest, outcome, prepared, profile,
+          scopeReceiptSha256, finalTaskRefsSha256, readingKind, OntologyUseKind.LOCAL);
+      return;
+    }
     Objects.requireNonNull(manifest, "manifest");
     Objects.requireNonNull(outcome, "outcome");
     Objects.requireNonNull(prepared, "prepared");
@@ -510,7 +764,7 @@ public final class OntologyRequestFactory {
     java.util.Set<String> fields = new java.util.LinkedHashSet<>();
     input.fieldNames().forEachRemaining(fields::add);
     StructuredModelRequest request = prepared.request();
-    UsePrompts prompts = usePrompts(OntologyUseKind.LOCAL);
+    UsePrompts prompts = readingPrompts(usePrompts(OntologyUseKind.LOCAL));
     JsonNode schema = OntologySchemaFactory.forUseTask(OntologyUseKind.LOCAL, task.taskRef(), input);
     OntologyUseWireContract.requireProviderCompatible(schema);
     ObjectNode identity = prepared.executionIdentity();
@@ -530,7 +784,7 @@ public final class OntologyRequestFactory {
         || !task.taskRef().equals(request.taskId())
         || !OntologyUseKind.LOCAL.name().equals(request.taskKind())
         || !prompts.instructions().equals(request.systemInstructions())
-        || !Arrays.equals(CANONICAL.encodeCanonical(input).copyToByteArray(), request.untrustedInputJson().copyToByteArray())
+        || !Arrays.equals(CANONICAL.encodeCanonical(packet.modelEvidence()).copyToByteArray(), request.untrustedInputJson().copyToByteArray())
         || !schema.equals(prepared.schema())
         || !Arrays.equals(CANONICAL.encodeCanonical(schema).copyToByteArray(), request.outputJsonSchema().copyToByteArray())
         || request.maxOutputBytes() != outputReserve(profile.maxModelOutputBytes())
@@ -570,6 +824,12 @@ public final class OntologyRequestFactory {
       String finalTaskRefsSha256,
       OntologyUseKind readingKind,
       String modelProtocol) {
+    if (isReadingDrivenValidationPolicy(firstLayerValidationPolicy)) {
+      if (manifest.task(taskRef).kind() != OntologyUseKind.COMPUTATION)
+        throw new IllegalArgumentException("invalid ordinary COMPUTATION kind");
+      return prepareReadingDrivenUse(manifest, taskRef, corpus, materials, OntologyUsePrerequisites.none(),
+          profile, executionIdentity, scopeReceiptSha256, finalTaskRefsSha256, readingKind, modelProtocol, List.of());
+    }
     if (!manifest.task(taskRef).dependencyTaskRefs().isEmpty()
         || manifest.task(taskRef).kind() != OntologyUseKind.COMPUTATION
         || (readingKind != null && readingKind != OntologyUseKind.COMPUTATION)
@@ -594,9 +854,9 @@ public final class OntologyRequestFactory {
     input = packet.input();
     JsonNode schema = OntologySchemaFactory.forUseTask(packet.task().kind(), taskRef, input);
     OntologyUseWireContract.requireProviderCompatible(schema);
-    UsePrompts prompts = usePrompts(OntologyUseKind.COMPUTATION);
+    UsePrompts prompts = readingPrompts(usePrompts(OntologyUseKind.COMPUTATION));
     StructuredModelRequest request = new StructuredModelRequest(
-        taskRef, OntologyUseKind.COMPUTATION.name(), prompts.instructions(), CANONICAL.encodeCanonical(input),
+        taskRef, OntologyUseKind.COMPUTATION.name(), prompts.instructions(), CANONICAL.encodeCanonical(packet.modelEvidence()),
         CANONICAL.encodeCanonical(schema), outputReserve(profile.maxModelOutputBytes()));
     ObjectNode measurements = measurements(packet, request);
     enforceUseCapacity(profile, request, measurements);
@@ -616,6 +876,11 @@ public final class OntologyRequestFactory {
       UseTaskManifest manifest, OntologyUseJobOutcome outcome, PreparedOntologyUseRequest prepared,
       OntologyProfile profile, String scopeReceiptSha256, String finalTaskRefsSha256,
       OntologyUseKind readingKind) {
+    if (isReadingDrivenValidationPolicy(firstLayerValidationPolicy)) {
+      requireReadingDrivenIndependentResultBinding(manifest, outcome, prepared, profile,
+          scopeReceiptSha256, finalTaskRefsSha256, readingKind, OntologyUseKind.COMPUTATION);
+      return;
+    }
     Objects.requireNonNull(manifest, "manifest");
     Objects.requireNonNull(outcome, "outcome");
     Objects.requireNonNull(prepared, "prepared");
@@ -632,7 +897,7 @@ public final class OntologyRequestFactory {
     java.util.Set<String> fields = new java.util.LinkedHashSet<>();
     input.fieldNames().forEachRemaining(fields::add);
     StructuredModelRequest request = prepared.request();
-    UsePrompts prompts = usePrompts(OntologyUseKind.COMPUTATION);
+    UsePrompts prompts = readingPrompts(usePrompts(OntologyUseKind.COMPUTATION));
     JsonNode schema = OntologySchemaFactory.forUseTask(OntologyUseKind.COMPUTATION, task.taskRef(), input);
     OntologyUseWireContract.requireProviderCompatible(schema);
     ObjectNode identity = prepared.executionIdentity();
@@ -652,7 +917,7 @@ public final class OntologyRequestFactory {
         || !task.taskRef().equals(request.taskId())
         || !OntologyUseKind.COMPUTATION.name().equals(request.taskKind())
         || !prompts.instructions().equals(request.systemInstructions())
-        || !Arrays.equals(CANONICAL.encodeCanonical(input).copyToByteArray(), request.untrustedInputJson().copyToByteArray())
+        || !Arrays.equals(CANONICAL.encodeCanonical(packet.modelEvidence()).copyToByteArray(), request.untrustedInputJson().copyToByteArray())
         || !schema.equals(prepared.schema())
         || !Arrays.equals(CANONICAL.encodeCanonical(schema).copyToByteArray(), request.outputJsonSchema().copyToByteArray())
         || request.maxOutputBytes() != outputReserve(profile.maxModelOutputBytes())
@@ -678,6 +943,121 @@ public final class OntologyRequestFactory {
     if (!fingerprint.equals(prepared.fingerprint()) || !outcome.matches(prepared)) {
       throw new IllegalArgumentException("scoped COMPUTATION outcome does not match prepared request");
     }
+  }
+
+  private PreparedOntologyUseRequest prepareReadingDrivenUse(
+      UseTaskManifest manifest, String taskRef, OntologyEvidenceCorpus corpus,
+      OntologyUseMaterials materials, OntologyUsePrerequisites prerequisites, OntologyProfile profile,
+      ObjectNode executionIdentity, String scopeReceiptSha256, String finalTaskRefsSha256,
+      OntologyUseKind readingKind, String modelProtocol,
+      List<OntologyRunInputs.PrerequisiteRun> prerequisiteRuns) {
+    OntologyUseKind kind = manifest.task(taskRef).kind();
+    if (!OntologyUseWireContract.readingDrivenSchemaId(kind).equals(modelProtocol)
+        || (readingKind != null && readingKind != kind)
+        || scopeReceiptSha256 == null || !scopeReceiptSha256.matches("[0-9a-f]{64}")
+        || finalTaskRefsSha256 == null || !finalTaskRefsSha256.matches("[0-9a-f]{64}")
+        || prerequisiteRuns == null)
+      throw new IllegalArgumentException("invalid ordinary reading request binding");
+    String previous = null;
+    for (OntologyRunInputs.PrerequisiteRun prior : prerequisiteRuns) {
+      if (prior == null || (previous != null && previous.compareTo(prior.referenceKey()) >= 0)
+          || !manifest.sourceKey().equals(prior.sourceKey())
+          || !manifest.canonicalSha256().equals(prior.useManifestSha256()))
+        throw new IllegalArgumentException("invalid ordinary reading prerequisite identity");
+      previous = prior.referenceKey();
+    }
+    if ((kind == OntologyUseKind.LOCAL || kind == OntologyUseKind.COMPUTATION)
+        && !prerequisiteRuns.isEmpty())
+      throw new IllegalArgumentException("independent ordinary reading cannot carry prerequisite runs");
+    ObjectNode identity = Objects.requireNonNull(executionIdentity, "executionIdentity").deepCopy();
+    if (identity.isEmpty()) throw new IllegalArgumentException("EXECUTION_IDENTITY_REQUIRED");
+    PreparedUse assembled = OntologyUseRequestAssembler.assembleReadingDriven(
+        manifest, taskRef, corpus, materials, prerequisites);
+    ObjectNode input = assembled.input();
+    input.put("schemaVersion", "ontology-reading-driven-input");
+    PreparedUse packet = scopedPacket(assembled, input, assembled.sourceMap());
+    JsonNode schema = OntologyUseWireContract.schemaForReadingDriven(kind, taskRef, packet.input());
+    OntologyUseWireContract.requireProviderCompatible(schema);
+    UsePrompts prompts = readingDrivenPrompts(kind);
+    StructuredModelRequest request = new StructuredModelRequest(taskRef, kind.name(),
+        prompts.instructions(), CANONICAL.encodeCanonical(packet.modelEvidence()),
+        CANONICAL.encodeCanonical(schema), outputReserve(profile.maxModelOutputBytes()));
+    ObjectNode measured = measurements(packet, request);
+    enforceUseCapacity(profile, request, measured);
+    ObjectNode scope = readingDrivenScope(scopeReceiptSha256, finalTaskRefsSha256,
+        readingKind, modelProtocol, prerequisiteRuns);
+    String fingerprint = useFingerprint(manifest, packet, prerequisites, profile, identity,
+        prompts, schema, request, scope);
+    return new PreparedOntologyUseRequest(packet, request, fingerprint, schema, measured,
+        identity, firstLayerValidationPolicy);
+  }
+
+  private static ObjectNode readingDrivenScope(String receipt, String finalRefs,
+      OntologyUseKind readingKind, String protocol, List<OntologyRunInputs.PrerequisiteRun> runs) {
+    ObjectNode scope = JSON.createObjectNode();
+    scope.put("scopeReceiptSha256", receipt);
+    scope.put("finalTaskRefsSha256", finalRefs);
+    if (readingKind == null) scope.putNull("readingKind"); else scope.put("readingKind", readingKind.name());
+    scope.set("prerequisiteRuns", OntologyRuntimeCodec.prerequisiteRunsToJson(runs));
+    scope.put("modelProtocol", protocol);
+    return scope;
+  }
+
+  private UsePrompts readingDrivenPrompts(OntologyUseKind kind) {
+    String directory = "prompts/evidence-ontology/reading-driven-records/";
+    return readingPrompts(new UsePrompts(resource(directory + "common.zh.txt"),
+        resource(directory + kind.name().toLowerCase(java.util.Locale.ROOT).replace('_', '-') + ".zh.txt"),
+        resource("prompts/evidence-ontology/" + readingDrivenOutputResourceName(firstLayerValidationPolicy))));
+  }
+
+  private void requireReadingDrivenIndependentResultBinding(
+      UseTaskManifest manifest, OntologyUseJobOutcome outcome, PreparedOntologyUseRequest prepared,
+      OntologyProfile profile, String receipt, String finalRefs, OntologyUseKind readingKind,
+      OntologyUseKind expectedKind) {
+    Objects.requireNonNull(manifest, "manifest");
+    Objects.requireNonNull(outcome, "outcome");
+    Objects.requireNonNull(prepared, "prepared");
+    Objects.requireNonNull(profile, "profile");
+    UseTaskManifest.Task task = manifest.task(outcome.taskRef());
+    PreparedUse packet = prepared.packet();
+    requireScopedProjection(packet);
+    ObjectNode input = packet.input();
+    UsePrompts prompts = readingDrivenPrompts(expectedKind);
+    JsonNode schema = OntologyUseWireContract.schemaForReadingDriven(expectedKind, task.taskRef(), input);
+    StructuredModelRequest request = prepared.request();
+    ObjectNode visibleTask = JSON.createObjectNode();
+    visibleTask.put("taskRef", task.taskRef()); visibleTask.put("kind", expectedKind.name());
+    task.entryIds().forEach(visibleTask.putArray("entryIds")::add);
+    task.useRefs().forEach(visibleTask.putArray("useRefs")::add);
+    if (task.kind() != expectedKind || outcome.kind() != expectedKind
+        || !task.dependencyTaskRefs().isEmpty() || (readingKind != null && readingKind != expectedKind)
+        || receipt == null || !receipt.matches("[0-9a-f]{64}")
+        || finalRefs == null || !finalRefs.matches("[0-9a-f]{64}")
+        || !useTaskJson(task).equals(useTaskJson(packet.task()))
+        || !"ontology-reading-driven-input".equals(input.path("schemaVersion").asText())
+        || !visibleTask.equals(input.path("task"))
+        || (expectedKind == OntologyUseKind.COMPUTATION && !task.recipeMetadata().equals(input.path("readingContext")))
+        || !task.taskRef().equals(request.taskId()) || !expectedKind.name().equals(request.taskKind())
+        || !prompts.instructions().equals(request.systemInstructions())
+        || !CANONICAL.encodeCanonical(packet.modelEvidence()).equals(request.untrustedInputJson())
+        || !schema.equals(prepared.schema()) || !CANONICAL.encodeCanonical(schema).equals(request.outputJsonSchema())
+        || request.maxOutputBytes() != outputReserve(profile.maxModelOutputBytes())
+        || prepared.executionIdentity().isEmpty())
+      throw new IllegalArgumentException("invalid ordinary independent prepared request");
+    OntologyUseWireContract.requireProviderCompatible(schema);
+    enforceUseCapacity(profile, request, measurements(packet, request));
+    ObjectNode scope = readingDrivenScope(receipt, finalRefs, readingKind,
+        OntologyUseWireContract.readingDrivenSchemaId(expectedKind), List.of());
+    String fingerprint = useFingerprint(manifest, packet, OntologyUsePrerequisites.none(), profile,
+        prepared.executionIdentity(), prompts, schema, request, scope);
+    ObjectNode identity = prepared.executionIdentity();
+    ObjectNode metadata = outcome.completeMetadata();
+    if (!Objects.equals(metadata.get("providerBindingKey"), identity.get("providerBindingKey"))
+        || !Objects.equals(metadata.get("quotaScope"), identity.get("quotaScope"))
+        || !Objects.equals(metadata.get("expectedRuntimeIdentity"), identity.get("runtimeIdentity"))
+        || !Objects.equals(metadata.get("requestedServiceTier"), identity.get("serviceTier"))
+        || !fingerprint.equals(prepared.fingerprint()) || !outcome.matches(prepared))
+      throw new IllegalArgumentException("ordinary independent outcome does not match prepared request");
   }
 
   private static boolean scopedComputationFields(java.util.Set<String> fields, boolean versioned) {
@@ -805,6 +1185,15 @@ public final class OntologyRequestFactory {
     return new UsePrompts(common, current, output);
   }
 
+  private UsePrompts readingPrompts(UsePrompts prompts) {
+    if (!isScopedReadingProjection(scopedProjectionRule)) return prompts;
+    String output = prompts.output() + "\n\n"
+        + resource("prompts/evidence-ontology/compact-reading/common.zh.txt");
+    if (SCOPED_SHARED_PRIOR_READING_PROJECTION.equals(scopedProjectionRule))
+      output += "\n\n" + resource("prompts/evidence-ontology/shared-prior-reading/common.zh.txt");
+    return new UsePrompts(prompts.common(), prompts.current(), output);
+  }
+
   private UsePrompts scopedEndpointReferencePrompts() {
     return new UsePrompts(resource("prompts/evidence-ontology/use-first-v1/common.zh.txt"),
         resource("prompts/evidence-ontology/use-first-v2/reference.zh.txt"),
@@ -815,6 +1204,12 @@ public final class OntologyRequestFactory {
     return new UsePrompts(resource("prompts/evidence-ontology/use-first-v1/common.zh.txt"),
         resource("prompts/evidence-ontology/use-first-v3/reference.zh.txt"),
         resource("prompts/evidence-ontology/use-first-v3/output-contract.zh.txt"));
+  }
+
+  private UsePrompts selectedEndpointReferencePrompts() {
+    UsePrompts original = scopedEndpointReferencePrompts();
+    return new UsePrompts(original.common(), original.current() + "\n\n"
+        + resource("prompts/evidence-ontology/selected-endpoints/reference.zh.txt"), original.output());
   }
 
   private UsePrompts referenceCorroborationPrompts(ReferenceReadingCapability capability) {
@@ -832,7 +1227,7 @@ public final class OntologyRequestFactory {
 
   private ObjectNode measurements(PreparedUse packet, StructuredModelRequest request) {
     ObjectNode result = JSON.createObjectNode();
-    ObjectNode input = packet.input();
+    ObjectNode input = packet.modelEvidence();
     ArrayNode bodyStore = input.withArray("bodyStore");
     long sourceTextBytes = 0;
     for (JsonNode body : bodyStore) {
@@ -940,7 +1335,8 @@ public final class OntologyRequestFactory {
     promptValues.put("common", prompts.common());
     promptValues.put("kind", prompts.current());
     promptValues.put("output", prompts.output());
-    if (scope != null && (ReferenceReadingCapability.forReferenceProtocol(scope.path("modelProtocol").asText()) != null
+    if (scope != null && (isReadingDrivenValidationPolicy(firstLayerValidationPolicy)
+        || ReferenceReadingCapability.forReferenceProtocol(scope.path("modelProtocol").asText()) != null
         || "urn:sourceanalysis:ontology-business-binding-response-v2".equals(scope.path("modelProtocol").asText()))) {
       promptValues.put("commonSha256", hex(sha256(prompts.common().getBytes(StandardCharsets.UTF_8))));
       promptValues.put("kindSha256", hex(sha256(prompts.current().getBytes(StandardCharsets.UTF_8))));

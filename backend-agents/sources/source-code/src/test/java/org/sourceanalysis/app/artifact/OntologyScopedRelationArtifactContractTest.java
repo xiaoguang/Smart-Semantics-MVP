@@ -213,6 +213,35 @@ class OntologyScopedRelationArtifactContractTest {
     }
   }
 
+  @Test void nativeReadingInventoryRequiresExactProducerAndAllFiveSchemas() throws Exception {
+    var policies = org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.publicationPolicies(JSON);
+    String producer = org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.PRODUCER;
+    var root = Files.createDirectory(temporary.resolve("native-reading"));
+    ModulePublicationReference ref;
+    try (var handle = RunStoreBootstrap.openForTest(root)) {
+      var modules = OntologyP09StorageFixture.moduleStore(handle, policies);
+      List<CanonicalModulePayload> values = new ArrayList<>();
+      for (int i = 0; i < PARTS.size(); i++) {
+        String schema = org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.publicationSchema(PARTS.get(i));
+        String type = "REPOSITORY_KNOWLEDGE_ONTOLOGY_" + TYPES.get(i);
+        ObjectNode body = JsonNodeFactory.instance.objectNode().put("schemaVersion", schema);
+        if (i >= 3) body.put("artifactType", type);
+        values.add(i < 3 ? OntologyPublicationSupport.standalonePayload(modules, FILES.get(i), type, schema, body)
+            : OntologyPublicationSupport.jsonlPayload(modules, FILES.get(i), type, schema, List.of(body)));
+      }
+      assertThatThrownBy(() -> modules.install(request(policies, values, "v32")))
+          .isInstanceOf(ArtifactStoreException.class);
+      assertThatThrownBy(() -> modules.install(request(policies, values.subList(0, 4), producer)))
+          .isInstanceOf(ArtifactStoreException.class);
+      ref = modules.install(request(policies, values, producer)).reference();
+    }
+    try (var handle = RunStoreBootstrap.open(root)) {
+      var reopened = OntologyP09StorageFixture.moduleStore(handle, policies).reopen(ref);
+      assertThat(reopened.receipt().moduleVersion()).isEqualTo(producer);
+      assertThat(reopened.payloads()).extracting(p -> p.descriptor().fileName()).containsExactlyElementsOf(FILES);
+    }
+  }
+
   private static CanonicalArtifactPolicyRegistry policies() throws Exception {
     try (var in = OntologyScopedRelationArtifactContractTest.class.getResourceAsStream(
         "/org/sourceanalysis/app/artifact/policies/output-policy-v27.json")) {

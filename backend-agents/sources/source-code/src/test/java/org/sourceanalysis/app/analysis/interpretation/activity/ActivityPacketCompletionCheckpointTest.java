@@ -370,6 +370,178 @@ class ActivityPacketCompletionCheckpointTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void freshReaderRestoresHistoricalMultiSliceCoverageWithoutChangingCanonicalBytes(
+      boolean semanticPublication, @TempDir Path temporary) throws Exception {
+    verifyMultiSliceCheckpoint(semanticPublication, false, false, temporary);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void freshReaderAcceptsNormalizedMultiSliceCoverageWithIndependentUnknown(
+      boolean semanticPublication, @TempDir Path temporary) throws Exception {
+    verifyMultiSliceCheckpoint(semanticPublication, true, false, temporary);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void freshReaderRejectsStoredMultiSliceCoverageClaimingWrongActivityId(
+      boolean semanticPublication, @TempDir Path temporary) throws Exception {
+    verifyMultiSliceCheckpoint(semanticPublication, true, true, temporary);
+  }
+
+  private static void verifyMultiSliceCheckpoint(
+      boolean semanticPublication, boolean normalized, boolean wrongActivityId, Path temporary)
+      throws Exception {
+    Path sourceRoot = Files.createDirectory(temporary.resolve("source-store"));
+    CodeReadingMaterialSet materials =
+        ActivityStageAttemptStoreTest.persistedSinglePacket(sourceRoot);
+    CodeReadingMaterialSet.Packet packet = materials.packets().get(0);
+    List<String> entryIds = packet.entries().stream().map(value -> value.entryId()).toList();
+    assertThat(entryIds).hasSize(1);
+    String entryId = entryIds.get(0);
+    String activityId = "activity:" + "a".repeat(64);
+    List<String> sourceRefs =
+        packet.sourceReferences().stream()
+            .map(CodeReadingMaterialSet.SourceReference::sourceRef)
+            .toList();
+    ReviewedActivity activity =
+        new ReviewedActivity(
+            activityId,
+            packet.packetId(),
+            entryIds,
+            "提交订单",
+            "读取入口提交的数据并保存订单。",
+            List.of(),
+            List.of("订单"),
+            List.of("入口提交的数据"),
+            List.of(),
+            List.of("读取请求", "保存订单"),
+            List.of("订单被保存"),
+            List.of(),
+            List.of(),
+            List.of("订单"),
+            "DIRECT_CODE_BEHAVIOR",
+            sourceRefs,
+            List.of(),
+            List.of("仅说明 S1 已审范围"),
+            "CODE_READING_MATERIALS",
+            "S1",
+            sourceRefs.stream().collect(Collectors.toMap(value -> value, value -> value)));
+    // S2 completed REVIEW with an explicit unknown, independently of S1's reviewed activity.
+    UnexplainedActivityEntry unknown =
+        new UnexplainedActivityEntry(
+            entryId,
+            packet.packetId(),
+            "E1",
+            "verified Step05 code reading packet",
+            "MODEL_NOT_EXPLAINED");
+    ActivityPacketCompletion completion =
+        new ActivityPacketCompletion(
+            packet.packetId(),
+            entryIds,
+            ActivityPacketCompletion.Completion.COMPLETE,
+            List.of("S1", "S2"),
+            List.of("S1", "S2"),
+            List.of());
+    List<ActivityEntryCoverage> expectedCoverage =
+        List.of(
+            new ActivityEntryCoverage(
+                entryId, "ANALYZED_WITH_GAPS", List.of(activityId), "ACTIVITY_READING_INCOMPLETE"));
+    List<ActivityEntryCoverage> storedCoverage =
+        normalized
+            ? List.of(
+                new ActivityEntryCoverage(
+                    entryId,
+                    "ANALYZED_WITH_GAPS",
+                    List.of(wrongActivityId ? "activity:" + "b".repeat(64) : activityId),
+                    "ACTIVITY_READING_INCOMPLETE"))
+            : List.of(
+                new ActivityEntryCoverage(
+                    entryId, "NOT_ANALYZED", List.of(), "MODEL_NOT_EXPLAINED"));
+    CanonicalJsonCodec canonicalJson = new CanonicalJsonCodec();
+    Path policyFile =
+        Path.of(
+                semanticPublication
+                    ? "tools/repository-run/reviewed-activities-and-processes-policy-set.json"
+                    : "tools/repository-run/jdt-artifact-policy-set-v1.json")
+            .toAbsolutePath();
+    CanonicalArtifactPolicyRegistry policies =
+        SourceAnalysisTestPolicyRegistry.load(policyFile, canonicalJson);
+    ArtifactControls controls = ProgramGraphsPublicFixture.controlsForRuntimeTest(policies);
+    ArtifactStoreLimits limits = new ArtifactStoreLimits(16, 2_000_000, 8_000_000, 24);
+    Path outputRoot = Files.createDirectory(temporary.resolve("multi-slice-output-store"));
+    AnalysisStepPublicationReference source = businessFlowsPublication(materials);
+    ModulePublicationReference checkpoint;
+    Map<String, ImmutableBytes> originalBytes;
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(outputRoot)) {
+      CanonicalModuleArtifactStore modules =
+          new FileSystemCanonicalModuleArtifactStore(handle, canonicalJson, policies, limits);
+      ActivityExplanationCheckpointPublisher publisher =
+          new ActivityExplanationCheckpointPublisher(modules);
+      if (semanticPublication) publisher = publisher.withSemanticPublication();
+      checkpoint =
+          publisher.publishStep05(
+              AnalysisRunId.parse("analysis-run:" + "d".repeat(64)),
+              source,
+              sourceStepStore(source),
+              controls,
+              materials,
+              List.of(activity),
+              storedCoverage,
+              List.of(unknown),
+              List.of(completion));
+      var stored = modules.reopen(checkpoint);
+      assertThat(stored.receipt().moduleVersion())
+          .isEqualTo(
+              semanticPublication ? "source-reviewed-activities-with-packet-completion" : "v4");
+      originalBytes = checkpointBytes(stored.payloads());
+      var coveragePayload =
+          stored.payloads().stream()
+              .filter(value -> "activity-coverage.json".equals(value.descriptor().fileName()))
+              .findFirst()
+              .orElseThrow();
+      var storedRow =
+          canonicalJson.parseCanonical(coveragePayload.canonicalUtf8()).path("entryCoverage").get(0);
+      assertThat(storedRow.path("disposition").asText())
+          .isEqualTo(storedCoverage.get(0).disposition());
+      assertThat(storedRow.path("reasonCode").asText())
+          .isEqualTo(storedCoverage.get(0).reasonCode());
+      assertThat(storedRow.path("activityIds").size()).isEqualTo(normalized ? 1 : 0);
+      if (normalized) {
+        assertThat(storedRow.path("activityIds").get(0).asText())
+            .isEqualTo(storedCoverage.get(0).activityIds().get(0));
+      }
+    }
+    try (RunStoreHandle handle = RunStoreBootstrap.open(outputRoot)) {
+      CanonicalModuleArtifactStore modules =
+          new FileSystemCanonicalModuleArtifactStore(handle, canonicalJson, policies, limits);
+      ActivityExplanationCheckpointReader reader = new ActivityExplanationCheckpointReader(modules);
+      if (wrongActivityId) {
+        assertThatThrownBy(() -> reader.reopen(checkpoint))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("ACTIVITY_EXPLANATION_CHECKPOINT_INVALID");
+      } else {
+        ActivityExplanationResult reopened = reader.reopen(checkpoint);
+        assertThat(reopened.reviewedActivities()).containsExactly(activity);
+        assertThat(reopened.coverage()).isEqualTo(expectedCoverage);
+        assertThat(reopened.unexplainedActivityEntries()).containsExactly(unknown);
+        assertThat(reopened.packetCompletion()).contains(List.of(completion));
+        assertThat(reopened.checkpoint()).isEqualTo(checkpoint);
+      }
+      assertThat(checkpointBytes(modules.reopen(checkpoint).payloads())).isEqualTo(originalBytes);
+    }
+  }
+
+  private static Map<String, ImmutableBytes> checkpointBytes(
+      List<VerifiedCanonicalPayload> payloads) {
+    return payloads.stream()
+        .collect(
+            Collectors.toMap(
+                value -> value.descriptor().fileName(), VerifiedCanonicalPayload::canonicalUtf8));
+  }
+
   private record PublicationCase(
       String runSuffix,
       ActivityPacketCompletion completion,

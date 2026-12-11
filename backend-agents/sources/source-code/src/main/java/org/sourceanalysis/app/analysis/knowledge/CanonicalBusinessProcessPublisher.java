@@ -129,7 +129,13 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
     String sourcesMarkdown = SourcesMarkdownRenderer.render(sources);
     ReopenedModulePublication activities = inputArtifacts.reopen(result.activityCheckpoint());
     MaterialUpstream materials = reopenMaterials(result);
-    if (!activities.receipt().controls().equals(materials.controls())) {
+    if (materials.technicalMaterials()) {
+      List<ArtifactReference> expected = materials.artifacts().stream()
+          .map(value -> new ArtifactReference(value.artifactId(), value.sha256()))
+          .sorted(Comparator.comparing(value -> value.artifactId().value())).toList();
+      if (!activities.receipt().upstreamArtifacts().equals(expected))
+        throw new IllegalArgumentException("BUSINESS_PROCESS_STEP05_ACTIVITY_SOURCE_MISMATCH");
+    } else if (!activities.receipt().controls().equals(materials.controls())) {
       throw new IllegalArgumentException("BUSINESS_PROCESS_UPSTREAM_CONTROLS_MISMATCH");
     }
     Map<String, ArtifactReference> upstream = new LinkedHashMap<>();
@@ -199,7 +205,7 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
     if (!result.usesCodeReadingMaterials()) {
       ReopenedModulePublication materials = inputArtifacts.reopen(result.materialCheckpoint());
       return new MaterialUpstream(
-          materials.receipt().controls(), materials.receipt().payloadArtifacts());
+          materials.receipt().controls(), materials.receipt().payloadArtifacts(), false);
     }
     if (inputStepArtifacts == null) {
       throw new IllegalArgumentException("BUSINESS_PROCESS_STEP05_STORE_REQUIRED");
@@ -214,15 +220,19 @@ public final class CanonicalBusinessProcessPublisher implements BusinessProcessP
     ArtifactDescriptor descriptor = materials.semanticPayloads().get(0).descriptor();
     if (!CodeReadingMaterialPublisher.FILE_NAME.equals(descriptor.fileName())
         || !CodeReadingMaterialPublisher.ARTIFACT_TYPE.equals(descriptor.artifactType())
-        || !CodeReadingMaterialPublisher.SCHEMA_VERSION.equals(descriptor.schemaVersion())
+        || !(CodeReadingMaterialPublisher.SCHEMA_VERSION.equals(descriptor.schemaVersion())
+            || CodeReadingMaterialPublisher.TECHNICAL_SCHEMA_VERSION.equals(descriptor.schemaVersion()))
         || descriptor.mediaType() != CanonicalMediaType.APPLICATION_X_NDJSON
         || !materials.receipt().semanticArtifacts().equals(List.of(descriptor))) {
       throw new IllegalArgumentException("BUSINESS_PROCESS_STEP05_PUBLICATION_INVALID");
     }
-    return new MaterialUpstream(materials.receipt().controls(), List.of(descriptor));
+    boolean technical = CodeReadingMaterialPublisher.TECHNICAL_SCHEMA_VERSION.equals(descriptor.schemaVersion());
+    if (technical) new org.sourceanalysis.app.analysis.material.publish.CodeReadingMaterialReader(inputStepArtifacts)
+        .reopen(result.codeReadingMaterialCheckpoint());
+    return new MaterialUpstream(materials.receipt().controls(), List.of(descriptor), technical);
   }
 
-  private record MaterialUpstream(ArtifactControls controls, List<ArtifactDescriptor> artifacts) {
+  private record MaterialUpstream(ArtifactControls controls, List<ArtifactDescriptor> artifacts, boolean technicalMaterials) {
 
     private MaterialUpstream {
       artifacts = List.copyOf(artifacts);

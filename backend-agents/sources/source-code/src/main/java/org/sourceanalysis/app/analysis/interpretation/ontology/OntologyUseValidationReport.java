@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.Optional;
 
 /** Record-isolating validation outcome for one schema-validated use-first response. */
@@ -23,6 +25,8 @@ public final class OntologyUseValidationReport {
   private final ArrayNode callPairs;
   private final ArrayNode derivedMetrics;
   private final List<OntologyRecordRef> isolatedRecords;
+  private final Map<Integer, OntologyRecordRef> diagnosticOwners;
+  public static final String RECORD_DIAGNOSTIC_OWNERS = "recordDiagnosticOwners";
 
   OntologyUseValidationReport(
       boolean structureValid,
@@ -33,6 +37,15 @@ public final class OntologyUseValidationReport {
       ArrayNode callPairs,
       ArrayNode derivedMetrics,
       List<OntologyRecordRef> isolatedRecords) {
+    this(structureValid, issues, response, validReferences, algorithmCoverage, callPairs,
+        derivedMetrics, isolatedRecords, null);
+  }
+
+  OntologyUseValidationReport(
+      boolean structureValid, List<OntologyValidationReport.Issue> issues,
+      OntologyUseResponse response, List<OntologyRecordRef> validReferences,
+      ArrayNode algorithmCoverage, ArrayNode callPairs, ArrayNode derivedMetrics,
+      List<OntologyRecordRef> isolatedRecords, Map<Integer, OntologyRecordRef> diagnosticOwners) {
     this.structureValid = structureValid;
     this.issues = List.copyOf(issues);
     this.contractComplete =
@@ -43,6 +56,7 @@ public final class OntologyUseValidationReport {
     this.callPairs = copy(callPairs);
     this.derivedMetrics = copy(derivedMetrics);
     this.isolatedRecords = ordered(isolatedRecords);
+    this.diagnosticOwners = diagnosticOwners == null ? null : Map.copyOf(diagnosticOwners);
     this.snapshot =
         response == null
             ? null
@@ -90,7 +104,43 @@ public final class OntologyUseValidationReport {
     ArrayNode references = result.putArray("validReferenceCatalog");
     validReferences.forEach(reference -> references.add(reference.toJson()));
     result.putObject("admission").put("state", "WITHHELD");
+    if (diagnosticOwners != null) {
+      ArrayNode owners = result.putArray(RECORD_DIAGNOSTIC_OWNERS);
+      for (int index = 0; index < issues.size(); index++) {
+        OntologyRecordRef owner = diagnosticOwners.get(index);
+        if (owner != null) owners.addObject().put("diagnosticIndex", index).set("recordRef", owner.toJson());
+      }
+    }
     return result;
+  }
+
+  /** Program metadata only; never infer an owner from a diagnostic's field position. */
+  public static Map<Integer, OntologyRecordRef> recordDiagnosticOwners(
+      ObjectNode report, String taskRef, com.fasterxml.jackson.databind.JsonNode response) {
+    if (!report.has(RECORD_DIAGNOSTIC_OWNERS)) return Map.of();
+    if (!(report.get(RECORD_DIAGNOSTIC_OWNERS) instanceof ArrayNode owners)
+        || !(report.get("diagnostics") instanceof ArrayNode diagnostics)
+        || response == null || !response.isObject() || !taskRef.equals(response.path("taskRef").asText()))
+      throw new IllegalArgumentException("ONTOLOGY_DIAGNOSTIC_OWNER_INVALID");
+    if (owners.isEmpty()) return Map.of();
+    var directory = new java.util.HashSet<>(OntologyUsePrerequisites.completeRecordDirectory(
+        taskRef, OntologyUseKind.valueOf(response.path("kind").asText()), (ObjectNode) response));
+    Map<Integer, OntologyRecordRef> result = new LinkedHashMap<>();
+    for (var row : owners) {
+      var index = row.path("diagnosticIndex");var ref = row.path("recordRef");
+      if (!row.isObject() || row.size() != 2 || !index.isIntegralNumber() || !index.canConvertToInt()
+          || index.intValue() < 0 || index.intValue() >= diagnostics.size()
+          || !ref.isObject() || ref.size() != 3 || !ref.path("taskRef").isTextual()
+          || !ref.path("category").isTextual() || !ref.path("path").isTextual())
+        throw new IllegalArgumentException("ONTOLOGY_DIAGNOSTIC_OWNER_INVALID");
+      OntologyRecordRef owner = new OntologyRecordRef(ref.path("taskRef").asText(), ref.path("category").asText(), ref.path("path").asText());
+      boolean isolated = false;
+      for (var candidate : report.path("isolatedRecords")) if (owner.toJson().equals(candidate)) isolated = true;
+      if (!taskRef.equals(owner.taskRef()) || !directory.contains(owner) || !isolated
+          || result.putIfAbsent(index.intValue(), owner) != null)
+        throw new IllegalArgumentException("ONTOLOGY_DIAGNOSTIC_OWNER_INVALID");
+    }
+    return Map.copyOf(result);
   }
 
   /** Program-owned diagnostics shared by the persisted report and its prerequisite snapshot. */

@@ -65,6 +65,24 @@ activityBatchComplete
 
 先在RUNNING下安装M11、保存批次结果并recordOutput，之后才进入FINISHED/FAILED。存储失败不能通过改旧run终态“补保存”。已验证部分M11可查询，run非成功并不销毁它。
 
+### 从历史草稿继续审核
+
+有原 DRAFT 请求与真实原答、原切片计划及现有共享账本时，`execute-step --target flow-interpretation --material-run RUN --technical-config ABS_CONFIG --activity-review-resume ABS_DECLARATION` 可为准确原切片准备一次正常档 REVIEW。私有声明包含历史配置、历史运行、累计基线、原 DRAFT 的物理占用编号和原答摘要。Provider 完成收据缺失时，只有核对过的子进程捕获可以补充原答来源，须与实际 stdin、Schema、回应及 stdout 对应。
+
+程序先用历史档位重验草稿，按已保存计划的准确正文选择原切片，再复用现有 REVIEW 组装。新的正常档身份仅归新 REVIEW。原草稿、原运行和未结算占用保有原来的归属。每个准确目标在同一个账本内对应一个目的运行。操作锁内验证并保存分派绑定，已发布的目标重新认证私有请求与回执和公开产物。私有 REVIEW 已完整保存而公开产物缺失时，可零派发恢复发布。终态未知或仅有不完整阶段记录时，保留原处置，不重发。
+
+审核结果沿现有 Publisher 保存为可查询的部分 M11。未选范围保持未处理，原累计 M11 仍可凭原运行读取。此处确认范围和来源，业务意见由模型给出。正式 Process 的完整 Activity 准入沿原规则执行。
+
+旧运行若已保存并结算原 DRAFT／REVIEW，但未发布该 Activity，可在现有累计入口验证完整答对。程序把原 Provider 收据和账本绑定到同一历史任务，按原配置重建 REVIEW 请求，并逐值对照原切片计划、两份实际请求和原答、原生成功记录及推导后的活动与出处。早期同名范围不能证明最终范围完成。通过的结果直接参与一次累计发布，独立重开执行同样认证。全程读取旧记录，不逐切片发布，不生成新 DRAFT／REVIEW，不结算原有未决占用。缺任一成功、来源或终态证明仍保持原处置。
+
+一次累计操作内，已结算答对按准确的原账本身份复用只读认证。归属同一份普通账本时，先完整读一次限制和事件，再逐个核对每次 DRAFT／REVIEW 的物理占用和逻辑请求是否匹配，且两条占用各自已观察并结算。已有授权后继仍须检查账本血缘。同次复用只限账本，不跳过原计划、请求、Provider 收据、原答或最终范围认证。操作结束即关闭，下一次 CLI 或独立进程重新认证，账本事件本身不会改动。
+
+### 只替换已经结束计划中的超限最终切片
+
+确切的最终切片因容量未能读取时，`NEXT_SELECTION` 的私有声明可以指定 `repartitionSliceKey`。它仅用于这一条首个续选，和失败重发、前一续接及正文顺序变体互斥。准备先逐条核旧决定和最后一次已结算的成功原答，再以当前配置确认原 `SLICE` 仍受实际容量限制。当前已能容纳时仍用原 `SLICE`。同一范围只产生一个受保护的续选绑定。
+
+模型使用原 Step05 和原七字段回答提出替代，程序核对替代确实只覆盖该旧切片的入口、同级范围及其确切正文逐值保持、引用和容量合法。没有可用替代时保留未完成。已结束的旧选材与原答保持原件，后继替代仍用原 `SLICE`、`CUMULATIVE` 和独立重开。准备和重开零派发，不自动启用后续选材。
+
 ## 4. 本次目标：最小packetCompletion
 
 coverage-v4沿用原根字段，新增packetCompletion数组；不另建公共manifest文件：
@@ -181,3 +199,48 @@ Provider通过可靠typed reason给出的实际容量拒绝为PROVIDER_INPUT_CAP
 ## 语义发布切换验证
 
 新命名格式拟使用 `source-reviewed-activities-with-packet-completion` 作为生产者，`activity-coverage-with-packet-completion` 和 `source-reviewed-activities` 作为两项格式名。旧公开发布方法和旧配置继续写原格式。新分支由明确语义配置启用，沿用逐包完成、完整活动和原出处字段。需要分别通过成功、局部失败和历史范围未知的正式存储回归后启用。当前实施状态见语义命名执行记录。
+
+
+## 新技术材料拥有者直连
+
+B1 的新配置入口为 `execute-step --target flow-interpretation --material-run RUN
+--technical-config ABS_CONFIG`。两项共同给定；旧 state、M10 和 reuse-only 路径仍按原合同。
+新路径通过技术 Runtime 原有的完成状态、准确 R0/R1/R2/R3 lineage 认证和
+`CodeReadingMaterialReader.reopenTechnical` 读取多拥有者材料，仅以内存接口交接。
+源 run 是 R0，材料 checkpoint 的拥有者是指定 assemble run，Activity checkpoint 的拥有者
+是新模型 batch。原 packet、完整范围、head/tail 与 coverage 原值传入原 Explain 请求及 Publisher。
+不写旧 v4 state，不重新采集、导航、分组或赋予业务含义。
+
+新路径要求显式 fast 和同一已存在的准确读取预算；本批使用 2,000/6，不作为框架通用常数。细节由
+[模型派发](../model-job-execution.md#fresh-activityprocess-shared-fast-budget)拥有。
+工程夹具验证和仍未通过的门见 [B1–B3 进度](../../../progress/java17-b1-b3-engineering.md)；
+不表示真实 Provider 可用或业务语义通过。
+
+
+Publisher 的原 `materialRun == sourceRun` 检查不能接收上述真实多拥有者材料。
+本次必要修正仅在拥有者不同时由现有 `CodeReadingMaterialReader.reopen` 核对准确正式
+checkpoint 及完整材料相等，随后继续所有原 sourceRefs、packet 和覆盖门。
+正式 CLI 在此之前已完成 `reopenTechnical` 全 lineage 认证。旧同拥有者分支保持原检查；
+无新 payload/schema。真实夹具先复现 `ACTIVITY_STEP05_SOURCE_MISMATCH`，修后仍须 CLI
+发布、独立 Reader 与 Process 入口验证，不能仅用模型答复保存成功作为交付。
+
+
+实际 Publisher 后还有保存／重开门：旧输出构造及 registry 把材料拥有者等同于 R0。
+新接线沿已有 source-bound v7 载荷，PREPARED_V1、准确 R0 且有 Activity checkpoint 才可保留
+不同材料拥有者；v5/v6、无 basis 的历史构造与解码保持严格。v7 Step05 直接携 basis 解码，
+不先剥离 basis 再当旧 v6 读取。Registry 仍核新输出 checkpoint 的准确拥有者、请求 basis
+与保存输出一致。该扩展不改旧文件、不新增业务解释义务；验证覆盖正式保存及新进程重开。
+
+### 中断后已有响应的判定
+
+按原运行、材料包、切片及角色对应请求、Schema、Provider 回执、原答和阶段校验终态。Provider 返回成功与阶段校验分别记录。完整阶段可沿原配置认证并复用。已写出的子进程原答也可在实发输入、Schema 和输出绑定成立后使用原校验器重验，独立记录校验结论。账本事件和原运行终态由原机制拥有，不凭重验补写。
+
+完整包可通过现有执行器重建再由原 Publisher 安装，未处理的包继续计入全分母。本次累计发布选择了独立且没有旧活动或完成切片的包。两套已读切片边界不同时，先核两份结果怎样共同保留。选材未完成时，容量重核只消费保存的选择，继续派发前须确定原计划的下一缺项。换档也需要按原切片和角色排除重复请求。 [真实零调用恢复与剩余门](../../plans/java17-default-and-full-e2e.md#activity-零调用恢复与剩余执行条件)
+
+已恢复草稿与新核对的两阶段身份分别认证。本轮离线用两份真实原答重建了原切片的 REVIEW 请求。拟议续接只让正常档读取同一正文和实际草稿，重新运行同一目标先查已有核对及终态。公开校验规则保持，阶段重开还要证明实际核对引用了那份草稿。 [按原切片续接与验收](../../plans/java17-default-and-full-e2e.md#activity-按原切片只补核对)
+
+### REVIEW 的紧凑 JSON 输出
+
+两份实际 Activity REVIEW 请求的完整实发为 82,891 B 和 60,952 B。同包更大的请求已有完整成功答复。旧失败完整 stderr 表明生成在 `entryKeys` 数组开头出现 679,841 B 和 631,489 B 连续 JSON 空白，随后报 `max_output_tokens`，最终响应文件为 0 B。本地 32,000 B 是对已经完整返回的响应校验，不控制此现象。用已有实发材料、原 Schema 和同一 Terra High Fast 配置只追加紧凑 JSON 说明，两个受影响请求均取得完整合法响应，原始字节分别为 1,640 B 和 4,610 B。 [单变量真实复验](../../../.workspace/source-to-final-java17-terra-fast-20261122T173932Z/activity-output-format-control/verification.json)
+
+现有 `business.activity` 配置用可选布尔 `compactReviewJson` 控制此格式，历史配置缺省沿原提示。新值为真时只有 REVIEW instructions 增加紧凑结构、字符串转义、闭合即停说明。材料、Schema、解析、门限、模型及预算仍沿原有路径。作业和阶段指纹各取本次实际 instructions，旧新原答按其各自身份核验与重开。最小实测证明两个样本取得完整回答，C2/C3 的真实全链结果另按正式回执判断。

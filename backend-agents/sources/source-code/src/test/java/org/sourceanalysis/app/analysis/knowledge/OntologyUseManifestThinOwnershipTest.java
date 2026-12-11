@@ -85,6 +85,35 @@ class OntologyUseManifestThinOwnershipTest {
   }
 
   @Test
+  void scopedPayloadFactoryKeepsTheOldBytesWithoutReturningTheParsedCarrier() {
+    UseTaskManifest manifest = UseTaskManifest.reopen(validManifestContent());
+    String schema = OntologyUsePublicationContract.semanticSchema("ontology-use-task-manifest-v2");
+    var registry = OntologyUsePublicationContract.policies(CODEC);
+    CanonicalModuleArtifactStore store = new CanonicalModuleArtifactStore() {
+      @Override public org.sourceanalysis.app.artifact.InstalledModulePublication install(ModuleInstallRequest r) { throw new AssertionError(); }
+      @Override public ReopenedModulePublication reopen(ModulePublicationReference r) { throw new AssertionError(); }
+      @Override public CanonicalArtifactPolicy resolveArtifactPolicy(ArtifactPolicyKey key) { return registry.resolve(key); }
+    };
+    ObjectNode carrier = JSON.createObjectNode().put("schemaVersion", schema)
+        .put("nativeManifestSha256", manifest.canonicalSha256());
+    carrier.set("nativeManifestV1", manifest.toJson());
+    var policy = registry.resolve(new ArtifactPolicyKey(ARTIFACT_TYPE, schema));
+    ObjectNode oracle = OntologyPublicationSupport.standaloneEnvelope(policy, ARTIFACT_TYPE, schema, carrier);
+    Method factory;
+    try {
+      factory = OntologyPublicationSupport.class.getDeclaredMethod("scopedUseManifestPayload",
+          CanonicalModuleArtifactStore.class, UseTaskManifest.class, String.class);
+      factory.setAccessible(true);
+      CanonicalModulePayload actual = (CanonicalModulePayload) factory.invoke(null, store, manifest, schema);
+      assertThat(actual.canonicalUtf8()).isEqualTo(CODEC.encodeCanonical(oracle));
+      assertThat(actual.artifactId().value()).isEqualTo(oracle.path("artifactId").asText());
+      assertThat(manifest.toJson()).isEqualTo(carrier.path("nativeManifestV1"));
+    } catch (ReflectiveOperationException missingOrFailed) {
+      throw new AssertionError("scoped payload must leave parsed carrier ownership in its factory", missingOrFailed);
+    }
+  }
+
+  @Test
   void typedHelperRejectsWrongDescriptorFileTypeAndSchema() {
     CanonicalModulePayload published = publish(validManifestContent());
     ImmutableBytes bytes = published.canonicalUtf8();

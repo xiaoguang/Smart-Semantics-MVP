@@ -148,6 +148,70 @@ class OntologyFrozenConfigurationCanonicalContractTest {
     assertPreflightReferenceReuse(v12Fixture());
   }
 
+  @Test
+  void releasesOnlyOwnedVerifiedManifestAndRebuildsEntireFrozenIdentity() throws Throwable {
+    for (String schema : List.of("ontology-execution-source-bound-authorized-campaign",
+        "ontology-execution-source-bound-saved-frontend")) {
+      ObjectNode original = v12Fixture();
+      original.put("schemaVersion", schema);
+      ArtifactReference reference = referenceFor(original);
+      ObjectNode owned = original.deepCopy();
+      assertTrue((boolean) invoke(requiredMethod("releaseVerifiedSourceManifest",
+          ObjectNode.class, ArtifactReference.class), owned, reference));
+      assertFalse(owned.path("useExecution").has("useManifest"));
+      assertTrue(original.path("useExecution").has("useManifest"));
+      assertSame(reference, invoke(requiredMethod("requireRebuiltSourceFrozenReference",
+          ObjectNode.class, ArtifactReference.class), original, reference));
+      for (String changedField : List.of("source", "scope", "recipe")) {
+        ObjectNode changed = original.deepCopy();
+        changed.put(changedField, "drift");
+        assertThrows(IllegalArgumentException.class, () -> invoke(requiredMethod(
+            "requireRebuiltSourceFrozenReference", ObjectNode.class, ArtifactReference.class),
+            changed, reference));
+      }
+      ObjectNode wrong = original.deepCopy();
+      wrong.put("drift", true);
+      ObjectNode before = wrong.deepCopy();
+      assertThrows(IllegalArgumentException.class, () -> invoke(requiredMethod(
+          "releaseVerifiedSourceManifest", ObjectNode.class, ArtifactReference.class),
+          wrong, reference));
+      assertEquals(before, wrong);
+    }
+    ObjectNode old = v12Fixture();
+    ObjectNode before = old.deepCopy();
+    assertFalse((boolean) invoke(requiredMethod("releaseVerifiedSourceManifest",
+        ObjectNode.class, ArtifactReference.class), old, referenceFor(old)));
+    assertEquals(before, old);
+  }
+
+  @Test
+  void prerequisiteMetadataReleasesOnlyAuthenticatedOwnedManifestWithoutCopying() throws Throwable {
+    for (String schema : List.of("ontology-execution-source-bound-authorized-campaign",
+        "ontology-execution-source-bound-saved-frontend", "model-job-execution-config-v12")) {
+      ObjectNode original = v12Fixture();
+      original.put("schemaVersion", schema);
+      ObjectNode owned = original.deepCopy();
+      ObjectNode metadata = (ObjectNode) invoke(requiredMethod("verifiedScopedMetadata",
+          ObjectNode.class, ArtifactReference.class), owned, referenceFor(original));
+      assertSame(owned, metadata);
+      assertEquals(original.get("sourceBasis"), metadata.get("sourceBasis"));
+      assertEquals(original.get("orchestration"), metadata.get("orchestration"));
+      assertEquals(original.path("useExecution").get("useManifestSha256"),
+          metadata.path("useExecution").get("useManifestSha256"));
+      assertEquals(schema.equals("model-job-execution-config-v12"),
+          metadata.path("useExecution").has("useManifest"));
+      assertTrue(original.path("useExecution").has("useManifest"));
+      if (!schema.equals("model-job-execution-config-v12")) {
+        ObjectNode drift = original.deepCopy();
+        drift.put("unapproved", true);
+        assertThrows(IllegalArgumentException.class, () -> invoke(requiredMethod(
+            "verifiedScopedMetadata", ObjectNode.class, ArtifactReference.class),
+            drift, referenceFor(original)));
+        assertTrue(drift.path("useExecution").has("useManifest"));
+      }
+    }
+  }
+
   private static void assertPreflightReferenceReuse(ObjectNode savedFrozen) throws Throwable {
     assertArrayEquals(
         CODEC.encodeCanonical(savedFrozen).copyToByteArray(), canonicalFrozenBytes(savedFrozen));
@@ -180,7 +244,8 @@ class OntologyFrozenConfigurationCanonicalContractTest {
         assertThrows(
             IllegalArgumentException.class,
             () -> requireRepreparedFrozenReference(savedFrozen, changed, verifiedSavedReference));
-    assertEquals("CONFIGURATION_INVALID", failure.getMessage());
+    // The retained pre-change production JAR emits this specific bounded diagnostic.
+    assertEquals("FROZEN_REPREPARATION_DIFFERS", failure.getMessage());
   }
 
   private static byte[] canonicalFrozenBytes(ObjectNode frozen) throws Throwable {

@@ -69,19 +69,29 @@ public final class ApplicationProfileDetector {
       VerifiedSourceInventoryReference frozenSource,
       DiscoveryProfile discoveryProfile,
       ArtifactControls executionControls) {
+    return detectWithCapabilities(frozenSource, discoveryProfile, executionControls, null);
+  }
+
+  ApplicationProfile detectWithCapabilities(
+      VerifiedSourceInventoryReference frozenSource,
+      DiscoveryProfile discoveryProfile,
+      ArtifactControls executionControls,
+      FrameworkCapabilityEvidence capabilities) {
     if (frozenSource == null || discoveryProfile == null) {
       throw new IllegalArgumentException("application discovery request is invalid");
     }
     VerifiedSourceTextSet source = sourceReader.reopen(frozenSource);
+    if (capabilities != null) capabilities.requireSource(source);
     ArtifactControls profileControls =
         executionControls == null ? source.controls() : executionControls;
-    List<FrameworkSignal> frameworkSignals = frameworkSignals(source.documents());
+    List<FrameworkSignal> frameworkSignals = frameworkSignals(source.documents(), capabilities != null);
     List<ConfigSignal> configSignals = configSignals(source.documents());
     Integer languageVersion = languageVersion(source.documents());
     return new ApplicationProfile(
         applicationProfileId(
             source,
-            discoveryProfile,
+            capabilities == null ? discoveryProfile
+                : new DiscoveryProfile(discoveryProfile.ruleVersion() + ":" + capabilities.fingerprint()),
             profileControls,
             languageVersion,
             frameworkSignals,
@@ -100,7 +110,7 @@ public final class ApplicationProfileDetector {
   }
 
   private static List<FrameworkSignal> frameworkSignals(
-      List<VerifiedSourceTextDocument> documents) {
+      List<VerifiedSourceTextDocument> documents, boolean strictCoordinates) {
     List<FrameworkSignal> candidates = new ArrayList<>();
     for (VerifiedSourceTextDocument document : documents) {
       if (!isMavenModelPath(document.path())) {
@@ -114,8 +124,10 @@ public final class ApplicationProfileDetector {
               new FrameworkSignal(
                   kind,
                   excerpt(document, dependency.getArtifactId()),
-                  SignalDisposition.SUPPORTED,
-                  null));
+                  !strictCoordinates || standardGroup(dependency)
+                      ? SignalDisposition.SUPPORTED : SignalDisposition.UNSUPPORTED,
+                  !strictCoordinates || standardGroup(dependency)
+                      ? null : "DEPENDENCY_COORDINATE_UNVERIFIED"));
         }
       }
     }
@@ -138,6 +150,18 @@ public final class ApplicationProfileDetector {
       return FrameworkSignalKind.MYBATIS;
     }
     return null;
+  }
+
+  private static boolean standardGroup(Dependency dependency) {
+    String expected = switch (dependency.getArtifactId()) {
+      case "spring-webmvc" -> "org.springframework";
+      case "spring-boot-starter-web" -> "org.springframework.boot";
+      case "mybatis-spring" -> "org.mybatis";
+      case "mybatis-spring-boot-starter" -> "org.mybatis.spring.boot";
+      case "mybatis-plus-boot-starter" -> "com.baomidou";
+      default -> "";
+    };
+    return expected.equals(dependency.getGroupId());
   }
 
   private static List<ConfigSignal> configSignals(List<VerifiedSourceTextDocument> documents) {

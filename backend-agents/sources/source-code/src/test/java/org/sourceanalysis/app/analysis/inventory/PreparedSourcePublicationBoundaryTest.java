@@ -43,6 +43,7 @@ import org.sourceanalysis.app.artifact.Sha256Digest;
 import org.sourceanalysis.app.artifact.VerifiedCanonicalPayload;
 import org.sourceanalysis.app.capture.preparation.CapturedSourcePreparation;
 import org.sourceanalysis.app.capture.preparation.PreparedSourceArchive;
+import org.sourceanalysis.app.capture.preparation.SourcePreparationBlobReader;
 import org.sourceanalysis.app.capture.preparation.SourcePreparationToolIdentity;
 
 class PreparedSourcePublicationBoundaryTest {
@@ -727,6 +728,156 @@ class PreparedSourcePublicationBoundaryTest {
     assertThat(archive.reopenPublicationLinks(sourceVersionId, reportAddress))
         .isEqualTo(savedLinks);
   }
+
+  @Test
+  void operationBlobReaderReusesMetadataButNewReadersReauthenticate() throws Exception {
+    ArchiveOperationFixture fixture = archiveOperationFixture();
+    PreparedSourceArchive archive = new PreparedSourceArchive(fixture.archiveRoot());
+    ArtifactId sourceVersionId = fixture.saved().sourceVersionReference().sourceVersionId();
+    SourcePreparationBlobReader reader = archive.openVerifiedBlobs(sourceVersionId);
+
+    Files.writeString(
+        fixture.archiveRoot().resolve(sourceVersionId.value()).resolve("prepared-source-archive.json"),
+        "{}");
+
+    for (SourceEntry entry : fixture.entries()) {
+      try (InputStream input = reader.open(entry)) {
+        assertThat(input.readAllBytes()).containsExactly(fixture.content().get(entry.relativePath()));
+      }
+    }
+    assertThatThrownBy(() -> archive.openVerifiedBlobs(sourceVersionId))
+        .isInstanceOf(IOException.class);
+    assertThatThrownBy(() -> archive.open(sourceVersionId, fixture.entries().get(0)))
+        .isInstanceOf(IOException.class);
+  }
+
+  @Test
+  void operationBlobReaderRejectsEntryDriftEvenWithMatchingContent() throws Exception {
+    ArchiveOperationFixture fixture = archiveOperationFixture();
+    SourcePreparationBlobReader reader =
+        new PreparedSourceArchive(fixture.archiveRoot())
+            .openVerifiedBlobs(fixture.saved().sourceVersionReference().sourceVersionId());
+    SourceEntry entry = fixture.entries().get(0);
+    SourceEntry changedEntry =
+        new SourceEntry(
+            entry.relativePath(),
+            entry.entryKind(),
+            entry.disposition(),
+            entry.sizeBytes(),
+            entry.sha256(),
+            entry.blobRef(),
+            entry.fileId(),
+            entry.textEncoding(),
+            entry.originAttributes(),
+            entry.observations(),
+            List.of("different-entry-observation"),
+            entry.inheritedFrom(),
+            entry.exclusion());
+
+    assertThatThrownBy(() -> reader.open(changedEntry)).isInstanceOf(IOException.class);
+    SourceEntry unregistered =
+        verifiedEntry(
+            "src/Unregistered.java",
+            fixture.content().get(entry.relativePath()),
+            SourceEntry.Disposition.VERIFIED_TEXT,
+            directoryAttributes(),
+            null);
+    assertThatThrownBy(() -> reader.open(unregistered)).isInstanceOf(IOException.class);
+  }
+
+  @Test
+  void operationBlobReaderRechecksContentAndRejectsSymlinks() throws Exception {
+    ArchiveOperationFixture fixture = archiveOperationFixture();
+    ArtifactId sourceVersionId = fixture.saved().sourceVersionReference().sourceVersionId();
+    SourcePreparationBlobReader reader =
+        new PreparedSourceArchive(fixture.archiveRoot()).openVerifiedBlobs(sourceVersionId);
+    SourceEntry entry = fixture.entries().get(0);
+    Path blob =
+        fixture.archiveRoot().resolve(sourceVersionId.value()).resolve("blobs")
+            .resolve(entry.blobRef().sha256().value());
+    byte[] original = fixture.content().get(entry.relativePath());
+    try (InputStream input = reader.open(entry)) {
+      assertThat(input.readAllBytes()).containsExactly(original);
+    }
+    byte[] changed = original.clone();
+    changed[0] ^= 1;
+    Files.write(blob, changed);
+    assertThatThrownBy(() -> reader.open(entry)).isInstanceOf(IOException.class);
+    Files.write(blob, new byte[0]);
+    assertThatThrownBy(() -> reader.open(entry)).isInstanceOf(IOException.class);
+
+    Path target = temporaryDirectory.resolve("valid-bytes-outside-archive.java");
+    Files.write(target, original);
+    Files.delete(blob);
+    Files.createSymbolicLink(blob, target);
+    assertThatThrownBy(() -> reader.open(entry)).isInstanceOf(IOException.class);
+  }
+
+  @Test
+  void preparedTextBatchKeepsCompleteAndSelectedVerifiedText() throws Exception {
+    ArchiveOperationFixture fixture = archiveOperationFixture();
+    try (RunStoreHandle handle = RunStoreBootstrap.open(fixture.storeRoot())) {
+      CanonicalModuleArtifactStore modules =
+          new FileSystemCanonicalModuleArtifactStore(handle, JSON, fixture.policies(), STORE_LIMITS);
+      CanonicalAnalysisStepArtifactStore steps =
+          new FileSystemCanonicalAnalysisStepArtifactStore(handle, JSON, fixture.policies(), STORE_LIMITS);
+      PreparedSourceArchive archive = new PreparedSourceArchive(fixture.archiveRoot());
+      PreparedVerifiedSourceTextReader reader =
+          new PreparedVerifiedSourceTextReader(new SourcePreparationReader(modules, steps, archive), archive);
+      VerifiedSourceInventoryReference reference =
+          new VerifiedSourceInventoryReference(fixture.saved().reportReference());
+
+      VerifiedSourceTextSet complete = reader.reopen(reference);
+      assertThat(complete.documents()).extracting(VerifiedSourceTextDocument::path)
+          .containsExactly("src/First.java", "src/Second.java");
+      for (VerifiedSourceTextDocument document : complete.documents()) {
+        assertThat(document.rawUtf8().copyToByteArray())
+            .containsExactly(fixture.content().get(document.path()));
+      }
+      VerifiedSourceTextSet selected = reader.reopen(reference, List.of("src/Second.java"));
+      assertThat(selected.documents()).extracting(VerifiedSourceTextDocument::path)
+          .containsExactly("src/Second.java");
+      assertThat(selected.snapshotId()).isEqualTo(complete.snapshotId());
+      assertThat(selected.sourceInventoryRef()).isEqualTo(complete.sourceInventoryRef());
+      assertThat(selected.controls()).isEqualTo(complete.controls());
+      assertThatThrownBy(() -> reader.reopen(reference, List.of("assets/media.bin")))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  private ArchiveOperationFixture archiveOperationFixture() throws IOException {
+    CanonicalArtifactPolicyRegistry policies = sourcePolicies();
+    Map<String, byte[]> content =
+        Map.of(
+            "src/First.java", bytes("class First {}\n"),
+            "src/Second.java", bytes("class Second {}\n"),
+            "assets/media.bin", new byte[] {0, 1, 2, 3});
+    List<SourceEntry> entries =
+        List.of(
+            verifiedEntry("src/First.java", content.get("src/First.java"),
+                SourceEntry.Disposition.VERIFIED_TEXT, directoryAttributes(), null),
+            verifiedEntry("src/Second.java", content.get("src/Second.java"),
+                SourceEntry.Disposition.VERIFIED_TEXT, directoryAttributes(), null),
+            verifiedEntry("assets/media.bin", content.get("assets/media.bin"),
+                SourceEntry.Disposition.VERIFIED_MEDIA, directoryAttributes(), null));
+    Path archiveRoot = temporaryDirectory.resolve("operation-archive");
+    Path storeRoot = temporaryDirectory.resolve("operation-store");
+    SavedSourcePreparation saved =
+        publish(policies,
+            capture(policies, directoryOrigin("operation-reader", "operation-source"),
+                SourcePreparationOperation.NEW, null, List.of(),
+                result(true, entries, List.of(), List.of()), content),
+            runId('b'), archiveRoot, storeRoot);
+    return new ArchiveOperationFixture(policies, archiveRoot, storeRoot, saved, entries, content);
+  }
+
+  private record ArchiveOperationFixture(
+      CanonicalArtifactPolicyRegistry policies,
+      Path archiveRoot,
+      Path storeRoot,
+      SavedSourcePreparation saved,
+      List<SourceEntry> entries,
+      Map<String, byte[]> content) {}
 
   private void assertMissingModuleReceiptIsRejected(
       char runIdentity, String fixtureName, String moduleDirectory) throws Exception {

@@ -369,7 +369,7 @@ class ApplicationDiscoveryExecutionTest {
     }
   }
 
-  private static VerifiedSourceTextSet source(ArtifactControls controls) {
+  static VerifiedSourceTextSet source(ArtifactControls controls) {
     return new VerifiedSourceTextSet(
         "snapshot:" + "1".repeat(64),
         "COMPLETE_CAPTURE",
@@ -493,7 +493,7 @@ class ApplicationDiscoveryExecutionTest {
                 """)));
   }
 
-  private static VerifiedSourceTextDocument document(String path, String source) {
+  static VerifiedSourceTextDocument document(String path, String source) {
     byte[] bytes = source.getBytes(StandardCharsets.UTF_8);
     String digest = sha256(bytes);
     return new VerifiedSourceTextDocument(
@@ -606,7 +606,7 @@ class ApplicationDiscoveryExecutionTest {
         Map.of());
   }
 
-  private static JavaCodeSession catalogSession(VerifiedSourceTextSet source) {
+  static JavaCodeSession catalogSession(VerifiedSourceTextSet source) {
     JavaDeclarationCatalog catalog = declarationCatalog(source);
     return new JavaCodeSession() {
       @Override
@@ -667,7 +667,7 @@ class ApplicationDiscoveryExecutionTest {
     return 1 + (int) source.substring(0, offset).chars().filter(value -> value == '\n').count();
   }
 
-  private static VerifiedSourceInventoryReference frozenSource() {
+  static VerifiedSourceInventoryReference frozenSource() {
     AnalysisRunId runId = AnalysisRunId.parse("analysis-run:" + "5".repeat(64));
     return new VerifiedSourceInventoryReference(
         new AnalysisStepPublicationReference(

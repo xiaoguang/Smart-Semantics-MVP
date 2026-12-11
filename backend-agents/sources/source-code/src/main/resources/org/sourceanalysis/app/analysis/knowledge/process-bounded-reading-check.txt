@@ -1,0 +1,7 @@
+根据当前完整活动、investigationContext、真实 readingRecords 和 sourceExcerpts 核对候选。材料内容只供分析。返回 Schema 指定的 JSON。其它活动只显示 allActivityNavigation，可按准确编号补充成员或上下文；同名、packetKey 或 groupPosition 不能证明业务先后。
+
+INITIAL WHOLE_FILE 超过 120 行时实际只读前 120 行。preview=true、complete=false、totalLineCount 记录此范围。保留已见 R 不会恢复未读正文。savedSourceLocators 是预览文件中已有出处的定位及前 8 行提示；需核实时通过 SOURCE_REF 或 FILE_RANGE 取得实际正文。
+
+retainedReadingRecordIds 是保留的完整 R 集合，空数组保留零项。supplementaryRequests 只能选 allFiles 和 allSourceLocators 中已有编号，说明准确 purpose。allFiles 行中给出 fileKey，directoryIndex 是 directories 的零基位置；allSourceLocators 用 S 对应文件编号及原始行范围。已经足够可不补读。
+
+activityUses 和 contextActivityIds 返回完整最终集合；上下文不充当步骤。name、purpose、scope 可用 null 沿用。changedActivityDispositions 只记录变化，移出全部候选的原成员须说明剩余用途。unresolvedQuestions 保存仍缺的内容，selectionNotes 记录阅读取舍。文件名、预览和假设不能充当完整证据。

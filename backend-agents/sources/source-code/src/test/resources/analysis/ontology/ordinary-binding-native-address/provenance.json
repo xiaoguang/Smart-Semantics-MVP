@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "ordinary-binding-native-address-test-provenance",
+  "sourceClassification": "FORMAL_CLI_SIMULATED_PROVIDER_CAPTURE",
+  "original": ".workspace/ordinary-reading-contract-implementation-20261117/formal-simulated-cli-after-default-assertion/ordinary-saved-model-publication/journal/model-jobs/ad42ccd6d71bb1ee8c9e89ec9ea76288b52eb53cd14873b33e4c16b791a7ce6b/ontology-entry-pair/f80f202d6da93ce8b54a99f818aaf0d2831b30d028137d33870cd589fad24e29/ontology-outcome.json",
+  "sha256": "4a0fec9943c10025551cb2c1ba576a11444842bdd3b90b63843b6e10c28f5132",
+  "bytes": 45884,
+  "newProviderCalls": 0,
+  "copiedVerbatim": true
+}

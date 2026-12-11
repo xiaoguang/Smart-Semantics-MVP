@@ -8,11 +8,11 @@
 
 本轮沿正式职责核对源码准备→依赖交接→Java/入口/前端采集→XML/SQL→材料组装→首层范围与阅读→第二层校准→保存重开与展示，对照所属设计、生产实现和相关测试文本。历史设计、示例和已完成计划不作为当前能力证明。此报告是系统适用性审查，不是对每份历史文档、每个Java分支作逐行正确性认证。
 
-本轮不改生产代码、测试、提示、Schema或配置，不执行客户构建、Java分析程序、模型或395项任务。测试文本说明现有覆盖范围，不把历史通过记为本轮重测。未接入第二套真实客户系统，因此没有跨系统成功率、全量覆盖率或新系统性能实测。
+本报告的原审查阶段没有修改生产代码或执行测试。随后三个有限程序修正完成[隔离交付](technical-analysis-portability-remediation-delivery.md)，并经后继[生产验收](technical-analysis-portability-production-acceptance.md)修复稳定值/部分漏采缺口，用两个中性项目验证真实JDT/Node、官方直接/传递依赖、CLI和首轮交接；真实旧件也已只读核验。下文涉及固定封装名、原POM门及漏采诊断的描述保留整改前审查基线含义，其他技术边界保持。未执行客户构建、客户分析、真实模型或395项任务。未接入第二套真实客户系统，因此没有跨客户系统成功率、全量覆盖率或客户新系统性能实测。
 
 四类语义命名遗留项已登记为延期，最少接点、验收和工时见[Backlog最后一节](../supplements/evidence-to-ontology-improvement-backlog.md#语义命名后的四类薄整改待办)，本轮不继续实施。
 
-审查后的分类与拟整改另见[通用薄详细设计](../modules/technical-analysis/portability-remediation.md)及[验证计划](../plans/technical-analysis-portability-thin-remediation.md)。固定封装名、已解析依赖能力未消费及静默漏采属于必须修复的程序问题；冻结来源、明确支持语言/框架和不执行任意动态逻辑属于合理边界。下文仍记录当前实际实现，不能把新设计当成已修复。
+审查后的分类与拟整改另见[通用薄详细设计](../modules/technical-analysis/portability-remediation.md)及[验证计划](../plans/technical-analysis-portability-thin-remediation.md)。固定封装名、已解析依赖能力未消费及静默漏采属于必须修复的程序问题；冻结来源、明确支持语言/框架和不执行任意动态逻辑属于合理边界。整改后的实际支持与新开关以[可移植性设计](../modules/technical-analysis/portability-remediation.md)为准，不能据此宣称任意同技术栈工程或完整语义均已验收。
 
 ## 一、三个不同的“成功”
 

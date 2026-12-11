@@ -90,7 +90,7 @@ public final class ApplicationDiscoveryPublicationSpecifier {
 
   /** Publishes the exact semantic application-discovery files from fresh-reopened module inputs. */
   public ApplicationDiscoveryReference publish(ApplicationDiscoveryPublicationRequest request) {
-    return publish(request, false, null, null);
+    return publish(request, false, null, null, null);
   }
 
   /**
@@ -104,14 +104,23 @@ public final class ApplicationDiscoveryPublicationSpecifier {
       ApplicationDiscoveryPublicationRequest request,
       ArtifactReference preparedSourceInventory,
       ArtifactReference preparedSourceSnapshot) {
-    return publish(request, true, preparedSourceInventory, preparedSourceSnapshot);
+    return publish(request, true, preparedSourceInventory, preparedSourceSnapshot, null);
+  }
+
+  ApplicationDiscoveryReference publish(ApplicationDiscoveryPublicationRequest request, FrameworkCapabilityEvidence capabilities) {
+    return publish(request, false, null, null, capabilities);
+  }
+
+  ApplicationDiscoveryReference publishTechnical(ApplicationDiscoveryPublicationRequest request,
+      ArtifactReference inventory, ArtifactReference snapshot, FrameworkCapabilityEvidence capabilities) {
+    return publish(request, true, inventory, snapshot, capabilities);
   }
 
   private ApplicationDiscoveryReference publish(
       ApplicationDiscoveryPublicationRequest request,
       boolean technical,
       ArtifactReference preparedSourceInventory,
-      ArtifactReference preparedSourceSnapshot) {
+      ArtifactReference preparedSourceSnapshot, FrameworkCapabilityEvidence capabilities) {
     try {
       requireDestination(request.destination());
       ReopenedModulePublication profile =
@@ -174,7 +183,7 @@ public final class ApplicationDiscoveryPublicationSpecifier {
               mapperBody,
               applicationProfileId,
               gapRefs,
-              noEntryGapId);
+              noEntryGapId, capabilities);
       List<ArtifactReference> upstream =
           sortedReferences(
               List.of(
@@ -189,7 +198,7 @@ public final class ApplicationDiscoveryPublicationSpecifier {
                       AnalysisStepKey.APPLICATION_DISCOVERY,
                       4,
                       "publish"),
-                  technical ? "v4" : "v3",
+                  capabilities != null ? "admitted-classpath-framework-discovery" : technical ? "v4" : "v3",
                   upstream,
                   profile.receipt().controls(),
                   status,
@@ -224,7 +233,7 @@ public final class ApplicationDiscoveryPublicationSpecifier {
       ObjectNode mapperBody,
       String applicationProfileId,
       List<String> gapRefs,
-      String noEntryGapId) {
+      String noEntryGapId, FrameworkCapabilityEvidence capabilities) {
     ObjectNode finalProfile = profileBody.deepCopy();
     finalProfile.put("schemaVersion", PROFILE_SCHEMA);
     finalProfile.put("artifactType", PROFILE_TYPE);
@@ -239,7 +248,9 @@ public final class ApplicationDiscoveryPublicationSpecifier {
     }
 
     ObjectNode capability = JsonNodeFactory.instance.objectNode();
-    capability.put("schemaVersion", CAPABILITY_SCHEMA);
+    String capabilitySchema = capabilities == null ? CAPABILITY_SCHEMA : FrameworkCapabilityEvidence.REPORT_SCHEMA;
+    capability.put("schemaVersion", capabilitySchema);
+    if (capabilities != null) capability.set("frameworkCapabilities", capabilities.toJson());
     capability.put("artifactType", CAPABILITY_TYPE);
     capability.put("applicationProfileId", applicationProfileId);
     capability.set("applicationProfileDraftRef", referenceNode(descriptorReference(profile)));
@@ -276,7 +287,7 @@ public final class ApplicationDiscoveryPublicationSpecifier {
 
     return List.of(
         standalone("application-profile.json", PROFILE_TYPE, PROFILE_SCHEMA, finalProfile),
-        standalone("capability-report.json", CAPABILITY_TYPE, CAPABILITY_SCHEMA, capability),
+        standalone("capability-report.json", CAPABILITY_TYPE, capabilitySchema, capability),
         jsonl("entry-points.jsonl", ENTRY_TYPE, ENTRY_SCHEMA, entryLines),
         jsonl("mapper-catalog.jsonl", MAPPER_TYPE, MAPPER_SCHEMA, mapperLines));
   }

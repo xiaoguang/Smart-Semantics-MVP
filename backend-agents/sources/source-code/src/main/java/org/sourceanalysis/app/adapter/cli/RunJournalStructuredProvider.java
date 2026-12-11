@@ -52,6 +52,10 @@ public final class RunJournalStructuredProvider implements StructuredModelProvid
     this.delegate = Objects.requireNonNull(delegate, "structured model provider");
   }
 
+  static String requestKey(StructuredModelRequest request, ModelRuntimeIdentityV1 identity) {
+    return JournalRequest.from(request, identity, new CanonicalJsonCodec()).key();
+  }
+
   @Override
   public StructuredModelResponse generate(StructuredModelRequest request) {
     Objects.requireNonNull(request, "structured model request");

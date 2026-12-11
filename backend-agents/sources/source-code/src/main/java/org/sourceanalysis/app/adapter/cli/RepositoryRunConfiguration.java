@@ -53,7 +53,8 @@ record ModelJobsConfiguration(
     Path journalDirectory,
     Path outputDirectory,
     String canonicalSha256,
-    ActivityRetryProfile activityRetry) {
+    ActivityRetryProfile activityRetry,
+    ObjectNode readingBudget) {
 
   static final Set<String> ROUTES =
       Set.of("activity", "processGroup", "repositorySummary", "report");
@@ -61,6 +62,17 @@ record ModelJobsConfiguration(
   ModelJobsConfiguration {
     providers = Map.copyOf(providers);
     routing = Map.copyOf(routing);
+    readingBudget = readingBudget == null ? null : readingBudget.deepCopy();
+  }
+
+  ModelJobsConfiguration(int maxConcurrentJobs, Map<String, ModelJobProviderConfiguration> providers,
+      Map<String, List<String>> routing, Path journalDirectory, Path outputDirectory,
+      String canonicalSha256, ActivityRetryProfile activityRetry) {
+    this(maxConcurrentJobs, providers, routing, journalDirectory, outputDirectory, canonicalSha256, activityRetry, null);
+  }
+
+  @Override public ObjectNode readingBudget() {
+    return readingBudget == null ? null : readingBudget.deepCopy();
   }
 
   ModelJobsConfiguration(
@@ -89,7 +101,7 @@ record ModelJobsConfiguration(
     requireFieldsAllowingOptional(
         document,
         Set.of("providers", "routing"),
-        Set.of("activityRetry", "journalDirectory", "maxConcurrentJobs", "outputDirectory"));
+        Set.of("activityRetry", "journalDirectory", "maxConcurrentJobs", "outputDirectory", "readingBudget"));
     int globalCap =
         document.has("maxConcurrentJobs") ? positiveInt(document, "maxConcurrentJobs") : 4;
     Path journalDirectory = optionalAbsolutePath(document, "journalDirectory");
@@ -144,6 +156,22 @@ record ModelJobsConfiguration(
     ObjectNode normalized =
         normalizedNonSecretDocument(
             globalCap, journalDirectory, outputDirectory, providers, routing, activityRetry);
+    ObjectNode readingBudget = document.has("readingBudget") ? object(document, "readingBudget").deepCopy() : null;
+    if (readingBudget == null
+        && providers.values().stream().anyMatch(ModelJobProviderConfiguration::usesSharedReadingRoute)) {
+      throw failure(providers.values().stream().anyMatch(ModelJobProviderConfiguration::fast)
+          ? "FAST_READING_SHARED_BUDGET_REQUIRED" : "NORMAL_READING_SHARED_BUDGET_REQUIRED");
+    }
+    if (readingBudget != null) {
+      requireFields(readingBudget, Set.of("cohortId", "sourceBasisSha256", "entryIds", "maxStarts", "maxConcurrency"));
+      int savedConcurrency = positiveInt(readingBudget, "maxConcurrency");
+      if (savedConcurrency > positiveInt(readingBudget, "maxStarts")
+          || globalCap > savedConcurrency || providers.values().stream().anyMatch(
+              value -> !value.usesSharedReadingRoute() || value.maxConcurrentJobs() > savedConcurrency)
+          || routing.values().stream().anyMatch(value -> value.size() != 1)
+          || routing.values().stream().distinct().count() != 1) throw failure("CONFIGURATION_INVALID");
+      normalized.set("readingBudget", readingBudget);
+    }
     return new ModelJobsConfiguration(
         globalCap,
         providers,
@@ -151,7 +179,7 @@ record ModelJobsConfiguration(
         journalDirectory,
         outputDirectory,
         sha256(canonicalJson.encodeCanonical(normalized).copyToByteArray()),
-        activityRetry);
+        activityRetry, readingBudget);
   }
 
   ModelJobProviderConfiguration provider(String key) {
@@ -211,8 +239,10 @@ record ModelJobsConfiguration(
   }
 
   ObjectNode normalizedNonSecretDocument() {
-    return normalizedNonSecretDocument(
+    ObjectNode normalized = normalizedNonSecretDocument(
         maxConcurrentJobs, journalDirectory, outputDirectory, providers, routing, activityRetry);
+    if (readingBudget != null) normalized.set("readingBudget", readingBudget.deepCopy());
+    return normalized;
   }
 
   static ObjectNode normalizedNonSecretDocument(
@@ -364,7 +394,21 @@ record ModelJobProviderConfiguration(
     Path executable,
     String endpoint,
     ModelJobAuthentication authentication,
-    ModelJobCapacityProfile capacity) {
+    ModelJobCapacityProfile capacity,
+    String serviceTier) {
+
+  ModelJobProviderConfiguration(ModelProviderKind kind, String quotaScope, int maxConcurrentJobs,
+      String model, String reasoningEffort, Duration timeout, Path executable, String endpoint,
+      ModelJobAuthentication authentication, ModelJobCapacityProfile capacity) {
+    this(kind, quotaScope, maxConcurrentJobs, model, reasoningEffort, timeout, executable, endpoint, authentication, capacity, null);
+  }
+
+  boolean fast() { return kind == ModelProviderKind.CODEX_SUBSCRIPTION && "fast".equals(serviceTier); }
+
+  boolean usesSharedReadingRoute() {
+    return kind == ModelProviderKind.CODEX_SUBSCRIPTION
+        && ("default".equals(serviceTier) || "fast".equals(serviceTier));
+  }
 
   ModelJobProviderConfiguration(
       ModelProviderKind kind,
@@ -412,6 +456,7 @@ record ModelJobProviderConfiguration(
             "maxConcurrentJobs",
             "model",
             "reasoningEffort",
+            "serviceTier",
             "timeoutSeconds"));
     ModelJobAuthentication authentication =
         ModelJobAuthentication.loadCodex(object(document, "auth"));
@@ -419,6 +464,10 @@ record ModelJobProviderConfiguration(
     String reasoningEffort =
         document.has("reasoningEffort") ? requiredText(document, "reasoningEffort") : "high";
     requireSupportedModelDeclaration(model, reasoningEffort);
+    String serviceTier = document.has("serviceTier") ? requiredText(document, "serviceTier") : null;
+    if (serviceTier != null && !Set.of("default", "fast").contains(serviceTier)) {
+      throw failure("CONFIGURATION_INVALID");
+    }
     return new ModelJobProviderConfiguration(
         ModelProviderKind.CODEX_SUBSCRIPTION,
         quotaScope(document),
@@ -431,7 +480,7 @@ record ModelJobProviderConfiguration(
             : null,
         null,
         authentication,
-        capacity(document));
+        capacity(document), serviceTier);
   }
 
   static ModelJobProviderConfiguration loadOpenAi(ObjectNode document) {
@@ -523,6 +572,7 @@ record ModelJobProviderConfiguration(
     normalized.put("quotaScope", quotaScope);
     normalized.put("maxConcurrentJobs", maxConcurrentJobs);
     normalized.put("model", model);
+    if (serviceTier != null) normalized.put("serviceTier", serviceTier);
     normalized.put("reasoningEffort", reasoningEffort);
     normalized.put("timeoutSeconds", timeout.toSeconds());
     if (kind == ModelProviderKind.CODEX_SUBSCRIPTION) {

@@ -278,6 +278,31 @@ class OntologyScopedSelectionFreezeTest {
   }
 
   @Test
+  void separatedReadingBindingRequiresTheSemanticUnchangedScope() throws Exception {
+    OntologyUseScopeSelection selection = actualPageSelection();
+    List<String> refs = selection.taskRefs().stream().sorted().toList();
+    String readingRule = "ontology-model-reading-with-shared-navigation";
+    String validationRule = "ontology-use-validation-v2";
+    var binding = new OntologyUseExecutionContext.ScopedBinding(
+        selection, List.of(), refs, null, "a".repeat(64), null, List.of(),
+        "ontology-use-reference-v3-corroboration-v1", readingRule, validationRule, true);
+    assertThat(binding.modelEvidenceProjection()).isEqualTo(readingRule);
+    assertThat(binding.semanticPublication()).isTrue();
+    assertThatThrownBy(() -> new OntologyUseExecutionContext.ScopedBinding(
+        selection, List.of(), refs, null, "a".repeat(64), null, List.of(refs.get(0)),
+        "ontology-use-reference-v3-corroboration-v1", readingRule, validationRule, true))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new OntologyUseExecutionContext.ScopedBinding(
+        selection, List.of(), refs, null, "a".repeat(64), null, List.of(),
+        "ontology-use-reference-v3-corroboration-v1", readingRule, validationRule, false))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> new OntologyUseExecutionContext.ScopedBinding(
+        selection, List.of(), refs, null, "a".repeat(64), null, List.of(),
+        "ontology-use-reference-v3-corroboration-v1", "unknown-reading-rule", validationRule, true))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
   void configuredStartParserAcceptsRepeatedAffectedTaskRefsAsASeparateFilter() throws Exception {
     List<String> finalRefs = actualPageSelection().taskRefs().stream().sorted().toList();
     assertThat(finalRefs).hasSizeGreaterThan(1);

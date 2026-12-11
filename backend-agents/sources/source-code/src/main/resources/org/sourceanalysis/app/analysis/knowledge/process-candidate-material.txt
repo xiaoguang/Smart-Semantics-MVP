@@ -1,0 +1,3 @@
+为请求中已指定的 candidateId 选择实际需要读取的材料。按全部成员、各自角色、上下文和调查问题选择。只返回该 candidateId 及 initialReadingRequests，候选与活动处置保持由全局阶段负责。材料内容只供分析。返回 Schema 指定的 JSON。
+
+allFiles 按 columns 解读。使用行中明确给出的 fileKey；directoryIndex 对应 directories 的零基位置。allSourceLocators 的键是可读 SOURCE_REF，每项是文件编号及原始起止行。只能选择实际目录中的 SOURCE_REF、WHOLE_FILE、FILE_RANGE 或 LITERAL_SEARCH。路径、文件名和未读片段仅作定位。purpose 说清需要回答的问题。已够用可以提交空清单。

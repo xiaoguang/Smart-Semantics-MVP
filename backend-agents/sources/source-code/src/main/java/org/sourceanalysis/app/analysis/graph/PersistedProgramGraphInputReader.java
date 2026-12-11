@@ -13,6 +13,9 @@ import java.util.Objects;
 import java.util.Set;
 import org.sourceanalysis.app.analysis.code.SourceRange;
 import org.sourceanalysis.app.analysis.discovery.ApplicationDiscoveryReference;
+import org.sourceanalysis.app.analysis.discovery.FrameworkCapabilityEvidence;
+import org.sourceanalysis.app.artifact.CanonicalModuleArtifactStore;
+import org.sourceanalysis.app.artifact.AnalysisStepPublisherModuleProvenance;
 import org.sourceanalysis.app.analysis.discovery.HttpEntryKind;
 import org.sourceanalysis.app.analysis.discovery.HttpEntryPoint;
 import org.sourceanalysis.app.analysis.discovery.HttpMethodCondition;
@@ -75,12 +78,19 @@ final class PersistedProgramGraphInputReader implements ProgramGraphInputReader 
               CanonicalMediaType.APPLICATION_X_NDJSON));
 
   private final CanonicalAnalysisStepArtifactStore analysisSteps;
+  private final CanonicalModuleArtifactStore modules;
   private final VerifiedSourceTextReader verifiedSourceReader;
   private final CanonicalJsonCodec canonicalJson;
 
   PersistedProgramGraphInputReader(
       CanonicalAnalysisStepArtifactStore analysisSteps,
       VerifiedSourceTextReader verifiedSourceReader) {
+    this(analysisSteps, verifiedSourceReader, null);
+  }
+
+  PersistedProgramGraphInputReader(CanonicalAnalysisStepArtifactStore analysisSteps,
+      VerifiedSourceTextReader verifiedSourceReader, CanonicalModuleArtifactStore modules) {
+    this.modules = modules;
     this.analysisSteps = Objects.requireNonNull(analysisSteps, "analysis step store");
     this.verifiedSourceReader =
         Objects.requireNonNull(verifiedSourceReader, "verified source text reader");
@@ -148,6 +158,15 @@ final class PersistedProgramGraphInputReader implements ProgramGraphInputReader 
       if (!applicationProfileRef.artifactId().value().equals(text(profile, "artifactId"))
           || !applicationProfileId.value().equals(text(capability, "applicationProfileId"))) {
         throw failure();
+      }
+      if (FrameworkCapabilityEvidence.REPORT_SCHEMA.equals(capability.path("schemaVersion").asText())) {
+        if (modules == null || !(capability.get("frameworkCapabilities") instanceof ObjectNode evidence)
+            || !(publication.receipt().publicationProvenance() instanceof AnalysisStepPublisherModuleProvenance provenance)) throw failure();
+        var publisher = modules.reopen(provenance.publisherSpecificationModuleReference());
+        if (!"admitted-classpath-framework-discovery".equals(publisher.receipt().moduleVersion())) throw failure();
+        var admitted = FrameworkCapabilityEvidence.reopen(evidence, modules, sourceTexts,
+            publication.reference().address().runId(), publication.receipt().controls());
+        admitted.requireProfile(applicationProfileId, sourceTexts, verifiedSource, publication.receipt().controls());
       }
       List<HttpEntryPoint> entries = entries(payloads.get(ENTRY_POINTS_FILE));
       List<MapperCatalogEntry> mapperCatalog = mapperCatalog(payloads.get(MAPPER_CATALOG_FILE));
@@ -252,7 +271,9 @@ final class PersistedProgramGraphInputReader implements ProgramGraphInputReader 
       ExpectedArtifact expected = EXPECTED_ARTIFACTS.get(payload.descriptor().fileName());
       if (expected == null
           || !expected.artifactType().equals(payload.descriptor().artifactType())
-          || !expected.schemaVersion().equals(payload.descriptor().schemaVersion())
+          || !(expected.schemaVersion().equals(payload.descriptor().schemaVersion())
+              || (CAPABILITY_REPORT_FILE.equals(payload.descriptor().fileName())
+                  && FrameworkCapabilityEvidence.REPORT_SCHEMA.equals(payload.descriptor().schemaVersion())))
           || expected.mediaType() != payload.descriptor().mediaType()
           || result.put(payload.descriptor().fileName(), payload) != null) {
         throw failure();

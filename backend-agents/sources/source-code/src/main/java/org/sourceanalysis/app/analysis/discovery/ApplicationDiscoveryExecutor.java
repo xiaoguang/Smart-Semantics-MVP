@@ -68,7 +68,7 @@ public final class ApplicationDiscoveryExecutor {
 
   /** Runs M1 through M4 in their sole allowed order. */
   public ApplicationDiscoveryReference execute(ApplicationDiscoveryRequest request) {
-    return executeInternal(request, null).publication();
+    return executeInternal(request, null, null).publication();
   }
 
   /**
@@ -80,19 +80,45 @@ public final class ApplicationDiscoveryExecutor {
   public TechnicalApplicationDiscovery executeTechnical(
       ApplicationDiscoveryRequest request, ArtifactControls executionControls) {
     return executeInternal(
-        request, Objects.requireNonNull(executionControls, "technical execution controls"));
+        request, Objects.requireNonNull(executionControls, "technical execution controls"), null);
+  }
+
+  /** Uses only the already admitted module classpaths and their freshly verified readiness. */
+  public TechnicalApplicationDiscovery executeTechnical(
+      ApplicationDiscoveryRequest request, ArtifactControls controls,
+      org.sourceanalysis.app.analysis.code.JavaCompilationEnvironment environment,
+      org.sourceanalysis.app.artifact.ModulePublicationReference readiness) {
+    FrameworkCapabilityEvidence evidence = FrameworkCapabilityEvidence.inspect(environment, readiness);
+    return executeInternal(request, Objects.requireNonNull(controls), evidence);
+  }
+
+  /** Source-bound direct seam for finite embedded execution; it uses the same persisted workflow. */
+  public ApplicationDiscoveryReference execute(
+      ApplicationDiscoveryRequest request,
+      org.sourceanalysis.app.analysis.code.JavaCompilationEnvironment environment,
+      org.sourceanalysis.app.artifact.ModulePublicationReference readiness) {
+    return executeInternal(request, null, FrameworkCapabilityEvidence.inspect(environment, readiness)).publication();
   }
 
   private TechnicalApplicationDiscovery executeInternal(
-      ApplicationDiscoveryRequest request, ArtifactControls executionControls) {
+      ApplicationDiscoveryRequest request, ArtifactControls executionControls, FrameworkCapabilityEvidence capabilities) {
     try {
       requireDestination(request, executionControls != null);
       VerifiedSourceTextSet technicalSource =
           executionControls == null ? null : sourceReader.reopen(request.verifiedSourceInventory());
+      if (capabilities != null) {
+        if (!DiscoveryProfile.classpathCapabilities().equals(request.discoveryProfile()))
+          throw new ApplicationDiscoveryException("FRAMEWORK_CAPABILITY_PROFILE_MISMATCH");
+        VerifiedSourceTextSet source = technicalSource == null ? sourceReader.reopen(request.verifiedSourceInventory()) : technicalSource;
+        capabilities = FrameworkCapabilityEvidence.reopen(capabilities.toJson(), moduleArtifacts,
+            source, request.destination().runId(), executionControls == null ? source.controls() : executionControls);
+      } else if (DiscoveryProfile.classpathCapabilities().equals(request.discoveryProfile())) {
+        throw new ApplicationDiscoveryException("FRAMEWORK_CAPABILITY_EVIDENCE_REQUIRED");
+      }
       ApplicationProfile detected =
           new ApplicationProfileDetector(sourceReader)
-              .detect(
-                  request.verifiedSourceInventory(), request.discoveryProfile(), executionControls);
+              .detectWithCapabilities(
+                  request.verifiedSourceInventory(), request.discoveryProfile(), executionControls, capabilities);
       ApplicationProfileDraftReference profileDraft =
           new ApplicationProfileModulePublisher(moduleArtifacts)
               .publish(
@@ -110,8 +136,9 @@ public final class ApplicationDiscoveryExecutor {
                   .reopenTechnical(
                       profileDraft, request.verifiedSourceInventory(), executionControls);
       JavaDeclarationCatalog javaCatalog = javaCodeSession.catalog();
-      HttpEntryDiscovery entries =
-          executionControls == null
+      HttpEntryDiscovery entries = capabilities != null
+          ? new SpringHttpEntryDiscoverer(sourceReader).discoverEntries(profile, request.verifiedSourceInventory(), javaCatalog, executionControls, capabilities)
+          : executionControls == null
               ? new SpringHttpEntryDiscoverer(sourceReader)
                   .discoverEntries(profile, request.verifiedSourceInventory(), javaCatalog)
               : new SpringHttpEntryDiscoverer(sourceReader)
@@ -151,13 +178,13 @@ public final class ApplicationDiscoveryExecutor {
       ApplicationDiscoveryReference publication =
           executionControls == null
               ? new ApplicationDiscoveryPublicationSpecifier(moduleArtifacts, stepArtifacts)
-                  .publish(publicationRequest)
+                  .publish(publicationRequest, capabilities)
               : new ApplicationDiscoveryPublicationSpecifier(
                       moduleArtifacts, stepArtifacts, sourceStepArtifacts)
                   .publishTechnical(
                       publicationRequest,
                       technicalSource.sourceInventoryRef(),
-                      technicalSource.verifiedSnapshotRef());
+                      technicalSource.verifiedSnapshotRef(), capabilities);
       return new TechnicalApplicationDiscovery(publication, entries);
     } catch (ApplicationDiscoveryException failure) {
       throw failure;

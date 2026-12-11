@@ -9,8 +9,11 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -22,6 +25,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.sourceanalysis.app.analysis.material.publish.CodeReadingMaterialReader;
@@ -30,6 +35,8 @@ import org.sourceanalysis.app.analysis.material.publish.EntryEvidenceReader;
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyEvidenceCorpus;
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyMaterialAdapter;
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyMaterialInput;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyProfile;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseExecutionPreparation;
 import org.sourceanalysis.app.analysis.inventory.PreparedSourceReference;
 import org.sourceanalysis.app.runtime.AnalysisRunRequest;
 import org.sourceanalysis.app.runtime.SelectedSourceBasis;
@@ -41,6 +48,179 @@ class EntryEvidenceCanonicalStoreContractTest {
   private static final AnalysisRunId RUN_ID = AnalysisRunId.parse("analysis-run:" + "a".repeat(64));
 
   @TempDir Path temporaryDirectory;
+
+  private static volatile Object allocationResult;
+
+  @Test
+  void oneEntryValidationPassDoesNotAllocateThreeCompleteCanonicalParses() throws Exception {
+    CanonicalJsonCodec json = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = entryEvidencePolicies(json);
+    String entryId = entryIds(1).get(0);
+    CanonicalModulePayload entry = entryWithBody(
+        json, policies, entryId,
+        "public void loadOrders() { /* " + "neutral saved source line\n".repeat(8192)
+            + " */ support.load(); }");
+    ModuleInstallRequest request = request(
+        new AnalysisStepModuleAddress(RUN_ID, AnalysisStepKey.BUSINESS_FLOWS, 4, "entry-evidence"),
+        controls(policies),
+        List.of(entry, indexPayload(json, policies, List.of(entryId)), coveragePayload(json, policies, false)));
+    var threads = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+    assertThat(threads.isThreadAllocatedMemorySupported())
+        .as("the explicit HotSpot Java 17 test toolchain must support allocation counting")
+        .isTrue();
+    boolean wasEnabled = threads.isThreadAllocatedMemoryEnabled();
+    threads.setThreadAllocatedMemoryEnabled(true);
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(temporaryDirectory)) {
+      AtomicCanonicalPublicationEngine engine = new AtomicCanonicalPublicationEngine(
+          (FileSystemRunStoreHandle) handle, json, policies,
+          new ArtifactStoreLimits(3, 16 * 1024 * 1024, 32 * 1024 * 1024, 16));
+      ObjectNode withoutId = ((ObjectNode) json.parseCanonical(entry.canonicalUtf8())).deepCopy();
+      withoutId.remove("artifactId");
+      // Warm the actual validator and its indispensable parse and standalone-ID encoding.
+      // Volatile results prevent unused values; no GC, timing or production spy is involved.
+      for (int i = 0; i < 8; i++) {
+        allocationResult = json.parseCanonical(entry.canonicalUtf8());
+        allocationResult = json.encodeCanonical(withoutId);
+        allocationResult = validateEntryRequest(engine, request);
+        allocationResult = validateWithTwoExtraEntryParses(engine, request, json, entry.canonicalUtf8());
+      }
+      long singleParse = minimumThreadAllocation(threads, () -> json.parseCanonical(entry.canonicalUtf8()));
+      long standaloneEncoding = minimumThreadAllocation(threads, () -> json.encodeCanonical(withoutId));
+      long validation = minimumThreadAllocation(threads, () -> validateEntryRequest(engine, request));
+      long threeParseControl = minimumThreadAllocation(threads,
+          () -> validateWithTwoExtraEntryParses(engine, request, json, entry.canonicalUtf8()));
+      // The ID must still encode the entry independently. Prove the allowance cannot hide
+      // two additional complete entry parses by measuring that control against the same budget.
+      long allocationBudget = standaloneEncoding + (long) Math.ceil(singleParse * 2.75) + 128 * 1024;
+      assertThat(validation)
+          .as("validation %s B; parse %s B; standalone encoding %s B; budget %s B",
+              validation, singleParse, standaloneEncoding, allocationBudget)
+          .isLessThan(allocationBudget);
+      assertThat(threeParseControl)
+          .as("validation plus two complete entry parses must exceed the same %s B budget", allocationBudget)
+          .isGreaterThanOrEqualTo(allocationBudget);
+    } finally {
+      allocationResult = null;
+      threads.setThreadAllocatedMemoryEnabled(wasEnabled);
+    }
+  }
+
+  @Test
+  void separateEntryValidationPassesRecheckFilenameIndexAndCanonicalBytes() throws Exception {
+    CanonicalJsonCodec json = new CanonicalJsonCodec();
+    CanonicalArtifactPolicyRegistry policies = entryEvidencePolicies(json);
+    List<String> ids = entryIds(2);
+    AnalysisStepModuleAddress address =
+        new AnalysisStepModuleAddress(RUN_ID, AnalysisStepKey.BUSINESS_FLOWS, 4, "entry-evidence");
+    CanonicalModulePayload first = entryWithBody(
+        json, policies, ids.get(0), "public void loadOrders() { support.first(); }");
+    CanonicalModulePayload changed = entryWithBody(
+        json, policies, ids.get(0), "public void loadOrders() { support.changed(); }");
+    CanonicalModulePayload index = indexPayload(json, policies, List.of(ids.get(0)));
+    CanonicalModulePayload coverage = coveragePayload(json, policies, false);
+    try (RunStoreHandle handle = RunStoreBootstrap.openForTest(temporaryDirectory)) {
+      AtomicCanonicalPublicationEngine engine = new AtomicCanonicalPublicationEngine(
+          (FileSystemRunStoreHandle) handle, json, policies,
+          new ArtifactStoreLimits(3, 16 * 1024 * 1024, 32 * 1024 * 1024, 16));
+      // Reusing a filename in another pass must not reuse its old parsed document or ID.
+      assertThat(validateEntryRequest(engine, request(address, controls(policies), List.of(first, index, coverage))))
+          .isNotNull();
+      assertThat(validateEntryRequest(engine, request(address, controls(policies), List.of(changed, index, coverage))))
+          .isNotNull();
+
+      CanonicalModulePayload wrongFile = entryPayload(json, policies, ids.get(1), ids.get(0));
+      assertThatThrownBy(() -> validateEntryRequest(engine,
+              request(address, controls(policies), List.of(wrongFile, index, coverage))))
+          .isInstanceOf(ArtifactStoreException.class).hasMessage("MODULE_INSTALL_REQUEST_INVALID");
+      assertThatThrownBy(() -> validateEntryRequest(engine,
+              request(address, controls(policies),
+                  List.of(changed, indexPayload(json, policies, List.of(ids.get(1))), coverage))))
+          .isInstanceOf(ArtifactStoreException.class).hasMessage("MODULE_INSTALL_REQUEST_INVALID");
+
+      byte[] canonical = changed.canonicalUtf8().copyToByteArray();
+      byte[] noncanonical = java.util.Arrays.copyOf(canonical, canonical.length + 1);
+      noncanonical[canonical.length] = ' ';
+      CanonicalModulePayload changedBytes = new CanonicalModulePayload(changed.fileName(),
+          changed.artifactType(), changed.schemaVersion(), changed.artifactId(), changed.mediaType(),
+          ImmutableBytes.copyOf(noncanonical));
+      assertThatThrownBy(() -> validateEntryRequest(engine,
+              request(address, controls(policies), List.of(changedBytes, index, coverage))))
+          .isInstanceOf(ArtifactStoreException.class).hasMessage("MODULE_PAYLOAD_NOT_CANONICAL");
+
+      ObjectNode malformedIndexBody = (ObjectNode) json.parseCanonical(index.canonicalUtf8());
+      malformedIndexBody.remove("artifactId");
+      malformedIndexBody.put("entries", "not-an-array");
+      CanonicalModulePayload malformedIndex = standalonePayload(json, policies, index.fileName(),
+          index.artifactType(), index.schemaVersion(), "entry-evidence-index", malformedIndexBody);
+      assertThatThrownBy(() -> validateEntryRequest(engine,
+              request(address, controls(policies), List.of(changed, malformedIndex, coverage))))
+          .isInstanceOf(ArtifactStoreException.class).hasMessage("MODULE_INSTALL_REQUEST_INVALID");
+      byte[] coverageBytes = coverage.canonicalUtf8().copyToByteArray();
+      byte[] malformedCoverageBytes = java.util.Arrays.copyOf(coverageBytes, coverageBytes.length + 1);
+      malformedCoverageBytes[coverageBytes.length] = ' ';
+      CanonicalModulePayload malformedCoverage = new CanonicalModulePayload(coverage.fileName(),
+          coverage.artifactType(), coverage.schemaVersion(), coverage.artifactId(), coverage.mediaType(),
+          ImmutableBytes.copyOf(malformedCoverageBytes));
+      assertThatThrownBy(() -> validateEntryRequest(engine,
+              request(address, controls(policies), List.of(changed, malformedIndex, malformedCoverage))))
+          .as("individual payload canonical errors still precede index-set structure errors")
+          .isInstanceOf(ArtifactStoreException.class).hasMessage("MODULE_PAYLOAD_NOT_CANONICAL");
+      assertThat(validateEntryRequest(engine, request(address, controls(policies), List.of(changed, index, coverage))))
+          .as("a rejected independent pass must not poison the next valid pass")
+          .isNotNull();
+      assertThat(receiptFiles(temporaryDirectory)).isEmpty();
+    }
+  }
+
+  private static CanonicalModulePayload entryWithBody(CanonicalJsonCodec json,
+      CanonicalArtifactPolicyRegistry policies, String entryId, String bodyText) {
+    ObjectNode body = (ObjectNode) json.parseCanonical(entryPayload(json, policies, entryId, entryId).canonicalUtf8());
+    body.remove("artifactId");
+    ((ObjectNode) body.path("java").path("methods").get(0)).put("body", bodyText);
+    return standalonePayload(json, policies, entryFileName(entryId), "ENTRY_EVIDENCE",
+        "entry-evidence-v1", "entry-evidence", body);
+  }
+
+  private static Object validateEntryRequest(AtomicCanonicalPublicationEngine engine,
+      ModuleInstallRequest request) throws Exception {
+    Method method = AtomicCanonicalPublicationEngine.class.getDeclaredMethod(
+        "validateInstallRequest", ModuleInstallRequest.class);
+    method.setAccessible(true);
+    try {
+      return method.invoke(engine, request);
+    } catch (InvocationTargetException failure) {
+      if (failure.getCause() instanceof Exception cause) throw cause;
+      if (failure.getCause() instanceof Error cause) throw cause;
+      throw failure;
+    }
+  }
+
+  private static Object validateWithTwoExtraEntryParses(
+      AtomicCanonicalPublicationEngine engine, ModuleInstallRequest request,
+      CanonicalJsonCodec json, ImmutableBytes entry) throws Exception {
+    Object result = validateEntryRequest(engine, request);
+    allocationResult = json.parseCanonical(entry);
+    allocationResult = json.parseCanonical(entry);
+    return result;
+  }
+
+  private static long minimumThreadAllocation(com.sun.management.ThreadMXBean threads,
+      AllocatingAction action) throws Exception {
+    long threadId = Thread.currentThread().getId();
+    long minimum = Long.MAX_VALUE;
+    for (int i = 0; i < 5; i++) {
+      long before = threads.getThreadAllocatedBytes(threadId);
+      allocationResult = action.run();
+      minimum = Math.min(minimum, threads.getThreadAllocatedBytes(threadId) - before);
+    }
+    assertThat(minimum).isPositive();
+    return minimum;
+  }
+
+  @FunctionalInterface
+  private interface AllocatingAction {
+    Object run() throws Exception;
+  }
 
   @Test
   void installsAndReopensSixtyFiveFlatEntryFilesWithExactIndexAndCoverageSet() throws Exception {
@@ -616,6 +796,112 @@ class EntryEvidenceCanonicalStoreContractTest {
 
     assertThat(fixture.corpus().provenance()).isEqualTo(before);
   }
+
+  @Test
+  void authenticatedCorpusKeepsNoWholeEntryTreesAndPreservesPublicEquality() throws Exception {
+    OriginalOwnerCase fixture = originalOwnerCase();
+    OntologyEvidenceCorpus corpus = fixture.nativeCorpus();
+    OntologyEvidenceCorpus control = fixture.legacyCorpus();
+    assertThat(corpus.entries()).isEqualTo(control.entries());
+    assertThat(corpus.provenance()).isEqualTo(control.provenance());
+    for (String id : corpus.entryIds()) {
+      assertThat(corpus.entry(id)).isEqualTo(control.entry(id));
+    }
+
+    String id = corpus.entryIds().iterator().next();
+    ObjectNode same = (ObjectNode) corpus.entry(id);
+    ObjectNode numericVariant = same.deepCopy();
+    ObjectNode profile = (ObjectNode) numericVariant.path("header").path("profile");
+    assertThat(profile.path("maxEntries").isInt()).isTrue();
+    profile.put("maxEntries", profile.path("maxEntries").longValue());
+    assertThat(new CanonicalJsonCodec().encodeCanonical(numericVariant))
+        .isEqualTo(new CanonicalJsonCodec().encodeCanonical(same));
+    assertThat(corpus.hasExactEntry(id, same)).isTrue();
+    assertThat(corpus.hasExactEntry(id, numericVariant)).isFalse();
+
+    ((ObjectNode) corpus.entry(id)).put("callerMutation", true);
+    ((ObjectNode) corpus.entries().get(id)).put("callerMutation", true);
+    corpus.provenance().put("callerMutation", true);
+    assertThat(corpus.entry(id)).isEqualTo(control.entry(id));
+    assertThat(corpus.provenance()).isEqualTo(control.provenance());
+
+    List<String> retainedTrees = new ArrayList<>();
+    for (Field field : OntologyEvidenceCorpus.class.getDeclaredFields()) {
+      if (Modifier.isStatic(field.getModifiers())) continue;
+      field.setAccessible(true);
+      Object value = field.get(corpus);
+      if (!(value instanceof Map<?, ?> map)) continue;
+      for (String entryId : corpus.entryIds()) {
+        Object retained = map.get(entryId);
+        if (retained instanceof JsonNode) retainedTrees.add(field.getName() + ":" + entryId);
+      }
+    }
+    assertThat(retainedTrees)
+        .as("authenticated corpus retains canonical entry bytes rather than original JSON trees")
+        .isEmpty();
+  }
+
+  @Test
+  void authenticatedPreparationKeepsNoOriginalTreesAndMatchesLegacyMaterialAndManifest()
+      throws Exception {
+    OriginalOwnerCase fixture = originalOwnerCase();
+    OntologyUseExecutionPreparation.Prepared actual = fixture.actual();
+    OntologyUseExecutionPreparation.Prepared control = fixture.control();
+    CanonicalJsonCodec codec = new CanonicalJsonCodec();
+    assertThat(actual.materials().input()).isEqualTo(control.materials().input());
+    assertThat(actual.materials().organizationReceipt())
+        .isEqualTo(control.materials().organizationReceipt());
+    assertThat(actual.materials().sourceMap()).isEqualTo(control.materials().sourceMap());
+    assertThat(codec.encodeCanonical(actual.materials().sourceMap()))
+        .isEqualTo(codec.encodeCanonical(control.materials().sourceMap()));
+    assertThat(actual.materials().sourceMapSha256())
+        .isEqualTo(control.materials().sourceMapSha256());
+    assertThat(actual.materials().organizationReceiptSha256())
+        .isEqualTo(control.materials().organizationReceiptSha256());
+    assertThat(actual.manifest().materialFingerprint())
+        .isEqualTo(control.manifest().materialFingerprint());
+    assertThat(actual.manifest().canonicalJson()).isEqualTo(control.manifest().canonicalJson());
+    assertThat(actual.manifest().storageCanonicalJson())
+        .isEqualTo(control.manifest().storageCanonicalJson());
+    assertThat(actual.manifest().tasks().stream().map(task -> task.taskRef()).toList())
+        .isEqualTo(control.manifest().tasks().stream().map(task -> task.taskRef()).toList());
+
+    ObjectNode returned = actual.materials().sourceMap();
+    ((ObjectNode) returned.path("originalEntries").get(0).path("originalEvidence"))
+        .put("callerMutation", true);
+    actual.materials().input().put("callerMutation", true);
+    actual.materials().organizationReceipt().put("callerMutation", true);
+    assertThat(actual.materials().sourceMap()).isEqualTo(control.materials().sourceMap());
+    assertThat(actual.materials().input()).isEqualTo(control.materials().input());
+    assertThat(actual.materials().organizationReceipt())
+        .isEqualTo(control.materials().organizationReceipt());
+
+    Field sourceMap = actual.materials().getClass().getDeclaredField("sourceMap");
+    sourceMap.setAccessible(true);
+    ObjectNode internal = (ObjectNode) sourceMap.get(actual.materials());
+    for (JsonNode row : internal.path("originalEntries")) {
+      assertThat(row.has("originalEvidence"))
+          .as("authenticated prepared metadata must not retain parsed original trees")
+          .isFalse();
+    }
+  }
+
+  private OriginalOwnerCase originalOwnerCase() throws Exception {
+    OntologyEvidenceCorpus nativeCorpus = reopenOntologyFixture().corpus();
+    OntologyEvidenceCorpus legacyCorpus = new OntologyEvidenceCorpus(
+        nativeCorpus.sourceKey(), nativeCorpus.entries(), nativeCorpus.provenance());
+    OntologyProfile profile = new OntologyProfile(
+        Set.of(), false, Set.of(), 1, 20, 1, 20, 1_000_000, 1_000_000);
+    return new OriginalOwnerCase(nativeCorpus, legacyCorpus,
+        OntologyUseExecutionPreparation.prepareSourceAlignedV2(nativeCorpus, profile, null),
+        OntologyUseExecutionPreparation.prepareSourceAlignedV2(legacyCorpus, profile, null));
+  }
+
+  private record OriginalOwnerCase(
+      OntologyEvidenceCorpus nativeCorpus,
+      OntologyEvidenceCorpus legacyCorpus,
+      OntologyUseExecutionPreparation.Prepared actual,
+      OntologyUseExecutionPreparation.Prepared control) {}
 
   private OntologyFixture reopenOntologyFixture() throws Exception {
     CanonicalJsonCodec json = new CanonicalJsonCodec();

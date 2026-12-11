@@ -27,6 +27,7 @@ import org.sourceanalysis.app.analysis.interpretation.ModelRuntimeIdentityV1;
 import org.sourceanalysis.app.analysis.interpretation.material.BusinessMaterial;
 import org.sourceanalysis.app.analysis.interpretation.material.BusinessMaterialEntryCoverage;
 import org.sourceanalysis.app.analysis.interpretation.material.ModelActivityPacket;
+import org.sourceanalysis.app.analysis.material.CodeReadingMaterialSet;
 import org.sourceanalysis.app.artifact.AnalysisRunId;
 import org.sourceanalysis.app.artifact.CanonicalJsonCodec;
 import org.sourceanalysis.app.artifact.CanonicalModuleArtifactStore;
@@ -36,7 +37,7 @@ import org.sourceanalysis.app.runtime.modeljob.ModelJobProviderBinding;
 import org.sourceanalysis.app.runtime.modeljob.PrivateModelJobResultStore;
 
 /**
- * Explains one or more persisted material packets through exactly one DRAFT and one REVIEW each.
+ * Explains persisted material packets through DRAFT and REVIEW, or reviews a recovered DRAFT.
  *
  * <p>The model receives only a clean source-location-free packet. Program-owned material and entry
  * identities are applied only after strict response validation.
@@ -243,6 +244,501 @@ public final class ActivityExplainer {
     return new ActivityHistoricalReuseResolver(journalDirectory)
         .resolve(verifiedMaterials, sourceActivities, sourceBatchId);
   }
+
+  /** Historical artifacts already authenticated by the caller against the original run. */
+  public record RecoveredDraft(
+      ObjectNode savedReadingPlan,
+      ObjectNode savedDraftRequest,
+      ImmutableBytes rawDraft,
+      ModelRuntimeIdentityV1 runtimeIdentity,
+      ObjectNode origin) {
+    public RecoveredDraft {
+      savedReadingPlan = Objects.requireNonNull(savedReadingPlan, "saved reading plan").deepCopy();
+      savedDraftRequest = Objects.requireNonNull(savedDraftRequest, "saved DRAFT request").deepCopy();
+      rawDraft = Objects.requireNonNull(rawDraft, "captured DRAFT bytes");
+      runtimeIdentity = Objects.requireNonNull(runtimeIdentity, "historical DRAFT runtime");
+      origin = Objects.requireNonNull(origin, "historical DRAFT origin").deepCopy();
+      if (origin.isEmpty()) {
+        throw new IllegalArgumentException("ACTIVITY_RECOVERED_DRAFT_ORIGIN_REQUIRED");
+      }
+    }
+
+    @Override
+    public ObjectNode savedReadingPlan() {
+      return savedReadingPlan.deepCopy();
+    }
+
+    @Override
+    public ObjectNode savedDraftRequest() {
+      return savedDraftRequest.deepCopy();
+    }
+
+    @Override
+    public ObjectNode origin() {
+      return origin.deepCopy();
+    }
+  }
+
+  /** Original REVIEW capture and provenance already bound by the caller to its historical run. */
+  public record CapturedReview(
+      ObjectNode savedReviewRequest,
+      ImmutableBytes rawReview,
+      ModelRuntimeIdentityV1 runtimeIdentity,
+      ObjectNode origin) {
+    public CapturedReview {
+      savedReviewRequest = Objects.requireNonNull(savedReviewRequest, "saved REVIEW request").deepCopy();
+      rawReview = Objects.requireNonNull(rawReview, "captured REVIEW bytes");
+      runtimeIdentity = Objects.requireNonNull(runtimeIdentity, "historical REVIEW runtime");
+      origin = Objects.requireNonNull(origin, "historical REVIEW capture origin").deepCopy();
+      if (origin.isEmpty()) {
+        throw new IllegalArgumentException("ACTIVITY_CAPTURED_REVIEW_ORIGIN_REQUIRED");
+      }
+    }
+
+    @Override
+    public ObjectNode savedReviewRequest() {
+      return savedReviewRequest.deepCopy();
+    }
+
+    @Override
+    public ObjectNode origin() {
+      return origin.deepCopy();
+    }
+  }
+
+  /** Identity and capacity of the exact REVIEW without a dispatch or journal write. */
+  public record RecoveredReviewPreparation(
+      String jobKey,
+      String packetId,
+      String sliceKey,
+      String inputSha256,
+      int inputBytes,
+      String outputSchemaSha256,
+      int outputSchemaBytes,
+      AnalysisRunId destinationRun,
+      ModelRuntimeIdentityV1 historicalRuntime,
+      ModelRuntimeIdentityV1 reviewRuntime) {}
+
+  public RecoveredReviewPreparation prepareRecoveredDraftReview(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile profile,
+      RecoveredDraft draft) {
+    RecoveredReview review = prepareRecoveredReview(packet, profile, draft);
+    return recoveredReviewPreparation(review, draft.runtimeIdentity(),
+        review.binding().expectedRuntimeIdentity());
+  }
+
+  /** Revalidates the captured answer against its original request without storing a new stage. */
+  public RecoveredReviewPreparation prepareCapturedReview(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile profile,
+      RecoveredDraft draft,
+      CapturedReview capture) {
+    Objects.requireNonNull(capture, "historical REVIEW capture");
+    RecoveredReview review = prepareRecoveredReview(packet, profile, draft, capture);
+    capturedReviewJob(review, profile, capture);
+    return recoveredReviewPreparation(review, draft.runtimeIdentity(), capture.runtimeIdentity());
+  }
+
+  /** Recomputes one historical result for cumulative certification without saving an intermediate slice. */
+  public ActivityExplanationResult rederiveCapturedReview(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile originalProfile,
+      RecoveredDraft draft,
+      CapturedReview capture) {
+    Objects.requireNonNull(capture, "historical REVIEW capture");
+    RecoveredReview review = prepareRecoveredReview(packet, originalProfile, draft, capture);
+    ActivityJobResult result = capturedReviewJob(review, originalProfile, capture).result();
+    return new ActivityExplanationResult(result.reviewedActivities(), result.coverage(),
+        result.unexplainedEntries(), List.of(result.packetCompletion()), null);
+  }
+
+  private RecoveredReviewPreparation recoveredReviewPreparation(
+      RecoveredReview review,
+      ModelRuntimeIdentityV1 draftRuntime,
+      ModelRuntimeIdentityV1 reviewRuntime) {
+    return new RecoveredReviewPreparation(
+        review.identity().jobKey(),
+        review.material().materialId(),
+        review.material().sliceKey(),
+        sha256(review.reviewInput()),
+        review.reviewInput().size(),
+        sha256(review.reviewSchema()),
+        review.reviewSchema().size(),
+        outputRunId,
+        draftRuntime,
+        reviewRuntime);
+  }
+
+  /** Saves an independently recovered result without writing a DRAFT or REVIEW attempt. */
+  public ActivityExplanationResult recoverCapturedReview(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile profile,
+      RecoveredDraft draft,
+      CapturedReview capture) {
+    return resolveCapturedReview(packet, profile, draft, capture, true);
+  }
+
+  /** Revalidates the original artifacts and the exact previously saved recovery. */
+  public ActivityExplanationResult reopenCapturedReview(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile profile,
+      RecoveredDraft draft,
+      CapturedReview capture) {
+    return resolveCapturedReview(packet, profile, draft, capture, false);
+  }
+
+  private ActivityExplanationResult resolveCapturedReview(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile profile,
+      RecoveredDraft draft,
+      CapturedReview capture,
+      boolean saveMissing) {
+    Objects.requireNonNull(capture, "historical REVIEW capture");
+    RecoveredReview review = prepareRecoveredReview(packet, profile, draft, capture);
+    String jobKey = review.identity().jobKey();
+    requireNoDestinationDraft(jobKey);
+    if (stageResultStore.readActivityReadingPlan(jobKey).isPresent()
+        || stageResultStore.readStageSuccess(jobKey, "REVIEW").isPresent()
+        || stageResultStore.readStageAttemptRecord(jobKey, "REVIEW", 1, "request").isPresent()
+        || stageResultStore.readStageAttemptRecord(jobKey, "REVIEW", 1, "started").isPresent()) {
+      throw new ActivityExplanationException("ACTIVITY_CAPTURED_REVIEW_INVALID");
+    }
+    CompletedActivityJob completed = capturedReviewJob(review, profile, capture);
+    ObjectNode expected = durableResultStore.capturedReviewRecord(completed, review.provenance());
+    ObjectNode saved = stageResultStore.readReviewedResult(jobKey).orElse(null);
+    if (saved == null && saveMissing) {
+      durableResultStore.completeCapturedReview(completed, expected);
+    } else if (saved == null || !canonicalJson.encodeCanonical(expected)
+        .equals(canonicalJson.encodeCanonical(saved))) {
+      throw new ActivityExplanationException("ACTIVITY_CAPTURED_REVIEW_INVALID");
+    }
+    return recoveredSliceResult(review, completed.result());
+  }
+
+  /** Reviews only the historical slice and leaves its original DRAFT stages in the old run. */
+  public ActivityExplanationResult reviewRecoveredDraft(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile profile,
+      RecoveredDraft draft) {
+    RecoveredReview review = prepareRecoveredReview(packet, profile, draft);
+    String jobKey = review.identity().jobKey();
+    requireNoDestinationDraft(jobKey);
+    requireRecoveredReviewAttempt(jobKey);
+    stageResultStore.writeDecision(jobKey, review.provenance());
+    ValidatedActivityResponse answer =
+        generateAndValidateStage(
+            review.binding(),
+            REVIEW_KIND,
+            review.reviewInput(),
+            review.material(),
+            profile,
+            review.identity(),
+            1,
+            false);
+    CompletedActivityJob completed = recoveredReviewJob(review, profile, answer);
+    durableResultStore.completeRecoveredReview(completed, review.provenance());
+    return recoveredSliceResult(review, completed.result());
+  }
+
+  /** Rechecks the exact saved private REVIEW and projected slice with a fresh reader. */
+  public ActivityExplanationResult reopenRecoveredReview(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile profile,
+      RecoveredDraft draft) {
+    RecoveredReview review = prepareRecoveredReview(packet, profile, draft);
+    String jobKey = review.identity().jobKey();
+    requireNoDestinationDraft(jobKey);
+    requireRecoveredReviewAttempt(jobKey);
+    ObjectNode savedIntent =
+        stageResultStore.readActivityReadingPlan(jobKey)
+            .orElseThrow(() -> new ActivityExplanationException("ACTIVITY_RECOVERED_REVIEW_INVALID"));
+    if (!review.provenance().equals(savedIntent)) {
+      throw new ActivityExplanationException("ACTIVITY_RECOVERED_REVIEW_INVALID");
+    }
+    ObjectNode success =
+        stageResultStore.readStageSuccess(jobKey, "REVIEW")
+            .orElseThrow(() -> new ActivityExplanationException("ACTIVITY_RECOVERED_REVIEW_INVALID"));
+    ValidatedActivityResponse answer =
+        reopenStageSuccess(
+            success,
+            stageResultStore,
+            review.identity(),
+            "REVIEW",
+            stageFingerprint(
+                review.identity(), review.binding(), REVIEW_KIND, review.reviewInput(),
+                review.reviewSchema(), profile),
+            review.binding(),
+            review.material(),
+            profile,
+            REVIEW_KIND,
+            review.reviewInput(),
+            review.reviewSchema());
+    CompletedActivityJob completed = recoveredReviewJob(review, profile, answer);
+    ActivityHistoricalReuseResolver.requireRecoveredReview(
+        stageResultStore,
+        jobKey,
+        durableResultStore.recoveredReviewRecord(completed, review.provenance()));
+    return recoveredSliceResult(review, completed.result());
+  }
+
+  private void requireNoDestinationDraft(String jobKey) {
+    if (stageResultStore.readStageSuccess(jobKey, "DRAFT").isPresent()
+        || stageResultStore.readStageAttemptRecord(jobKey, "DRAFT", 1, "request").isPresent()
+        || stageResultStore.readStageAttemptRecord(jobKey, "DRAFT", 1, "started").isPresent()) {
+      throw new ActivityExplanationException("ACTIVITY_RECOVERED_REVIEW_DESTINATION_DRAFT");
+    }
+  }
+
+  private void requireRecoveredReviewAttempt(String jobKey) {
+    var success = stageResultStore.readStageSuccess(jobKey, "REVIEW");
+    if (success.isPresent()) {
+      ObjectNode saved = success.get();
+      if (!saved.path("attemptOrdinal").isIntegralNumber()
+          || saved.path("attemptOrdinal").intValue() != 1
+          || saved.has("reusedFromModelBatchId")) {
+        throw new ActivityExplanationException("ACTIVITY_RECOVERED_REVIEW_INVALID");
+      }
+    } else if (stageResultStore.readReviewedResult(jobKey).isPresent()
+        || (stageResultStore.readStageAttemptRecord(jobKey, "REVIEW", 1, "started").isPresent()
+            && stageResultStore.readStageAttemptRecord(jobKey, "REVIEW", 1, "request").isEmpty())) {
+      throw new ActivityExplanationException("ACTIVITY_RECOVERED_REVIEW_INVALID");
+    }
+  }
+
+  private RecoveredReview prepareRecoveredReview(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile profile,
+      RecoveredDraft recovered) {
+    return prepareRecoveredReview(packet, profile, recovered, null);
+  }
+
+  private RecoveredReview prepareRecoveredReview(
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile profile,
+      RecoveredDraft recovered,
+      CapturedReview capture) {
+    Objects.requireNonNull(packet, "code reading packet");
+    Objects.requireNonNull(profile, "activity explanation profile");
+    Objects.requireNonNull(recovered, "historical DRAFT");
+    ModelJobProviderBinding binding = providerRoute.get(0).forJobOrdinal(0);
+    ObjectNode origin = recovered.origin();
+    boolean retrySettledFailure = origin.has("settledReviewFailure");
+    ModelRuntimeIdentityV1 currentRuntime = binding.expectedRuntimeIdentity();
+    if (stageResultStore == null || durableResultStore == null || outputRunId == null
+        || providerRoute.size() != 1) {
+      throw new ActivityExplanationException("ACTIVITY_RECOVERED_REVIEW_RUNTIME_INVALID");
+    }
+    if (retrySettledFailure && (capture != null || !profile.compactReviewJson()
+        || !recovered.runtimeIdentity().equals(currentRuntime))) {
+      throw new ActivityExplanationException("ACTIVITY_RECOVERED_REVIEW_RUNTIME_INVALID");
+    }
+    if (capture == null && !retrySettledFailure
+        && (currentRuntime == null || currentRuntime.equals(recovered.runtimeIdentity()))) {
+      throw new ActivityExplanationException("ACTIVITY_RECOVERED_REVIEW_RUNTIME_INVALID");
+    }
+
+    ObjectNode historicalPlan = recovered.savedReadingPlan();
+    if (!"activity-reading-plan-v2".equals(historicalPlan.path("schemaVersion").asText())) {
+      throw new ActivityExplanationException("ACTIVITY_RECOVERED_DRAFT_PLAN_CONTRACT_INVALID");
+    }
+    ObjectNode historicalRequest = recovered.savedDraftRequest();
+    String historicalJob = historicalRequest.path("jobKey").asText();
+    JsonNode ordinal = historicalRequest.path("attemptOrdinal");
+    if (!"model-job-stage-request-v1".equals(historicalRequest.path("schemaVersion").asText())
+        || !DRAFT_KIND.equals(historicalRequest.path("taskKind").asText())
+        || !"DRAFT".equals(historicalRequest.path("stageKey").asText())
+        || !historicalJob.matches("[0-9a-f]{64}")
+        || !ordinal.isIntegralNumber() || !ordinal.canConvertToInt() || ordinal.intValue() < 1
+        || !("activity:" + historicalJob + ":activity_draft:attempt-" + ordinal.intValue())
+            .equals(historicalRequest.path("taskId").asText())
+        || !ActivityPromptCatalog.instructionsFor(DRAFT_KIND, profile.compactReviewJson())
+            .equals(historicalRequest.path("systemInstructions").asText())
+        || historicalRequest.path("maxOutputBytes").asInt(-1) != profile.maxModelOutputBytes()
+        || !(historicalRequest.path("input") instanceof ObjectNode historicalInput)) {
+      throw new ActivityExplanationException("ACTIVITY_RECOVERED_DRAFT_REQUEST_INVALID");
+    }
+    ActivityReadingPlan plan =
+        ActivityReadingCoordinator.reopenSaved(
+            new ActivityMaterialProjector().project(packet, profile), historicalPlan);
+    String sliceKey = historicalInput.at("/interpretationScope/sliceKey").asText();
+    ImmutableBytes exactInput = canonicalJson.encodeCanonical(historicalInput);
+    var recoverableSlices = retrySettledFailure
+        ? ActivityReadingCoordinator.finalHistoricalSelectionObligations(plan).matchingSlicesByKey().values()
+        : plan.slices();
+    List<ActivityModelMaterial> matchingMaterials =
+        recoverableSlices.stream()
+            .filter(slice -> slice.sliceKey().equals(sliceKey))
+            .map(slice -> projectedMaterial(slice.readingPacket(), slice.sliceKey(), slice.scope()))
+            .filter(material -> material.cleanInput().equals(exactInput))
+            .toList();
+    if (matchingMaterials.size() != 1) {
+      throw new ActivityExplanationException("ACTIVITY_RECOVERED_DRAFT_SLICE_INVALID");
+    }
+    ActivityModelMaterial material = matchingMaterials.get(0);
+    ImmutableBytes draftSchema = outputJsonSchema(material, profile, DRAFT_KIND);
+    if (!historicalRequest.path("outputSchema").equals(canonicalJson.parseCanonical(draftSchema))
+        || recovered.rawDraft().size() > profile.maxModelOutputBytes()) {
+      throw new ActivityExplanationException("ACTIVITY_RECOVERED_DRAFT_SCHEMA_INVALID");
+    }
+    ValidatedActivityResponse draft =
+        validateResponse(
+            canonicalJson.parseStrictJson(recovered.rawDraft()), material, profile, DRAFT_KIND,
+            recovered.runtimeIdentity());
+    ImmutableBytes reviewInput = reviewInput(material, material.cleanInput(), profile, draft);
+    ImmutableBytes reviewSchema = outputJsonSchema(material, profile, REVIEW_KIND);
+    if (retrySettledFailure) {
+      JsonNode failure = origin.path("settledReviewFailure");
+      String historicalPromptSha = sha256(ImmutableBytes.copyOf(
+          ActivityPromptCatalog.instructionsFor(REVIEW_KIND, false).getBytes(StandardCharsets.UTF_8)));
+      if (!binding.key().equals(historicalRequest.path("providerBindingKey").asText())
+          || !binding.quotaScope().equals(historicalRequest.path("quotaScope").asText())
+          || !sha256(reviewInput).equals(failure.path("reviewInputSha256").asText())
+          || !sha256(reviewSchema).equals(failure.path("reviewSchemaSha256").asText())
+          || !historicalPromptSha.equals(failure.path("reviewPromptSha256").asText())) {
+        throw new ActivityExplanationException("ACTIVITY_SETTLED_REVIEW_RETRY_REQUEST_MISMATCH");
+      }
+    }
+
+    ObjectNode provenance = JsonNodeFactory.instance.objectNode();
+    provenance.put("schemaVersion", capture == null ? "activity-recovered-draft-review-intent"
+        : "activity-captured-review-recovery-intent");
+    provenance.put("runId", outputRunId.value());
+    provenance.put("materialId", material.materialId());
+    provenance.put("sliceKey", sliceKey);
+    provenance.put("historicalJobKey", historicalJob);
+    provenance.put("historicalPlanSha256", sha256(canonicalJson.encodeCanonical(historicalPlan)));
+    provenance.put("historicalRequestSha256", sha256(canonicalJson.encodeCanonical(historicalRequest)));
+    provenance.put("historicalResponseSha256", sha256(recovered.rawDraft()));
+    provenance.set("historicalRuntimeIdentity", runtimeIdentity(recovered.runtimeIdentity()));
+    provenance.set("origin", origin);
+    provenance.put("reviewInputSha256", sha256(reviewInput));
+    provenance.put("reviewSchemaSha256", sha256(reviewSchema));
+    ModelRuntimeIdentityV1 reviewRuntime = capture == null ? currentRuntime : capture.runtimeIdentity();
+    provenance.set("reviewRuntimeIdentity", runtimeIdentity(reviewRuntime));
+    String providerKey = binding.key();
+    String quotaScope = binding.quotaScope();
+    if (capture != null) {
+      ObjectNode request = capture.savedReviewRequest();
+      requireOriginalReviewRequest(recovered, capture, profile, historicalRequest,
+          request, reviewInput, reviewSchema);
+      providerKey = request.path("providerBindingKey").asText();
+      quotaScope = request.path("quotaScope").asText();
+      provenance.put("historicalReviewRequestSha256", sha256(canonicalJson.encodeCanonical(request)));
+      provenance.put("historicalReviewResponseSha256", sha256(capture.rawReview()));
+      provenance.put("historicalReviewAttemptOrdinal", request.path("attemptOrdinal").intValue());
+      provenance.put("historicalReviewProviderBindingKey", providerKey);
+      provenance.put("historicalReviewQuotaScope", quotaScope);
+      provenance.set("captureOrigin", capture.origin());
+    }
+    ActivityJobIdentity ordinaryIdentity =
+        jobIdentity(material, material.cleanInput(), profile, providerKey, quotaScope, reviewRuntime);
+    provenance.put("reviewContractFingerprint", ordinaryIdentity.inputFingerprint());
+    // Keep the destination job stable when provenance drifts so an altered intent is rejected
+    // before the existing stage or Provider is consulted.
+    ObjectNode jobKey = JsonNodeFactory.instance.objectNode();
+    jobKey.put("kind", capture == null ? "activity-recovered-draft-review"
+        : "activity-captured-review-recovery");
+    jobKey.put("historicalJobKey", historicalJob);
+    if (capture != null) {
+      jobKey.put("historicalReviewAttemptOrdinal", provenance.path("historicalReviewAttemptOrdinal").intValue());
+    }
+    ActivityJobIdentity identity = new ActivityJobIdentity(
+        sha256(canonicalJson.encodeCanonical(jobKey)),
+        sha256(canonicalJson.encodeCanonical(provenance)));
+    return new RecoveredReview(plan, material, binding, identity, provenance, draft, reviewInput,
+        reviewSchema);
+  }
+
+  private void requireOriginalReviewRequest(
+      RecoveredDraft draft,
+      CapturedReview capture,
+      ActivityExplanationProfile profile,
+      ObjectNode draftRequest,
+      ObjectNode reviewRequest,
+      ImmutableBytes reviewInput,
+      ImmutableBytes reviewSchema) {
+    String jobKey = draftRequest.path("jobKey").asText();
+    JsonNode ordinal = reviewRequest.path("attemptOrdinal");
+    if (!draft.runtimeIdentity().equals(capture.runtimeIdentity())
+        || !"model-job-stage-request-v1".equals(reviewRequest.path("schemaVersion").asText())
+        || !jobKey.equals(reviewRequest.path("jobKey").asText())
+        || !REVIEW_KIND.equals(reviewRequest.path("taskKind").asText())
+        || !"REVIEW".equals(reviewRequest.path("stageKey").asText())
+        || !ordinal.isIntegralNumber() || !ordinal.canConvertToInt() || ordinal.intValue() < 1
+        || !("activity:" + jobKey + ":activity_review:attempt-" + ordinal.intValue())
+            .equals(reviewRequest.path("taskId").asText())
+        || !reviewRequest.path("stageFingerprint").asText().matches("[0-9a-f]{64}")
+        || !reviewRequest.path("providerBindingKey").isTextual()
+        || reviewRequest.path("providerBindingKey").asText().isBlank()
+        || !draftRequest.path("providerBindingKey").equals(reviewRequest.path("providerBindingKey"))
+        || !reviewRequest.path("quotaScope").isTextual()
+        || reviewRequest.path("quotaScope").asText().isBlank()
+        || !draftRequest.path("quotaScope").equals(reviewRequest.path("quotaScope"))
+        || !ActivityPromptCatalog.instructionsFor(REVIEW_KIND, profile.compactReviewJson())
+            .equals(reviewRequest.path("systemInstructions").asText())
+        || !reviewRequest.path("maxOutputBytes").isIntegralNumber()
+        || !reviewRequest.path("maxOutputBytes").canConvertToInt()
+        || reviewRequest.path("maxOutputBytes").intValue() != profile.maxModelOutputBytes()
+        || !(reviewRequest.path("input") instanceof ObjectNode actualInput)
+        || !reviewInput.equals(canonicalJson.encodeCanonical(actualInput))
+        || !(reviewRequest.path("outputSchema") instanceof ObjectNode actualSchema)
+        || !reviewSchema.equals(canonicalJson.encodeCanonical(actualSchema))
+        || capture.rawReview().size() > profile.maxModelOutputBytes()) {
+      throw new ActivityExplanationException("ACTIVITY_CAPTURED_REVIEW_REQUEST_INVALID");
+    }
+  }
+
+  private CompletedActivityJob capturedReviewJob(
+      RecoveredReview review, ActivityExplanationProfile profile, CapturedReview capture) {
+    ValidatedActivityResponse answer = validateResponse(
+        canonicalJson.parseStrictJson(capture.rawReview()), review.material(), profile, REVIEW_KIND,
+        capture.runtimeIdentity());
+    return recoveredReviewJob(review, profile, answer);
+  }
+
+  private CompletedActivityJob recoveredReviewJob(
+      RecoveredReview review, ActivityExplanationProfile profile, ValidatedActivityResponse answer) {
+    ActivityJobResult result = completedMaterial(review.material(), profile, review.draft(), answer);
+    ActivityJob job =
+        new ActivityJob(
+            review.material().materialId(), review.binding(), review.identity(), true, () -> result);
+    return new CompletedActivityJob(job, result);
+  }
+
+  private static ActivityExplanationResult recoveredSliceResult(
+      RecoveredReview review, ActivityJobResult result) {
+    String slice = review.material().sliceKey();
+    ActivityPacketCompletion completion =
+        scopedPacketCompletion(
+            review.plan(), List.of(slice), result.reviewedActivities(), result.unexplainedEntries(),
+            List.of());
+    if (completion.completedSliceKeys().contains(slice)
+        && completion.incompleteScopes().stream().anyMatch(issue -> slice.equals(issue.sliceKey()))) {
+      // A saved executable body can predate a later, blocked body using the same scope name.
+      // Keep the recovered review and leave that final obligation open.
+      completion = new ActivityPacketCompletion(
+          completion.packetId(), completion.entryIds(), completion.completion(),
+          completion.requiredSliceKeys(), List.of(), completion.incompleteScopes());
+    }
+    return new ActivityExplanationResult(
+        result.reviewedActivities(),
+        scopedCoverage(review.plan(), result.reviewedActivities(), result.unexplainedEntries(),
+            List.of()),
+        result.unexplainedEntries(),
+        List.of(completion),
+        null);
+  }
+
+  private record RecoveredReview(
+      ActivityReadingPlan plan,
+      ActivityModelMaterial material,
+      ModelJobProviderBinding binding,
+      ActivityJobIdentity identity,
+      ObjectNode provenance,
+      ValidatedActivityResponse draft,
+      ImmutableBytes reviewInput,
+      ImmutableBytes reviewSchema) {}
 
   private ActivityExplainer(
       CanonicalModuleArtifactStore checkpointStore,
@@ -1030,6 +1526,85 @@ public final class ActivityExplainer {
             .get(0));
   }
 
+  /** Exact first DRAFT and conservative REVIEW size for one authenticated current scope. */
+  public record ContinuationSlicePreparation(
+      String jobKey,
+      String inputFingerprint,
+      String packetId,
+      String sliceKey,
+      StructuredModelRequest draftRequest,
+      int reviewInputUpperBound) {}
+
+  /** Original request identities used to check the saved stages and shared budget without dispatch. */
+  public record ContinuationSliceHistory(String jobKey, List<StructuredModelRequest> requests) {
+    public ContinuationSliceHistory {
+      requests = List.copyOf(requests);
+    }
+  }
+
+  public ContinuationSliceHistory historicalContinuationDrafts(
+      ActivityReadingPlan historical, ActivityExplanationProfile profile) {
+    ActivityModelMaterial material = continuationSliceMaterial(historical);
+    ImmutableBytes input = material.cleanInput();
+    ImmutableBytes schema = outputJsonSchema(material, profile, DRAFT_KIND);
+    ModelJobProviderBinding binding = providerRoute.get(0).forJobOrdinal(0);
+    ActivityJobIdentity identity = jobIdentity(material, input, profile, binding.key(),
+        binding.quotaScope(), binding.expectedRuntimeIdentity());
+    List<StructuredModelRequest> requests = new ArrayList<>();
+    for (int attempt = 1; attempt <= retryProfile.maxAttempts("DRAFT"); attempt++) {
+      requests.add(stageAttemptRequest(identity, DRAFT_KIND, attempt, input, schema, profile));
+    }
+    return new ContinuationSliceHistory(identity.jobKey(), requests);
+  }
+
+  private ActivityModelMaterial continuationSliceMaterial(ActivityReadingPlan plan) {
+    Objects.requireNonNull(plan, "activity reading plan");
+    if (plan.slices().size() != 1) {
+      throw new ActivityExplanationException("ACTIVITY_CONTINUATION_EXACT_SLICE_REQUIRED");
+    }
+    ActivityReadingPlan.Slice slice = plan.slices().get(0);
+    return projectedMaterial(slice.readingPacket(), slice.sliceKey(), slice.scope());
+  }
+
+  /** Builds the exact staged request without a journal write, reservation, or Provider dispatch. */
+  public ContinuationSlicePreparation prepareContinuationSlice(
+      ActivityReadingPlan readingPlan, ActivityExplanationProfile profile) {
+    Objects.requireNonNull(profile, "activity explanation profile");
+    ActivityModelMaterial material = continuationSliceMaterial(readingPlan);
+    ImmutableBytes input = material.cleanInput();
+    if (input.size() > profile.maxModelInputBytes()) {
+      throw new ActivityExplanationException("ACTIVITY_SLICE_INPUT_CAPACITY_EXCEEDED");
+    }
+    String capacityFailure = preflightFailure(input, material, profile);
+    if (capacityFailure != null) {
+      throw new ActivityExplanationException(capacityFailure);
+    }
+    ModelJobProviderBinding binding = providerRoute.get(0).forJobOrdinal(0);
+    ActivityJobIdentity identity = jobIdentity(material, input, profile, binding.key(),
+        binding.quotaScope(), binding.expectedRuntimeIdentity());
+    StructuredModelRequest draft = stageAttemptRequest(identity, DRAFT_KIND, 1, input,
+        outputJsonSchema(material, profile, DRAFT_KIND), profile);
+    // An empty object is two bytes. Reserve its replacement by the largest valid DRAFT
+    // and include the missing-key array for every entry in this exact scope.
+    long reviewUpper = (long) canonicalJson.encodeCanonical(reviewPayload(material, input,
+        JsonNodeFactory.instance.objectNode(), Set.of())).size() + profile.maxModelOutputBytes() - 2;
+    if (reviewUpper > profile.maxModelInputBytes()) {
+      throw new ActivityExplanationException("ACTIVITY_REVIEW_INPUT_BUDGET");
+    }
+    if (binding.capacity() != null) {
+      binding.capacity().requireFits(draft);
+      String reviewTaskId = taskId(identity, REVIEW_KIND) + ":attempt-1";
+      int reviewRoom = binding.capacity().availableInputBytes(reviewTaskId, REVIEW_KIND,
+          ActivityPromptCatalog.instructionsFor(REVIEW_KIND, profile.compactReviewJson()),
+          outputJsonSchema(material, profile, REVIEW_KIND), profile.maxModelOutputBytes());
+      if (reviewUpper > reviewRoom) {
+        throw new ActivityExplanationException("ACTIVITY_MODEL_CONTEXT_CAPACITY_EXCEEDED");
+      }
+    }
+    return new ContinuationSlicePreparation(identity.jobKey(), identity.inputFingerprint(),
+        material.materialId(), material.sliceKey(), draft, (int) reviewUpper);
+  }
+
   /** Reviews each complete reading scope without treating one scope as the whole entry. */
   public ActivityExplanationResult explain(
       ActivityReadingPlan readingPlan, ActivityExplanationProfile profile) {
@@ -1166,7 +1741,11 @@ public final class ActivityExplainer {
                 "ACTIVITY_READING_INCOMPLETE"));
       } else if (unexplainedEntryIds.contains(entryId)) {
         coverage.add(
-            new ActivityEntryCoverage(entryId, "NOT_ANALYZED", List.of(), "MODEL_NOT_EXPLAINED"));
+            new ActivityEntryCoverage(
+                entryId,
+                activityIds.isEmpty() ? "NOT_ANALYZED" : "ANALYZED_WITH_GAPS",
+                activityIds,
+                activityIds.isEmpty() ? "MODEL_NOT_EXPLAINED" : "ACTIVITY_READING_INCOMPLETE"));
       } else if (activityIds.isEmpty()) {
         coverage.add(
             new ActivityEntryCoverage(
@@ -1329,20 +1908,46 @@ public final class ActivityExplainer {
     ValidatedActivityResponse draft =
         generateWithFailureContext(
             providerBinding, DRAFT_KIND, cleanBytes, material, profile, identity);
-    ObjectNode reviewPacket = (ObjectNode) canonicalJson.parseCanonical(cleanBytes);
-    reviewPacket.set("actualDraft", draft.response());
-    ArrayNode missingEntryKeys = reviewPacket.putArray("missingEntryKeys");
-    missingEntryKeys(material, draft.coveredEntryKeys()).forEach(missingEntryKeys::add);
-    ImmutableBytes reviewInput = canonicalJson.encodeCanonical(reviewPacket);
-    if (reviewInput.size() > profile.maxModelInputBytes()) {
-      throw new ActivityExplanationException("ACTIVITY_REVIEW_INPUT_BUDGET");
-    }
+    ImmutableBytes reviewInput = reviewInput(material, cleanBytes, profile, draft);
     ValidatedActivityResponse review =
         generateWithFailureContext(
             providerBinding, REVIEW_KIND, reviewInput, material, profile, identity);
     if (!draft.runtimeIdentity().equals(review.runtimeIdentity())) {
       throw new ActivityExplanationException("ACTIVITY_JOB_RUNTIME_IDENTITY_MISMATCH");
     }
+    return completedMaterial(material, profile, draft, review);
+  }
+
+  private ImmutableBytes reviewInput(
+      ActivityModelMaterial material,
+      ImmutableBytes cleanBytes,
+      ActivityExplanationProfile profile,
+      ValidatedActivityResponse draft) {
+    ImmutableBytes input = canonicalJson.encodeCanonical(
+        reviewPayload(material, cleanBytes, draft.response(), draft.coveredEntryKeys()));
+    if (input.size() > profile.maxModelInputBytes()) {
+      throw new ActivityExplanationException("ACTIVITY_REVIEW_INPUT_BUDGET");
+    }
+    return input;
+  }
+
+  private ObjectNode reviewPayload(
+      ActivityModelMaterial material,
+      ImmutableBytes cleanBytes,
+      JsonNode draft,
+      Set<String> coveredEntries) {
+    ObjectNode reviewPacket = (ObjectNode) canonicalJson.parseCanonical(cleanBytes);
+    reviewPacket.set("actualDraft", draft);
+    ArrayNode missing = reviewPacket.putArray("missingEntryKeys");
+    missingEntryKeys(material, coveredEntries).forEach(missing::add);
+    return reviewPacket;
+  }
+
+  private ActivityJobResult completedMaterial(
+      ActivityModelMaterial material,
+      ActivityExplanationProfile profile,
+      ValidatedActivityResponse draft,
+      ValidatedActivityResponse review) {
     List<ReviewedActivity> activities = toReviewedActivities(review.response(), material, profile);
     return new ActivityJobResult(
         material.materialId(),
@@ -1400,6 +2005,20 @@ public final class ActivityExplainer {
       ActivityModelMaterial material,
       ActivityExplanationProfile profile,
       ActivityJobIdentity identity) {
+    return generateAndValidateStage(
+        providerBinding, taskKind, input, material, profile, identity,
+        retryProfile.maxAttempts(stageKey(taskKind)), true);
+  }
+
+  private ValidatedActivityResponse generateAndValidateStage(
+      ModelJobProviderBinding providerBinding,
+      String taskKind,
+      ImmutableBytes input,
+      ActivityModelMaterial material,
+      ActivityExplanationProfile profile,
+      ActivityJobIdentity identity,
+      int maxAttempts,
+      boolean allowOtherBatchReuse) {
     String stageKey = stageKey(taskKind);
     ImmutableBytes schema = outputJsonSchema(material, profile, taskKind);
     String stageFingerprint =
@@ -1419,7 +2038,7 @@ public final class ActivityExplainer {
           input,
           schema);
     }
-    if (reuseResultStore != null) {
+    if (allowOtherBatchReuse && reuseResultStore != null) {
       ObjectNode reusable =
           reuseResultStore.readStageSuccess(identity.jobKey(), stageKey).orElse(null);
       if (reusable != null) {
@@ -1458,18 +2077,9 @@ public final class ActivityExplainer {
       throw new ActivityExplanationException("ACTIVITY_STAGE_PRIOR_ATTEMPT_NOT_REUSABLE");
     }
 
-    int maxAttempts = retryProfile.maxAttempts(stageKey);
     for (int attemptOrdinal = 1; attemptOrdinal <= maxAttempts; attemptOrdinal++) {
-      String attemptTaskId =
-          taskId(identity, taskKind) + ":attempt-" + Integer.toString(attemptOrdinal);
       StructuredModelRequest request =
-          new StructuredModelRequest(
-              attemptTaskId,
-              taskKind,
-              ActivityPromptCatalog.instructionsFor(taskKind),
-              input,
-              schema,
-              profile.maxModelOutputBytes());
+          stageAttemptRequest(identity, taskKind, attemptOrdinal, input, schema, profile);
       if (providerBinding.capacity() != null) {
         providerBinding.capacity().requireFits(request);
       }
@@ -1671,7 +2281,7 @@ public final class ActivityExplainer {
           || !taskKind.equals(requiredStageText(request, "taskKind"))
           || !providerBinding.key().equals(requiredStageText(request, "providerBindingKey"))
           || !providerBinding.quotaScope().equals(requiredStageText(request, "quotaScope"))
-          || !ActivityPromptCatalog.instructionsFor(taskKind)
+          || !ActivityPromptCatalog.instructionsFor(taskKind, profile.compactReviewJson())
               .equals(requiredStageText(request, "systemInstructions"))
           || !request.path("input").equals(canonicalJson.parseCanonical(input))
           || !request.path("outputSchema").equals(canonicalJson.parseCanonical(schema))
@@ -1745,7 +2355,8 @@ public final class ActivityExplainer {
     value.put("providerBindingKey", providerBinding.key());
     value.put("quotaScope", providerBinding.quotaScope());
     value.put("inputSha256", sha256(input));
-    value.put("instructions", ActivityPromptCatalog.instructionsFor(taskKind));
+    value.put(
+        "instructions", ActivityPromptCatalog.instructionsFor(taskKind, profile.compactReviewJson()));
     value.put("outputSchemaSha256", sha256(schema));
     value.put("maxModelOutputBytes", profile.maxModelOutputBytes());
     if (providerBinding.expectedRuntimeIdentity() != null) {
@@ -1753,6 +2364,18 @@ public final class ActivityExplainer {
           "expectedRuntimeIdentity", runtimeIdentity(providerBinding.expectedRuntimeIdentity()));
     }
     return sha256(canonicalJson.encodeCanonical(value));
+  }
+
+  private static StructuredModelRequest stageAttemptRequest(
+      ActivityJobIdentity identity,
+      String taskKind,
+      int attemptOrdinal,
+      ImmutableBytes input,
+      ImmutableBytes schema,
+      ActivityExplanationProfile profile) {
+    return new StructuredModelRequest(taskId(identity, taskKind) + ":attempt-" + attemptOrdinal,
+        taskKind, ActivityPromptCatalog.instructionsFor(taskKind, profile.compactReviewJson()),
+        input, schema, profile.maxModelOutputBytes());
   }
 
   private ObjectNode stageRequestRecord(
@@ -2108,7 +2731,7 @@ public final class ActivityExplainer {
         new StructuredModelRequest(
             taskId,
             taskKind,
-            ActivityPromptCatalog.instructionsFor(taskKind),
+            ActivityPromptCatalog.instructionsFor(taskKind, profile.compactReviewJson()),
             input,
             outputJsonSchema(material, profile, taskKind),
             profile.maxModelOutputBytes());
@@ -2158,9 +2781,13 @@ public final class ActivityExplainer {
     fingerprint.put("providerBindingKey", providerBindingKey);
     fingerprint.put("quotaScope", quotaScope);
     fingerprint.put("cleanPacketSha256", sha256(cleanBytes));
-    fingerprint.put("draftInstructions", ActivityPromptCatalog.instructionsFor(DRAFT_KIND));
+    fingerprint.put(
+        "draftInstructions",
+        ActivityPromptCatalog.instructionsFor(DRAFT_KIND, profile.compactReviewJson()));
     fingerprint.put("draftSchemaSha256", sha256(draftSchema));
-    fingerprint.put("reviewInstructions", ActivityPromptCatalog.instructionsFor(REVIEW_KIND));
+    fingerprint.put(
+        "reviewInstructions",
+        ActivityPromptCatalog.instructionsFor(REVIEW_KIND, profile.compactReviewJson()));
     fingerprint.put("reviewSchemaSha256", sha256(reviewSchema));
     fingerprint.put("maxModelInputBytes", profile.maxModelInputBytes());
     fingerprint.put("maxModelOutputBytes", profile.maxModelOutputBytes());

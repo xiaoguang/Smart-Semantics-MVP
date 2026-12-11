@@ -31,6 +31,7 @@ public final class OntologyEvidenceHydrator {
   private static final Pattern DISPLAY =
       Pattern.compile(
           "^\\s*([A-Za-z_$][A-Za-z0-9_$.]*)\\.([A-Za-z_$][A-Za-z0-9_$]*)\\((.*)\\)\\s*:\\s*(.+?)\\s*$");
+  private static final Pattern TYPE_ARGUMENTS = Pattern.compile("<.*>");
   private static final Set<String> KEYWORDS =
       Set.of(
           "if",
@@ -45,12 +46,19 @@ public final class OntologyEvidenceHydrator {
           "synchronized");
 
   public Result hydrate(JsonNode original, OntologySourceSupport support) {
+    return hydrate(original, support, null);
+  }
+
+  /** Reuses only the index created from this exact support within one preparation operation. */
+  Result hydrate(JsonNode original, OntologySourceSupport support, DirectoryIndex directory) {
     ObjectNode entry =
         original instanceof ObjectNode object
             ? object.deepCopy()
             : JsonNodeFactory.instance.objectNode();
     if (!entry.path("java").isObject()) return new Result(entry, List.of());
-    State state = new State(entry, support);
+    DirectoryIndex actual = directory == null ? buildIndex(support) : directory;
+    if (actual.support != support) throw new IllegalArgumentException("hydration directory support differs");
+    State state = new State(entry, support, actual);
     ArrayNode originals = (ArrayNode) entry.path("java").path("methods");
     for (JsonNode call : entry.path("java").path("calls")) direct(state, call);
     for (JsonNode method : originals) {
@@ -481,7 +489,8 @@ public final class OntologyEvidenceHydrator {
     String result =
         value == null
             ? ""
-            : value.replace('$', '.').replace("...", "[]").replaceAll("<.*>", "").replace(" ", "");
+            : TYPE_ARGUMENTS.matcher(value.replace('$', '.').replace("...", "[]"))
+                .replaceAll("").replace(" ", "");
     while (result.endsWith("[]")) result = result.substring(0, result.length() - 2);
     return result;
   }
@@ -489,6 +498,26 @@ public final class OntologyEvidenceHydrator {
   private static String leaf(String value) {
     int dot = value.lastIndexOf('.');
     return dot < 0 ? value : value.substring(dot + 1);
+  }
+
+  /** Preserves the old Java type-name candidate scan, including ambiguous leaves and order. */
+  static final class TypeLookup {
+    private final Map<String, List<TypeDeclaration>> byLeaf;
+
+    TypeLookup(List<TypeDeclaration> declarations) {
+      Map<String, List<TypeDeclaration>> index = new LinkedHashMap<>();
+      for (TypeDeclaration declaration : List.copyOf(declarations)) {
+        index.computeIfAbsent(leaf(normalize(declaration.qualifiedName())), ignored -> new ArrayList<>())
+            .add(declaration);
+      }
+      index.replaceAll((key, values) -> List.copyOf(values));
+      byLeaf = Map.copyOf(index);
+    }
+
+    List<TypeDeclaration> resolve(String name) {
+      // The old path normalized wanted once, then normalized it again inside same().
+      return byLeaf.getOrDefault(leaf(normalize(normalize(name))), List.of());
+    }
   }
 
   private static Display display(String value) {
@@ -638,40 +667,55 @@ public final class OntologyEvidenceHydrator {
     }
   }
 
-  private static final class State {
-    final ObjectNode entry;
-    final OntologySourceSupport support;
-    final Map<String, MethodDeclarationView> methods = new LinkedHashMap<>();
-    final Set<String> ambiguousMethods = new LinkedHashSet<>();
-    final Map<String, FieldDeclarationView> fields = new LinkedHashMap<>();
-    final Map<String, TypeDeclaration> fieldOwners = new LinkedHashMap<>();
-    final Map<String, TypeDeclaration> methodOwners = new LinkedHashMap<>();
-    final Set<String> ambiguousMethodOwners = new LinkedHashSet<>();
-    final Map<String, List<MethodDeclarationView>> methodsByName = new LinkedHashMap<>();
-    final Set<PersistenceMaterialIndex.JavaBinding> exactMapperBindings = new LinkedHashSet<>();
-    final Set<String> exactMapperMethodKeys = new LinkedHashSet<>();
-    final List<TypeDeclaration> types;
-    final Set<String> provided = new LinkedHashSet<>();
-    final Map<String, Selected> selected = new LinkedHashMap<>();
-    final ArrayDeque<Selected> pending = new ArrayDeque<>();
-    final List<Gap> gaps = new ArrayList<>();
+  /** Builds an immutable directory from the actual support used in this operation. */
+  static DirectoryIndex buildIndex(OntologySourceSupport support) {
+    return new DirectoryIndex(support);
+  }
 
-    State(ObjectNode entry, OntologySourceSupport support) {
-      this.entry = entry;
-      this.support = support;
+  static final class DirectoryIndex {
+    private final OntologySourceSupport support;
+    final Map<String, MethodDeclarationView> methods;
+    final Set<String> ambiguousMethods;
+    final Map<String, FieldDeclarationView> fields;
+    final Map<String, TypeDeclaration> fieldOwners;
+    final Map<String, TypeDeclaration> methodOwners;
+    final Set<String> ambiguousMethodOwners;
+    final Map<String, List<MethodDeclarationView>> methodsByName;
+    final Set<PersistenceMaterialIndex.JavaBinding> exactMapperBindings;
+    final Set<String> exactMapperMethodKeys;
+    final List<TypeDeclaration> types;
+    final TypeLookup typeLookup;
+
+    private DirectoryIndex(OntologySourceSupport support) {
+      this.support = Objects.requireNonNull(support, "source support");
       types = support.catalog().types();
+      typeLookup = new TypeLookup(types);
+      Map<String, MethodDeclarationView> methods = new LinkedHashMap<>();
+      Set<String> ambiguousMethods = new LinkedHashSet<>();
       for (MethodDeclarationView method : support.catalog().methods()) {
         if (methods.put(method.methodKey(), method) != null)
           ambiguousMethods.add(method.methodKey());
       }
+      Map<String, FieldDeclarationView> fields = new LinkedHashMap<>();
       for (FieldDeclarationView field : support.catalog().fields())
         fields.put(field.fieldKey(), field);
+      Map<String, TypeDeclaration> fieldOwners = new LinkedHashMap<>();
       for (TypeDeclaration type : types)
         for (String field : type.fieldKeys()) fieldOwners.put(field, type);
+      Map<String, TypeDeclaration> methodOwners = new LinkedHashMap<>();
+      Set<String> ambiguousMethodOwners = new LinkedHashSet<>();
       for (TypeDeclaration type : types)
         for (String key : type.methodKeys()) {
           if (methodOwners.putIfAbsent(key, type) != null) ambiguousMethodOwners.add(key);
         }
+      this.methods = java.util.Collections.unmodifiableMap(methods);
+      this.ambiguousMethods = java.util.Collections.unmodifiableSet(ambiguousMethods);
+      this.fields = java.util.Collections.unmodifiableMap(fields);
+      this.fieldOwners = java.util.Collections.unmodifiableMap(fieldOwners);
+      this.methodOwners = java.util.Collections.unmodifiableMap(methodOwners);
+      this.ambiguousMethodOwners = java.util.Collections.unmodifiableSet(ambiguousMethodOwners);
+      Set<PersistenceMaterialIndex.JavaBinding> exactMapperBindings = new LinkedHashSet<>();
+      Set<String> exactMapperMethodKeys = new LinkedHashSet<>();
       PersistenceMaterialIndex index = support.persistence().orElse(null);
       if (index != null) {
         for (PersistenceMaterialIndex.JavaBinding binding : index.bindings()) {
@@ -681,25 +725,21 @@ public final class OntologyEvidenceHydrator {
           }
         }
       }
+      this.exactMapperBindings = java.util.Collections.unmodifiableSet(exactMapperBindings);
+      this.exactMapperMethodKeys = java.util.Collections.unmodifiableSet(exactMapperMethodKeys);
+      Map<String, List<MethodDeclarationView>> methodsByName = new LinkedHashMap<>();
       for (MethodDeclarationView method : methods.values()) {
         if (recoverable(method) && method.name() != null)
-          methodsByName
-              .computeIfAbsent(method.name(), ignored -> new ArrayList<>())
-              .add(method);
+          methodsByName.computeIfAbsent(method.name(), ignored -> new ArrayList<>()).add(method);
       }
-      for (JsonNode method : entry.path("java").path("methods"))
-        if (method.path("methodKey").isTextual())
-          provided.add(method.path("methodKey").textValue());
+      methodsByName.replaceAll((key, values) -> List.copyOf(values));
+      this.methodsByName = java.util.Collections.unmodifiableMap(methodsByName);
     }
 
     boolean recoverable(MethodDeclarationView method) {
       return method != null
           && "METHOD".equals(method.kind())
           && (method.hasBody() || exactMapperMethodKeys.contains(method.methodKey()));
-    }
-
-    boolean exactMapperBinding(PersistenceMaterialIndex.JavaBinding binding) {
-      return exactMapperBindings.contains(binding);
     }
 
     private boolean exactMapperBinding(
@@ -736,6 +776,49 @@ public final class OntologyEvidenceHydrator {
       return method == null || ambiguousMethodOwners.contains(method.methodKey())
           ? null
           : methodOwners.get(method.methodKey());
+    }
+  }
+
+  private static final class State {
+    final ObjectNode entry;
+    final OntologySourceSupport support;
+    final DirectoryIndex directory;
+    final Map<String, MethodDeclarationView> methods;
+    final Set<String> ambiguousMethods;
+    final Map<String, FieldDeclarationView> fields;
+    final Map<String, TypeDeclaration> fieldOwners;
+    final Map<String, List<MethodDeclarationView>> methodsByName;
+    final TypeLookup typeLookup;
+    final Set<String> provided = new LinkedHashSet<>();
+    final Map<String, Selected> selected = new LinkedHashMap<>();
+    final ArrayDeque<Selected> pending = new ArrayDeque<>();
+    final List<Gap> gaps = new ArrayList<>();
+
+    State(ObjectNode entry, OntologySourceSupport support, DirectoryIndex directory) {
+      this.entry = entry;
+      this.support = support;
+      this.directory = directory;
+      methods = directory.methods;
+      ambiguousMethods = directory.ambiguousMethods;
+      fields = directory.fields;
+      fieldOwners = directory.fieldOwners;
+      methodsByName = directory.methodsByName;
+      typeLookup = directory.typeLookup;
+      for (JsonNode method : entry.path("java").path("methods"))
+        if (method.path("methodKey").isTextual())
+          provided.add(method.path("methodKey").textValue());
+    }
+
+    boolean recoverable(MethodDeclarationView method) {
+      return directory.recoverable(method);
+    }
+
+    boolean exactMapperBinding(PersistenceMaterialIndex.JavaBinding binding) {
+      return directory.exactMapperBindings.contains(binding);
+    }
+
+    TypeDeclaration owner(MethodDeclarationView method) {
+      return directory.owner(method);
     }
 
     OntologySourceSupport.SavedCallFact savedCall(
@@ -794,10 +877,7 @@ public final class OntologyEvidenceHydrator {
     }
 
     List<TypeDeclaration> types(String name) {
-      ArrayList<TypeDeclaration> result = new ArrayList<>();
-      String wanted = normalize(name);
-      for (TypeDeclaration type : types) if (same(wanted, type.qualifiedName())) result.add(type);
-      return result;
+      return typeLookup.resolve(name);
     }
 
     Source source(MethodDeclarationView method, String subject) {

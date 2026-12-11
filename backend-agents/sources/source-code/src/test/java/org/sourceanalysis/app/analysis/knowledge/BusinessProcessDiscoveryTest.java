@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.lang.reflect.Method;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -39,6 +40,7 @@ import org.sourceanalysis.app.analysis.interpretation.material.BusinessMaterialS
 import org.sourceanalysis.app.analysis.interpretation.material.ModelActivityPacket;
 import org.sourceanalysis.app.analysis.interpretation.material.SourceReference;
 import org.sourceanalysis.app.analysis.inventory.PreparedSourceReference;
+import org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextDocument;
 import org.sourceanalysis.app.analysis.material.CodeReadingMaterialSet;
 import org.sourceanalysis.app.artifact.AnalysisRunId;
 import org.sourceanalysis.app.artifact.AnalysisStepArtifactRoot;
@@ -56,8 +58,10 @@ import org.sourceanalysis.app.artifact.ModulePublicationReference;
 import org.sourceanalysis.app.artifact.ModuleReceiptId;
 import org.sourceanalysis.app.artifact.Sha256Digest;
 import org.sourceanalysis.app.runtime.SelectedSourceBasis;
+import org.sourceanalysis.app.runtime.modeljob.ModelJobCapacityProfile;
 import org.sourceanalysis.app.runtime.modeljob.ModelJobExecutionConfiguration;
 import org.sourceanalysis.app.runtime.modeljob.ModelJobProviderBinding;
+import org.sourceanalysis.app.runtime.modeljob.PrivateModelJobResultStore;
 
 /** Target Step07 seam: full-repository catalog, detailed reconstruction, then consolidation. */
 class BusinessProcessDiscoveryTest {
@@ -66,6 +70,235 @@ class BusinessProcessDiscoveryTest {
       AnalysisRunId.parse("analysis-run:" + "e".repeat(64));
 
   @TempDir java.nio.file.Path temporaryDirectory;
+
+  @Test
+  void boundedStep05ReadingHandsTheSameCrossShardCandidateAndFileMenuToReadingCheck() {
+    ProcessDiscoveryProfile profile =
+        new ProcessDiscoveryProfile(1, 32, 32, 16_000, 128_000, 16_000, 8, 128, 512);
+    SourceGroupFixture fixture = sourceGroupFixture(4, profile);
+    String source = String.join("\n", java.util.stream.IntStream.rangeClosed(1, 140)
+        .mapToObj(line -> "source line " + line).toList()) + "\n";
+    ProcessDiscoveryRequest request = withAdditionalFixtureFiles(fixture.request(), List.of(
+        FrozenAnalysisCorpusDualMaterialSourceTest.text("src/main/java/example/Last.txt", source)));
+    ScriptedProvider ordinary = new ScriptedProvider("stop-after-source-group-packet");
+    CanonicalJsonCodec json = new CanonicalJsonCodec();
+    Map<String, JsonNode> requestBodies = new java.util.concurrent.ConcurrentHashMap<>();
+    StructuredModelProvider provider = outgoing -> {
+      JsonNode body = json.parseCanonical(outgoing.untrustedInputJson());
+      requestBodies.put(outgoing.taskKind(), body);
+      ObjectNode answer;
+      switch (outgoing.taskKind()) {
+        case "PROCESS_GLOBAL_ASSESSMENT" -> answer = crossShardGlobalAnswer(body);
+        case "PROCESS_CANDIDATE_MATERIAL" -> {
+          answer = JsonNodeFactory.instance.objectNode().put(
+              "candidateId", body.path("candidate").path("candidateId").asText());
+          answer.putArray("initialReadingRequests").addObject().put("requestId", "last-file")
+              .put("kind", "WHOLE_FILE").put("fileKey", "F2").put("purpose", "Inspect the frozen file");
+        }
+        case "PROCESS_BOUNDED_READING_CHECK" -> {
+          answer = JsonNodeFactory.instance.objectNode();
+          answer.putNull("name").putNull("purpose").putNull("scope");
+          answer.set("activityUses", body.path("candidate").path("activityUses"));
+          answer.set("contextActivityIds", body.path("candidate").path("contextActivityIds"));
+          answer.putArray("supplementaryRequests").addObject().put("requestId", "tail")
+              .put("kind", "FILE_RANGE").put("fileKey", "F2").put("startLine", 130)
+              .put("endLine", 131).put("purpose", "Read a bounded missing range");
+          answer.putArray("unresolvedQuestions");
+          answer.putArray("retainedReadingRecordIds").add("R1");
+          answer.putArray("selectionNotes");
+          answer.putArray("changedActivityDispositions");
+        }
+        default -> { return ordinary.generate(outgoing); }
+      }
+      return new StructuredModelResponse(json.encodeCanonical(answer),
+          new ModelRuntimeIdentityV1("scripted", "fixture", "none", "none"));
+    };
+    DefaultBusinessProcessDiscovery discovery = new DefaultBusinessProcessDiscovery(provider)
+        .withBoundedProcessReading();
+    var sample = discovery.discoverCatalogSample(request);
+    assertThatThrownBy(() -> discovery.reconstructSelectedPreview(sample, sample.candidateIds()))
+        .hasMessage("FIXTURE_STOP_AFTER_SOURCE_GROUP_PACKET");
+
+    assertThat(requestBodies).containsKeys("PROCESS_GLOBAL_ASSESSMENT",
+        "PROCESS_CANDIDATE_MATERIAL", "PROCESS_BOUNDED_READING_CHECK");
+    JsonNode selection = requestBodies.get("PROCESS_CANDIDATE_MATERIAL");
+    JsonNode check = requestBodies.get("PROCESS_BOUNDED_READING_CHECK");
+    assertThat(texts(selection, "investigationQuestions")).containsExactly("Which source is needed?");
+    assertThat(selection.path("allFiles").path("rows")).hasSize(2);
+    assertThat(selection.path("allFiles")).isEqualTo(check.path("allFiles"));
+    assertThat(selection.path("allSourceLocators")).isEqualTo(check.path("allSourceLocators"));
+    assertThat(selection.path("candidate").path("activityUses"))
+        .extracting(use -> use.path("activityId").asText())
+        .containsExactly("A1", "A8");
+    JsonNode checkedReading = check.path("readingRecords").get(0);
+    assertThat(checkedReading.path("preview").asBoolean()).isTrue();
+    assertThat(checkedReading.path("endLine").asInt()).isEqualTo(120);
+    JsonNode finalActivities = ordinary.processInput().path("readingPacket").path("reviewedActivities");
+    assertThat(finalActivities).hasSize(2);
+    assertThat(sourceGroupActivity(finalActivities, activityById(fixture, "activity:main-slice-000"))).isNotNull();
+    assertThat(sourceGroupActivity(finalActivities, activityById(fixture, "activity:same-title-b"))).isNotNull();
+    assertThat(ordinary.processInput().path("readingPacket").path("sourceExcerpts"))
+        .anySatisfy(excerpt -> assertThat(excerpt.path("snippet").asText()).contains("source line 130"));
+  }
+
+  @Test
+  void refusesOversizedGlobalAssessmentBeforeEvenTheOnlyCatalogPair() {
+    SourceGroupFixture fixture = sourceGroupFixture(4);
+    ProcessDiscoveryRequest request = withAdditionalFixtureFiles(fixture.request(), List.of(
+        FrozenAnalysisCorpusDualMaterialSourceTest.text("README.md", "x".repeat(70_000))));
+    AtomicInteger dispatches = new AtomicInteger();
+    DefaultBusinessProcessDiscovery discovery = new DefaultBusinessProcessDiscovery(outgoing -> {
+      dispatches.incrementAndGet();
+      throw new AssertionError("global size is known before first catalog call");
+    }).withBoundedProcessReading();
+
+    assertThatThrownBy(() -> discovery.discoverCatalogSample(request))
+        .hasMessageContaining("PROCESS_GLOBAL_ASSESSMENT_INPUT_CAPACITY_EXCEEDED");
+    assertThat(dispatches).hasValue(0);
+  }
+
+  @Test
+  void processCapacityPreparationUsesFrozenShardsWithoutStartingOrWriting() throws Exception {
+    ProcessDiscoveryProfile profile =
+        new ProcessDiscoveryProfile(1, 32, 32, 16_000, 128_000, 16_000, 8, 128, 512);
+    ProcessDiscoveryRequest request = sourceGroupFixture(4, profile).request();
+    AtomicInteger dispatches = new AtomicInteger();
+    var discovery = DefaultBusinessProcessDiscovery.forExecution(boundedExecution(outgoing -> {
+      dispatches.incrementAndGet();
+      throw new AssertionError("capacity preparation must not invoke a provider");
+    }, new ModelRuntimeIdentityV1("scripted", "fixture", "none", "none"))).withBoundedProcessReading();
+    var capacity = discovery.prepareCapacity(request);
+    assertThat(capacity.catalogShards()).isEqualTo(8);
+    assertThat(capacity.catalogStarts()).isEqualTo(18);
+    assertThat(capacity.globalStarts()).isEqualTo(1);
+    long maxCandidates = capacity.maximumCandidates();
+    assertThat(maxCandidates).isPositive();
+    assertThat(capacity.maximumPhysicalStarts()).isEqualTo(21 + 5 * maxCandidates);
+    assertThat(capacity.preDispatchRequests()).hasSize(19).allSatisfy(stage -> {
+      assertThat(stage.maximumInputBytes()).isPositive().isLessThanOrEqualTo(stage.inputLimitBytes());
+      assertThat(stage.reservedOutputBytes()).isPositive();
+    });
+    assertThat(dispatches).hasValue(0);
+    try (var contents = Files.list(temporaryDirectory)) {
+      assertThat(contents).isEmpty();
+    }
+
+    ProcessDiscoveryRequest oversized = withAdditionalFixtureFiles(
+        sourceGroupFixture(4).request(), List.of(
+            FrozenAnalysisCorpusDualMaterialSourceTest.text("README.md", "x".repeat(70_000))));
+    assertThatThrownBy(() -> discovery.prepareCapacity(oversized))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("PROCESS_GLOBAL_ASSESSMENT_INPUT_CAPACITY_EXCEEDED");
+    assertThat(dispatches).hasValue(0);
+    try (var contents = Files.list(temporaryDirectory)) {
+      assertThat(contents).isEmpty();
+    }
+  }
+
+  @Test
+  void processCapacityPreparationUsesTheSubscriptionPromptLimitSeparatelyFromProfileBytes() {
+    ProcessDiscoveryProfile profile =
+        new ProcessDiscoveryProfile(32, 32, 32, 16_000, 2_000_000, 16_000, 8, 128, 512);
+    int promptUnits = org.sourceanalysis.app.adapter.provider.CodexSubscriptionStructuredProvider
+        .providedMaterialsPromptUtf16Limit();
+    ProcessDiscoveryRequest request = withAdditionalFixtureFiles(
+        sourceGroupFixture(4, profile).request(), List.of(
+            FrozenAnalysisCorpusDualMaterialSourceTest.text("README.md", "x".repeat(promptUnits))));
+    StructuredModelProvider blocked = outgoing -> {
+      throw new AssertionError("capacity preparation must not invoke the provider");
+    };
+    var nonSubscription = new DefaultBusinessProcessDiscovery(blocked).withBoundedProcessReading();
+    assertThat(nonSubscription.prepareCapacity(request).preDispatchRequests()).anySatisfy(stage -> {
+      assertThat(stage.taskKind()).isEqualTo("PROCESS_GLOBAL_ASSESSMENT");
+      assertThat(stage.maximumPromptUtf16Units()).isGreaterThan(promptUnits);
+      assertThat(stage.promptLimitUtf16Units()).isNull();
+    });
+    var subscription = DefaultBusinessProcessDiscovery.forExecution(boundedExecution(blocked,
+        new ModelRuntimeIdentityV1("codex_subscription_fast", "gpt-6.1-terra", "high", "read-only")))
+        .withBoundedProcessReading();
+    assertThatThrownBy(() -> subscription.prepareCapacity(request))
+        .hasMessageContaining("PROCESS_GLOBAL_ASSESSMENT_INPUT_CAPACITY_EXCEEDED");
+  }
+
+  @Test
+  void boundedCurrentBatchReopensExactAssessmentAndRejectsAlteredSavedRequest() throws Exception {
+    SourceGroupFixture fixture = sourceGroupFixture(4);
+    ProcessDiscoveryRequest original = fixture.request();
+    CanonicalJsonCodec json = new CanonicalJsonCodec();
+    ScriptedProvider ordinary = new ScriptedProvider();
+    ModelRuntimeIdentityV1 runtime = new ModelRuntimeIdentityV1("scripted", "fixture", "none", "none");
+    StructuredModelProvider provider = outgoing -> "PROCESS_GLOBAL_ASSESSMENT".equals(outgoing.taskKind())
+        ? new StructuredModelResponse(json.encodeCanonical(crossShardGlobalAnswer(
+            json.parseCanonical(outgoing.untrustedInputJson()))), runtime) : ordinary.generate(outgoing);
+    var completed = DefaultBusinessProcessDiscovery.forExecution(boundedExecution(provider, runtime))
+        .withBoundedProcessReading().discoverCatalogSample(original);
+    var catalogStore = new PrivateModelJobResultStore(temporaryDirectory, SOURCE_GROUP_RUN, "process-catalog");
+    var savedCatalog = json.encodeCanonical(catalogStore.readCatalogInput("business-catalog").orElseThrow());
+    ProcessDiscoveryRequest reopening = new ProcessDiscoveryRequest(original.activities(),
+        original.codeReadingMaterials(), original.codeReadingMaterialCheckpoint(), original.profile(),
+        original.outputRunId(), original.sourceInventoryReference(), original.sourceTextReader(),
+        savedCatalog, original.focusQuestion());
+    DefaultBusinessProcessDiscovery fresh = DefaultBusinessProcessDiscovery.forExecution(boundedExecution(outgoing -> {
+      throw new AssertionError("saved assessment must reopen without any Provider");
+    }, runtime)).withBoundedProcessReading();
+    assertThat(fresh.discoverCatalogSample(reopening).candidateIds()).isEqualTo(completed.candidateIds());
+
+    var path = temporaryDirectory.resolve("model-jobs").resolve("e".repeat(64))
+        .resolve("process-global-assessment").resolve("process-global-assessment").resolve("decision-result.json");
+    ObjectNode saved = (ObjectNode) json.parseCanonical(org.sourceanalysis.app.artifact.ImmutableBytes.copyOf(Files.readAllBytes(path)));
+    ((ObjectNode) saved.path("input")).put("focusQuestion", "changed saved text only");
+    Files.write(path, json.encodeCanonical(saved).copyToByteArray());
+    assertThatThrownBy(() -> fresh.discoverCatalogSample(reopening))
+        .isInstanceOf(RuntimeException.class)
+        .hasMessageContaining("PROCESS_READING_SAVED_DECISION_DRIFT");
+  }
+
+  private ModelJobExecutionConfiguration boundedExecution(
+      StructuredModelProvider provider, ModelRuntimeIdentityV1 runtime) {
+    return new ModelJobExecutionConfiguration(1,
+        Map.of("pro", new ModelJobProviderBinding("pro", "fixture", 1, provider, runtime)),
+        Map.of("activity", List.of("pro"), "processGroup", List.of("pro"),
+            "repositorySummary", List.of("pro"), "report", List.of("pro")),
+        temporaryDirectory, SOURCE_GROUP_RUN);
+  }
+
+  private static ProcessDiscoveryRequest withAdditionalFixtureFiles(
+      ProcessDiscoveryRequest request, List<VerifiedSourceTextDocument> additional) {
+    List<VerifiedSourceTextDocument> frozenFiles = new ArrayList<>();
+    frozenFiles.add(FrozenAnalysisCorpusDualMaterialSourceTest.text(
+        "src/main/java/example/FrozenGroupSource.java", "class FrozenGroupSource {}\n"));
+    frozenFiles.addAll(additional);
+    return new ProcessDiscoveryRequest(request.activities(), request.codeReadingMaterials(),
+        request.codeReadingMaterialCheckpoint(), request.profile(), request.outputRunId(),
+        request.sourceInventoryReference(), ignored ->
+            FrozenAnalysisCorpusDualMaterialSourceTest.sourceTextSet(frozenFiles), null, null);
+  }
+
+  private static ObjectNode crossShardGlobalAnswer(JsonNode input) {
+    ObjectNode answer = JsonNodeFactory.instance.objectNode();
+    ObjectNode assessment = answer.putObject("systemAssessment").put("description", "Fixture assessment");
+    assessment.putArray("typeHypotheses");
+    assessment.putArray("businessHypotheses");
+    ObjectNode candidate = answer.putArray("candidateChanges").addObject()
+        .put("candidateLocalId", "cross-shard").put("name", "Cross-shard candidate")
+        .put("purpose", "Exercise unchanged references").put("scope", "fixture only");
+    ArrayNode uses = candidate.putArray("activityUses");
+    uses.addObject().put("activityId", "A1").put("role", "CORE").put("variant", "start");
+    uses.addObject().put("activityId", "A8").put("role", "SUPPORT").put("variant", "end");
+    candidate.putArray("contextActivityIds");
+    candidate.putArray("investigationQuestions").add("Which source is needed?");
+    ArrayNode old = answer.putArray("oldCandidateDecisions");
+    input.path("savedCatalogCandidates").forEach(previous -> old.addObject()
+        .put("candidateLocalId", previous.path("candidateLocalId").asText())
+        .put("disposition", "REPLACE").put("reason", "select exact fixture members")
+        .putArray("replacementCandidateLocalIds").add("cross-shard"));
+    ArrayNode dispositions = answer.putArray("changedActivityDispositions");
+    for (int ordinal = 2; ordinal < 8; ordinal++) {
+      dispositions.addObject().put("activityId", "A" + ordinal)
+          .put("disposition", "UNCLASSIFIED").put("reason", "unselected fixture activity");
+    }
+    return answer;
+  }
 
   @Test
   void rejectsMismatchedSavedAndReopenedSourceBasisBeforeCatalogProviderCall() {
@@ -200,6 +433,87 @@ class BusinessProcessDiscoveryTest {
   }
 
   @Test
+  void refusesAnOversizedGlobalCatalogBeforeDispatchingAnyCatalogShard() {
+    ProcessDiscoveryProfile profile =
+        new ProcessDiscoveryProfile(1, 32, 32, 1_000_000, 4_800, 4_800, 8, 1_024, 512);
+    SourceGroupFixture fixture = sourceGroupFixture(30, profile);
+    AtomicInteger dispatches = new AtomicInteger();
+    DefaultBusinessProcessDiscovery discovery =
+        new DefaultBusinessProcessDiscovery(
+            request -> {
+              dispatches.incrementAndGet();
+              throw new AssertionError("catalog dispatched before global capacity was proven");
+            });
+
+    assertThatThrownBy(() -> discovery.discoverCatalogSample(fixture.request()))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("PROCESS_CATALOG_MERGE_INPUT_CAPACITY_EXCEEDED");
+    assertThat(dispatches).hasValue(0);
+  }
+
+  @Test
+  void refusesCatalogWorkWhenOnlyTheFollowingSelectionCannotFit() {
+    AtomicInteger dispatches = new AtomicInteger();
+    StructuredModelProvider provider = request -> {
+      dispatches.incrementAndGet();
+      throw new AssertionError("selection capacity was checked after a shard dispatched");
+    };
+    var capacity = new ModelJobCapacityProfile(16_000, 0, 0, "UTF8_BYTE_ESTIMATE");
+    var identity = new ModelRuntimeIdentityV1("scripted", "fixture", "none", "none");
+    var binding = new ModelJobProviderBinding("pro", "fixture", 1, List.of(provider), identity, capacity);
+    var execution = new ModelJobExecutionConfiguration(1, Map.of("pro", binding),
+        Map.of("activity", List.of("pro"), "processGroup", List.of("pro"),
+            "repositorySummary", List.of("pro"), "report", List.of("pro")), temporaryDirectory,
+        AnalysisRunId.parse("analysis-run:" + "b".repeat(64)));
+    var profile = new ProcessDiscoveryProfile(1, 8, 16, 64_000, 128_000, 16_000, 4, 64, 4_000);
+
+    assertThatThrownBy(() -> DefaultBusinessProcessDiscovery.forExecution(execution)
+        .discoverCatalogSample(new ProcessDiscoveryRequest(activities(), materials(), profile)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("PROCESS_MATERIAL_SELECTION_INPUT_CAPACITY_EXCEEDED");
+    assertThat(dispatches).hasValue(0);
+  }
+
+  @Test
+  void reservesTheActualDraftAndHonorsTheExactSelectionInputBoundary() {
+    AtomicInteger dispatches = new AtomicInteger();
+    DefaultBusinessProcessDiscovery discovery = new DefaultBusinessProcessDiscovery(request -> {
+      dispatches.incrementAndGet();
+      throw new IllegalStateException("test stopped at first allowed dispatch");
+    });
+    assertThatThrownBy(() -> discovery.discoverCatalogSample(catalogBoundaryRequest(14_000)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("PROCESS_CATALOG_MERGE_REVIEW_INPUT_CAPACITY_EXCEEDED");
+    assertThatThrownBy(() -> discovery.discoverCatalogSample(catalogBoundaryRequest(16_550)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("PROCESS_MATERIAL_SELECTION_INPUT_CAPACITY_EXCEEDED");
+    assertThat(dispatches).hasValue(0);
+
+    assertThatThrownBy(() -> discovery.discoverCatalogSample(catalogBoundaryRequest(16_551)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage("test stopped at first allowed dispatch");
+    assertThat(dispatches).hasValue(1);
+  }
+
+  private static ProcessDiscoveryRequest catalogBoundaryRequest(int maximumInputBytes) {
+    ProcessDiscoveryProfile profile = new ProcessDiscoveryProfile(
+        1, 32, 32, 1_000_000, maximumInputBytes, 4_800, 8, 1_024, 512);
+    return sourceGroupFixture(30, profile).request();
+  }
+
+  @Test
+  void rejectsAnUnassignedMergedReferenceBeforeMaterialSelection() {
+    var provider = new ScriptedProvider("catalog-review-uses-unassigned-activity");
+    var profile = new ProcessDiscoveryProfile(1, 8, 16, 64_000, 128_000, 64_000, 4, 64, 4_000);
+
+    assertThatThrownBy(() -> new DefaultBusinessProcessDiscovery(provider)
+        .discoverCatalogSample(new ProcessDiscoveryRequest(activities(), materials(), profile)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage("PROCESS_CATALOG_ACTIVITY_REFERENCE_INVALID");
+    assertThat(provider.selectionInput()).isNull();
+  }
+
+  @Test
   void retainsAll418SourceGroupCardsAcrossCatalogShardsAndGlobalSelection() {
     ProcessDiscoveryProfile capacityProfile =
         new ProcessDiscoveryProfile(32, 32, 32, 1_000_000, 1_000_000, 1_000_000, 8, 1_024, 512);
@@ -210,6 +524,8 @@ class BusinessProcessDiscoveryTest {
 
     assertThat(provider.catalogShardInputs()).hasSize(14);
     JsonNode mergeCards = provider.catalogCards();
+    List<String> globalActivityIds = fixture.activities().stream()
+        .map(ReviewedActivity::activityId).sorted().toList();
     for (int index = 0; index < provider.catalogShardInputs().size(); index++) {
       JsonNode shardInput = provider.catalogShardInputs().get(index);
       assertThat(shardInput.path("catalogPageIndex").asInt()).isEqualTo(index + 1);
@@ -221,8 +537,16 @@ class BusinessProcessDiscoveryTest {
                 JsonNode group = card.path("sourceGroup");
                 assertThat(group.isObject()).isTrue();
                 assertThat(group.path("packetEntries")).isNotEmpty();
-                assertThat(group)
-                    .isEqualTo(sourceGroupFor(mergeCards, card.path("activityId").asText()));
+                int ordinal = globalActivityIds.indexOf(card.path("activityId").asText()) + 1;
+                JsonNode matching = findById(mergeCards, "activityId", "A" + ordinal);
+                assertThat(matching.path("name")).isEqualTo(card.path("name"));
+                assertThat(matching.path("businessPurpose")).isEqualTo(card.path("businessPurpose"));
+                assertThat(matching.path("sourceGroup"))
+                    .isEqualTo(JsonNodeFactory.instance.objectNode()
+                        .setAll(Map.of("packetKey", group.path("packetKey"),
+                            "groupPosition", group.path("groupPosition"),
+                            "groupSize", group.path("groupSize"))));
+                assertThat(matching.has("activitySteps")).isFalse();
               });
     }
 
@@ -231,19 +555,26 @@ class BusinessProcessDiscoveryTest {
     assertThat(provider.catalogInput().path("catalogPageIndex").isMissingNode()).isTrue();
     assertThat(provider.catalogInput().path("catalogPageCount").isMissingNode()).isTrue();
     assertThat(selection.path("activityIndexCards")).hasSize(418);
+    List<String> localActivityIds = java.util.stream.IntStream.rangeClosed(1, 418)
+        .mapToObj(ordinal -> "A" + ordinal).toList();
     assertThat(selection.path("activityIndexCards"))
         .extracting(card -> card.path("activityId").asText())
-        .containsExactlyElementsOf(
-            fixture.activities().stream().map(ReviewedActivity::activityId).sorted().toList());
+        .containsExactlyElementsOf(localActivityIds);
     assertThat(selection.path("savedActivityDispositions")).hasSize(418);
     assertThat(selection.path("savedActivityDispositions"))
         .extracting(disposition -> disposition.path("activityId").asText())
-        .containsExactlyElementsOf(
-            fixture.activities().stream().map(ReviewedActivity::activityId).sorted().toList());
+        .containsExactlyElementsOf(localActivityIds);
     assertThat(selection.path("catalogPageIndex").isMissingNode()).isTrue();
     assertThat(selection.path("catalogPageCount").isMissingNode()).isTrue();
-    assertStep05SourceGroups(mergeCards, fixture);
-    assertStep05SourceGroups(selection.path("activityIndexCards"), fixture);
+    assertThat(selection.path("activityIndexCards")).allSatisfy(card -> {
+      JsonNode matching = findById(mergeCards, "activityId", card.path("activityId").asText());
+      assertThat(card.path("sourceGroup")).isEqualTo(matching.path("sourceGroup"));
+      assertThat(card.path("sourceRefs").isArray()).isTrue();
+    });
+    assertThat(provider.catalogInput().path("reviewedShardCatalogs")).hasSize(14);
+    assertThat(provider.catalogInput().path("reviewedShardCatalogs")).allSatisfy(shard ->
+        assertThat(shard.path("activityDispositions")).allSatisfy(disposition ->
+            assertThat(localActivityIds).contains(disposition.path("activityId").asText())));
 
     List<String> shardedActivityIds =
         provider.catalogShardInputs().stream()
@@ -1530,6 +1861,9 @@ class BusinessProcessDiscoveryTest {
           ArrayNode dispositions = (ArrayNode) response.path("activityDispositions");
           dispositions.remove(dispositions.size() - 1);
           dispositions.add(dispositions.get(0).deepCopy());
+        } else if ("catalog-review-uses-unassigned-activity".equals(conflictingCatalogDisposition)
+            && "BUSINESS_CATALOG_MERGE_REVIEW".equals(request.taskKind())) {
+          ((ObjectNode) response.path("activityDispositions").get(0)).put("activityId", "A999");
         }
       } else if (DefaultBusinessProcessDiscovery.MATERIAL_SELECTION.equals(request.taskKind())) {
         selectionInput = input;
@@ -1675,9 +2009,13 @@ class BusinessProcessDiscoveryTest {
                 change.put("candidateLocalId", oldLocalId + "-reading");
                 change.put("name", candidate.path("name").asText());
                 change.put("purpose", candidate.path("purpose").asText());
-                change.put("scope", candidate.path("scope").asText());
+                change.put("scope", candidate.path("scope").asText(candidate.path("purpose").asText()));
                 change.set("activityUses", candidate.path("activityUses").deepCopy());
-                change.set("contextActivityIds", candidate.path("contextActivityIds").deepCopy());
+                if (candidate.has("contextActivityIds")) {
+                  change.set("contextActivityIds", candidate.path("contextActivityIds").deepCopy());
+                } else {
+                  change.putArray("contextActivityIds");
+                }
                 change.putArray("investigationQuestions");
                 ArrayNode initialRequests = change.putArray("initialReadingRequests");
                 candidate

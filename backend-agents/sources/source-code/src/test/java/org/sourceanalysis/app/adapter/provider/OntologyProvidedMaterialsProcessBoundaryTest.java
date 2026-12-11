@@ -3,10 +3,16 @@ package org.sourceanalysis.app.adapter.provider;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.sourceanalysis.app.artifact.ImmutableBytes;
@@ -19,6 +25,155 @@ class OntologyProvidedMaterialsProcessBoundaryTest {
       ImmutableBytes.copyOf("{\"type\":\"object\"}".getBytes(StandardCharsets.UTF_8));
 
   @TempDir Path temporaryDirectory;
+
+  @Test
+  void boundsEachSuccessfulPrivateStreamToItsHeadAndTailAndMarksTheRetainedDigest()
+      throws Exception {
+    byte[] stdout =
+        ("STDOUT_HEAD_雪\n" + "s".repeat(1_100_000) + "\nSTDOUT_TAIL_雪")
+            .getBytes(StandardCharsets.UTF_8);
+    byte[] stderr =
+        ("STDERR_HEAD_雪\n" + "e".repeat(1_100_000) + "\nSTDERR_TAIL_雪")
+            .getBytes(StandardCharsets.UTF_8);
+    Path stdoutFixture = temporaryDirectory.resolve("stdout-fixture");
+    Path stderrFixture = temporaryDirectory.resolve("stderr-fixture");
+    Files.write(stdoutFixture, stdout);
+    Files.write(stderrFixture, stderr);
+    Path executable =
+        writeScript(
+            "fake-codex-large-success-streams",
+            """
+            set -eu
+            output=""
+            while [ "$#" -gt 0 ]; do
+              if [ "$1" = "--output-last-message" ]; then
+                output="$2"
+                shift 2
+              else
+                shift
+              fi
+            done
+            cat >/dev/null
+            printf '{"answer":"ok"}' > "$output"
+            cat %s
+            cat %s >&2
+            """.formatted(shellQuote(stdoutFixture), shellQuote(stderrFixture)));
+    List<Object> records = new ArrayList<>();
+
+    ImmutableBytes response =
+        ProcessCodexSubscriptionCommandTest.observingCommand(records::add)
+            .execute(profile(executable), "bounded observation prompt", SCHEMA);
+
+    assertThat(new String(response.copyToByteArray(), StandardCharsets.UTF_8))
+        .isEqualTo("{\"answer\":\"ok\"}");
+    assertThat(records).hasSize(2);
+    ObjectNode outcome = ProcessCodexSubscriptionCommandTest.observation(records.get(1));
+    assertRetainedHeadAndTail(outcome.path("details").path("stdout"), stdout);
+    assertRetainedHeadAndTail(outcome.path("details").path("stderr"), stderr);
+  }
+
+  @Test
+  void keepsActualPartialResponseIdentitySeparateFromBothFailureDiagnosticStreams()
+      throws Exception {
+    String partial = "{\"partial\":true,\"marker\":\"ACTUAL_RAW\"}";
+    Path executable =
+        writeScript(
+            "fake-codex-observed-partial",
+            """
+            set -eu
+            output=""
+            while [ "$#" -gt 0 ]; do
+              if [ "$1" = "--output-last-message" ]; then output="$2"; shift 2; else shift; fi
+            done
+            cat >/dev/null
+            printf '{"partial":true,"marker":"ACTUAL_RAW"}' > "$output"
+            printf 'STDOUT_PRIVATE'
+            printf 'STDERR_PRIVATE' >&2
+            exit 19
+            """);
+    List<Object> records = new ArrayList<>();
+
+    Throwable thrown =
+        catchThrowable(
+            () ->
+                ProcessCodexSubscriptionCommandTest.observingCommand(records::add)
+                    .execute(profile(executable), "partial observation prompt", SCHEMA));
+
+    assertThat(thrown).isInstanceOf(StructuredModelProviderFailure.class);
+    StructuredModelProviderFailure failure = (StructuredModelProviderFailure) thrown;
+    assertThat(failure.reasonCode()).isEqualTo("UNKNOWN");
+    assertThat(failure.rawResponse())
+        .hasValue(ImmutableBytes.copyOf(partial.getBytes(StandardCharsets.UTF_8)));
+    assertThat(records).hasSize(2);
+    ObjectNode outcome =
+        ProcessCodexSubscriptionCommandTest.observation(records.get(1)).withObject("/details");
+    assertThat(outcome.path("response").path("present").asBoolean()).isTrue();
+    assertThat(outcome.path("response").path("sha256").asText())
+        .isEqualTo(
+            ProcessCodexSubscriptionCommandTest.sha256(partial.getBytes(StandardCharsets.UTF_8)));
+    assertThat(ProcessCodexSubscriptionCommandTest.decodedStream(outcome.path("stdout")))
+        .isEqualTo("STDOUT_PRIVATE");
+    assertThat(ProcessCodexSubscriptionCommandTest.decodedStream(outcome.path("stderr")))
+        .isEqualTo("STDERR_PRIVATE");
+  }
+
+  @Test
+  void doesNotClaimAFullResponseDigestBeyondTheExistingRawCaptureLimit() throws Exception {
+    byte[] response = new byte[(int) StructuredModelRawCapture.RETENTION_LIMIT_BYTES + 1];
+    Arrays.fill(response, (byte) 'x');
+    response[0] = '"';
+    response[response.length - 1] = '"';
+    Path responseFixture = temporaryDirectory.resolve("response-beyond-capture-limit");
+    Files.write(responseFixture, response);
+    Path executable =
+        writeScript(
+            "fake-codex-response-beyond-capture-limit",
+            """
+            set -eu
+            output=""
+            while [ "$#" -gt 0 ]; do
+              if [ "$1" = "--output-last-message" ]; then output="$2"; shift 2; else shift; fi
+            done
+            cat >/dev/null
+            cp %s "$output"
+            """.formatted(shellQuote(responseFixture)));
+    List<Object> records = new ArrayList<>();
+
+    ImmutableBytes actual =
+        ProcessCodexSubscriptionCommandTest.observingCommand(records::add)
+            .execute(profile(executable), "large response observation", SCHEMA);
+
+    assertThat(actual.copyToByteArray()).containsExactly(response);
+    assertThat(records).hasSize(2);
+    JsonNode responseObservation =
+        ProcessCodexSubscriptionCommandTest.observation(records.get(1))
+            .path("details")
+            .path("response");
+    assertThat(responseObservation.path("present").asBoolean()).isTrue();
+    assertThat(responseObservation.path("actualBytes").asLong()).isEqualTo(response.length);
+    assertThat(responseObservation.path("sha256").isNull()).isTrue();
+    assertThat(responseObservation.path("sha256Scope").asText()).isEqualTo("UNAVAILABLE");
+  }
+
+  private static void assertRetainedHeadAndTail(JsonNode stream, byte[] full) throws Exception {
+    byte[] retained = Base64.getDecoder().decode(stream.path("capturedUtf8Base64").asText());
+    int headBytes = stream.path("headBytes").asInt();
+    int tailBytes = stream.path("tailBytes").asInt();
+    assertThat(stream.path("actualBytes").asLong()).isEqualTo(full.length);
+    assertThat(stream.path("retainedBytes").asLong()).isEqualTo(retained.length);
+    assertThat(stream.path("truncated").asBoolean()).isTrue();
+    assertThat(headBytes).isEqualTo(512 * 1_024);
+    assertThat(tailBytes).isEqualTo(512 * 1_024);
+    assertThat(stream.path("tailOffset").asLong()).isEqualTo(full.length - tailBytes);
+    assertThat(retained.length).isLessThanOrEqualTo(1_048_576 + 64);
+    assertThat(Arrays.copyOfRange(retained, 0, headBytes))
+        .containsExactly(Arrays.copyOfRange(full, 0, headBytes));
+    assertThat(Arrays.copyOfRange(retained, retained.length - tailBytes, retained.length))
+        .containsExactly(Arrays.copyOfRange(full, full.length - tailBytes, full.length));
+    assertThat(stream.path("sha256Scope").asText()).isEqualTo("RETAINED");
+    assertThat(stream.path("sha256").asText())
+        .isEqualTo(ProcessCodexSubscriptionCommandTest.sha256(retained));
+  }
 
   @Test
   void rejectsAnOversizedUtf16PromptBeforeStartingProvidedMaterialsProcess() throws Exception {
@@ -36,7 +191,7 @@ class OntologyProvidedMaterialsProcessBoundaryTest {
 
     assertThat(thrown).isInstanceOf(StructuredModelProviderFailure.class);
     StructuredModelProviderFailure failure = (StructuredModelProviderFailure) thrown;
-    assertThat(failure.reasonCode()).isEqualTo("UNKNOWN");
+    assertThat(failure.reasonCode()).isEqualTo("INPUT_CAPACITY_EXCEEDED");
     assertThat(failure.requestStarted()).isFalse();
     assertThat(failure.requestEnded()).isFalse();
     assertThat(failure.getMessage())

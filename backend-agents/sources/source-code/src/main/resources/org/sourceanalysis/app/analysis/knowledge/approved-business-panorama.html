@@ -1,0 +1,245 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src blob:"><title>业务本体全景 · 汇报版</title><style>:root{color-scheme:light;--ink:#183b40;--muted:#597277;--green:#146a60;--line:#dde8e6;--paper:#fff;--wash:#f3f7f6;--accent:#e4f2ec;--gold:#8a5a22}*{box-sizing:border-box}body{margin:0;background:var(--wash);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-size:15px;line-height:1.65}button,input,summary{font:inherit}button,summary,a{cursor:pointer}button{background:#fff;border:1px solid var(--line);border-radius:7px;padding:7px 13px;color:var(--ink)}button:hover{background:var(--accent);border-color:#b1cfc2}button.active{background:var(--green);color:white;border-color:var(--green)}a{color:inherit}.top{display:flex;align-items:center;gap:24px;padding:18px 32px;background:var(--ink);color:#fff}.brand{font-size:21px;font-weight:650;text-decoration:none;white-space:nowrap}.brand span{display:inline-block;font-size:10px;letter-spacing:2px;margin-left:20px;color:#b8d0cc}.top-note{font-size:13px;color:#bed0d0;flex:1}.top button{background:transparent;border-color:#5c797a;color:white;font-size:13px}.shell{display:grid;grid-template-columns:230px minmax(0,1fr);max-width:1920px;margin:auto}.sidebar{padding:28px 18px;background:#eaf1ee;min-width:0}.sidebar h2{font-size:19px;margin:0 10px 20px}.eyebrow{font-size:11px;letter-spacing:2px;color:var(--green);margin:0 0 8px;text-transform:uppercase}.sidebar .eyebrow{margin-left:10px}#scenarios{display:grid;gap:7px}.side-link{width:100%;text-align:left;border:0;background:transparent;padding:11px 12px;line-height:1.5;font-size:14px;border-radius:8px}.side-link.active{color:#fff;background:var(--green)}.scope-menu{margin-top:20px;border-top:1px solid #ceded6;padding-top:15px}.scope-menu summary{padding:7px 10px;font-size:14px;color:var(--muted)}#scopes .side-link{font-size:13px;padding:7px 12px}.side-foot{font-size:12px;color:var(--muted);margin:30px 10px 0}main{padding:32px;min-width:0}.page-heading{display:flex;justify-content:space-between;gap:25px;margin-bottom:22px}.page-heading h1{font-size:30px;font-weight:650;margin:0;letter-spacing:-.6px}.page-heading p:not(.eyebrow){color:var(--muted);margin:7px 0 0}#summary{display:flex;align-items:center;gap:22px;text-align:right;flex-wrap:wrap}#summary span{font-size:12px;color:var(--muted)}#summary b{display:block;font-size:25px;color:var(--ink);line-height:1.3}.toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.toolbar label{display:flex;align-items:center;gap:10px;flex:1;font-size:13px;color:var(--muted)}.toolbar input{border:1px solid var(--line);border-radius:7px;background:white;padding:10px 13px;min-width:180px;width:min(100%,420px);color:var(--ink)}.toolbar button{font-size:13px}.tabs{display:flex;gap:5px;margin:20px 0;flex-wrap:wrap}.tabs button{font-size:13px;border:0;background:transparent;padding:8px 11px;border-radius:6px}.tabs button.active{background:var(--ink);color:white}.story{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:22px}.step{position:relative;background:#e9f2ed;border-radius:9px;padding:17px 18px;border-top:3px solid #80ae9b}.step strong{display:block;font-size:14px}.step .step-n{display:block;font-size:11px;letter-spacing:2px;color:var(--green);margin-bottom:6px}.step p{font-size:12px;margin:6px 0 0;color:var(--muted)}.step button{padding:3px 8px;margin-top:10px;background:transparent;font-size:12px;border-color:#bad0c4}.workspace{display:grid;grid-template-columns:minmax(0,1fr) 390px;gap:18px;align-items:start}.canvas-panel,.directory,.detail{background:white;border:1px solid var(--line);border-radius:12px;min-width:0}.canvas-panel{overflow:hidden}.panel-heading{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:17px 20px;border-bottom:1px solid var(--line)}.panel-heading h2{font-size:16px;margin:0;font-weight:600}.panel-heading span{font-size:12px;color:var(--muted)}#graph{height:600px;min-height:360px}.graph-help{font-size:12px;color:var(--muted);padding:8px 20px;margin:0;background:#f9fbfa}.detail{max-height:720px;overflow:auto;padding:23px}.detail .type{font-size:11px;letter-spacing:1px;color:var(--green)}.detail h2{font-size:23px;line-height:1.45;margin:7px 0 12px}.detail h3{font-size:13px;margin:24px 0 9px;color:var(--green)}.detail p{margin:8px 0;font-size:14px;overflow-wrap:anywhere}.meaning{font-size:14px}.endpoint{display:flex;gap:7px;align-items:center;flex-wrap:wrap;background:var(--accent);padding:12px;border-radius:7px;margin:14px 0}.endpoint button,.ref-button{border:0;padding:2px 4px;background:transparent;font-size:13px;color:var(--green);text-align:left}.field-path{margin:8px 0;padding:10px 12px;background:#f4f7f7;border-radius:6px;overflow-wrap:anywhere;font-size:12px}.field-path code{font-size:12px;white-space:normal}.field-path small{display:block;color:var(--muted);margin-top:4px}.detail ul{padding-left:19px;margin:8px 0}.detail li{font-size:13px;margin:8px 0;overflow-wrap:anywhere}.formula{font-family:inherit;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff5df;border-radius:7px;padding:14px;color:#6b4c19}.props{width:100%;border-collapse:collapse;font-size:12px}.props th,.props td{vertical-align:top;text-align:left;padding:9px 5px;border-bottom:1px solid #e9efec;overflow-wrap:anywhere}.props th{color:var(--muted);font-weight:400;min-width:80px}.props td button{font:inherit;padding:0;border:0;background:transparent;color:var(--green);text-align:left}.meta-row{font-size:12px;display:grid;grid-template-columns:65px minmax(0,1fr);margin:7px 0}.meta-row span:first-child{color:var(--muted)}.directory{margin-top:20px}.directory #list{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));padding:10px;gap:5px;max-height:900px;overflow:auto}.directory button{display:block;text-align:left;padding:13px;border:0;border-radius:7px;min-width:0;background:white}.directory button:hover{background:#eff6f2}.directory button.selected{background:var(--accent);box-shadow:inset 3px 0 var(--green)}.directory strong{display:block;font-size:14px}.directory small{display:block;color:var(--muted);font-size:12px;margin-top:4px;line-height:1.6}.directory .label{font-size:10px;color:var(--green);letter-spacing:1px;margin-bottom:4px}footer{margin:25px 0 5px;font-size:12px;color:var(--muted)}:focus-visible{outline:2px solid #2c7b6c;outline-offset:3px}[hidden]{display:none!important}.empty{padding:20px;color:var(--muted)}@media(min-width:1650px){.workspace{grid-template-columns:minmax(0,1fr) 440px}#graph{height:690px}}@media(max-width:1200px){main{padding:24px}.workspace{grid-template-columns:1fr}.detail{max-height:none}.directory #list{max-height:650px}.page-heading{display:block}#summary{justify-content:flex-start;text-align:left;margin-top:18px}#summary b{font-size:21px}#graph{height:550px}}@media(max-width:780px){.top{padding:15px 20px}.brand span,.top-note{display:none}.top{justify-content:space-between}.shell{display:block}.sidebar{padding:15px 20px}.sidebar h2,.sidebar .eyebrow,.side-foot{display:none}#scenarios{display:flex;overflow:auto;gap:4px}.side-link{width:auto;flex-shrink:0;padding:8px 12px;font-size:12px}.scope-menu{margin-top:9px;padding-top:5px}#scopes{max-height:220px;overflow:auto}.scope-menu .side-link{width:100%}main{padding:20px 14px}.page-heading h1{font-size:25px}#summary{gap:20px}.toolbar label{flex-basis:100%}.toolbar input{width:100%}.toolbar button{flex:1;font-size:12px}.story{grid-template-columns:1fr 1fr}.step{padding:13px}.workspace{gap:14px}.detail{padding:18px}#graph{height:470px}.directory #list{grid-template-columns:1fr}.brand{font-size:19px}.top button{font-size:11px}.tabs{gap:2px}.tabs button{font-size:12px;padding:7px 9px}}@media(max-width:440px){.story{grid-template-columns:1fr}.step p{font-size:13px}#graph{height:420px}}@media print{.top{background:white;color:#183b40}.top-note,.top button,.sidebar,.toolbar,.tabs,.canvas-panel,.graph-help{display:none}.shell{display:block}main{padding:0}.workspace{display:block}.detail{max-height:none;border:0}.directory #list{display:block;max-height:none;overflow:visible}.directory button{break-inside:avoid}.directory{border:0}.story{display:block}.step{break-inside:avoid;margin:10px 0}.page-heading h1{font-size:24px}}
+/* Wide graph first; the selected business card follows at reading size. */
+.workspace{grid-template-columns:minmax(0,1fr)}.detail{max-height:none}.detail .props{max-width:1100px}.detail .field-path{max-width:1000px}.detail .meaning{max-width:1100px}.detail .endpoint{width:fit-content}.detail .meta-row{max-width:1000px}
+@media(min-width:1650px){.workspace{grid-template-columns:minmax(0,1fr) 440px}.detail{max-height:860px}}
+#graph svg{touch-action:none;user-select:none}#graph .edge,#graph .node{cursor:pointer}#graph .node:hover rect,#graph .node.selected rect{stroke:#146a60;stroke-width:2.5;fill:#dff1e7}#graph .edge:hover path:first-of-type,#graph .edge.selected path:first-of-type{stroke:#146a60;stroke-width:2.5}
+@media print{.canvas-panel{display:block;break-inside:avoid}#graph{height:500px}.graph-help{display:block}.detail{break-before:auto}}
+/* Direct view switching and visible record details on every viewport. */
+#overview{margin-bottom:8px}#graph-tools{display:flex;align-items:center;gap:8px}#zoom-label{min-width:46px;font-size:12px;color:var(--muted);text-align:center}.tabs button span{font-size:11px;opacity:.7;margin-left:4px}.directory{margin-top:0}.directory #list{max-height:none;overflow:visible}.formula-preview{color:var(--gold)!important;background:#fff7e7;padding:7px;border-radius:4px}.workspace{display:block!important}
+#record-dialog{padding:0;border:1px solid var(--line);border-radius:12px;width:min(880px,calc(100vw - 32px));max-height:calc(100dvh - 40px);color:var(--ink);box-shadow:0 20px 80px #163e4160;overflow:auto}#record-dialog::backdrop{background:#14393e7a}.dialog-bar{position:sticky;top:0;z-index:1;display:flex;justify-content:space-between;align-items:center;background:#eff6f2;border-bottom:1px solid var(--line);padding:11px 20px;margin:0}.dialog-bar span{font-size:13px;color:var(--green)}#record-dialog .detail{border:0;border-radius:0;max-height:none;padding:24px 30px;overflow:visible}#record-dialog .props{font-size:14px}#record-dialog .detail p,#record-dialog .detail li{font-size:14px}#record-dialog .detail h3{font-size:15px}#graph .node:focus rect,#graph .edge:focus path:first-of-type{stroke:#146a60;stroke-width:3}.sidebar{align-self:start}.sidebar #overview.active{background:var(--green);color:#fff}
+@media(max-width:780px){#overview{display:block;width:100%;text-align:left}#graph-tools{width:100%}#record-dialog .detail{padding:18px}#record-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}.tabs{scroll-margin-top:12px}}
+@media print{#record-dialog[open]{position:static;max-height:none;width:100%;box-shadow:none;overflow:visible}.dialog-bar{display:none}body:has(#record-dialog[open]) .canvas-panel,body:has(#record-dialog[open]) .directory{display:none}#graph-tools{display:none}}
+#graph-view[hidden],#catalog-view[hidden],#story[hidden],#graph-tools[hidden]{display:none!important}
+@media(min-width:781px){.sidebar{position:sticky;top:0;max-height:100vh;overflow:auto}}
+.business-context{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:0 0 20px}.context-card{background:#eaf3ed;border-radius:8px;padding:13px;min-width:0}.context-card h3{font-size:13px;line-height:1.5;color:var(--green);margin:0 0 8px}.context-card .ref-button{display:block;font-size:12px;margin:4px 0;padding:0;line-height:1.5}.context-more{border:0;background:transparent;color:var(--green);padding:5px 0 0;font-size:12px}.context-card.selected{box-shadow:inset 0 0 0 2px #80ae9b}.context-empty{color:#81918b}.context-name{font-size:13px}.edition{font-size:12px;color:#c8ddd5}
+@media(max-width:780px){.business-context{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}.context-card{padding:10px}.context-card h3{font-size:12px}.edition{font-size:11px}}
+.context-reference{display:block;font-size:10px;color:var(--muted);margin-top:-3px}
+#graph .edge-hit{cursor:pointer}#graph .edge-hit:hover path:first-of-type,#graph .edge-hit.selected path:first-of-type{stroke:#146a60;stroke-width:2.5}#graph .edge:hover text,#graph .edge.selected text{fill:#146a60;font-weight:600}
+.relation-facets{display:flex;flex-wrap:wrap;gap:5px;padding:11px 17px;border-bottom:1px solid var(--line);background:#fbfcfb}.relation-facets button{font-size:12px;padding:5px 9px;display:flex;align-items:center;gap:5px}.relation-facets i{display:inline-block;width:8px;height:8px;border-radius:50%}.relation-facets button.active{background:#e5f1eb;color:var(--ink);border-color:#6d9c87}.relation-badges{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.relation-badges span{border:1px solid;padding:2px 8px;font-size:12px;border-radius:20px}.reference-direction{background:#f2f4f4}.content-section{padding:12px 15px;margin:10px 0;border:1px solid #d8e7de;border-radius:8px;background:#fbfdfb}.content-section summary{color:var(--green);font-size:15px;font-weight:600}.content-section summary small{display:inline-block;color:var(--muted);font-weight:400;margin-left:9px;font-size:12px}.content-section[open] summary{margin-bottom:12px}.content-identity{font-size:12px!important;color:var(--muted)}.content-links{font-size:12px;margin:12px 0}.props td small{display:block;color:var(--muted);font-size:11px;margin-top:3px}.detail .props code{overflow-wrap:anywhere;word-break:break-word}#graph{overflow:hidden}
+</style></head><body>
+<header class="top"><a class="brand" href="#home">业务本体<span>BUSINESS ONTOLOGY</span></a><div class="top-note">业务逻辑与数据联系</div><span class="edition">离线汇报版</span></header>
+<div class="shell"><aside class="sidebar"><p class="eyebrow">业务导航</p><h2>从业务出发</h2><button id="overview" class="side-link active">00　全景 · 全部业务</button><div id="scenarios"></div><details class="scope-menu"><summary>全部来源范围</summary><div id="scopes"></div></details><div class="side-foot">单文件 · 离线浏览<br>点击对象看属性，点击连线看关系。</div></aside>
+<main><div class="page-heading"><div><p class="eyebrow">业务知识图谱</p><h1 id="heading">业务全景</h1><p id="intro">理解业务由谁参与、如何衔接，以及条件和结果。</p></div><div id="summary"></div></div>
+<div class="toolbar"><label>查找<input id="search" type="search" placeholder="对象、字段、动作或指标" autocomplete="off"></label><div id="graph-tools"><button id="fit">适应画布</button><button id="zoom-in">放大</button><button id="zoom-out">缩小</button><output id="zoom-label" aria-live="polite">100%</output></div></div>
+<nav class="tabs" aria-label="内容类别" id="tabs"></nav>
+<section id="business-context" class="business-context" aria-label="当前业务的人财仓物事"></section>
+<section id="story" class="story"></section>
+<div id="graph-view" class="workspace"><section class="canvas-panel"><div class="panel-heading"><h2>业务联系图</h2><span id="graph-count"></span></div><nav id="relation-facets" class="relation-facets" aria-label="关系类型"></nav><div id="graph" role="img" aria-label="业务对象与关系交互图"></div><p class="graph-help">点击对象或连线查看原字段、条件、明细、出处和模型意见。只有两端完整的关系进入图，缺端点关系保留在目录。未声明的业务角色与关系类别不推断；相关记录不表示归属。可拖动、缩放。</p></section></div>
+<section id="catalog-view" class="directory" hidden><div class="panel-heading"><h2 id="list-title">业务目录</h2><span id="list-count" aria-live="polite"></span></div><div id="list"></div></section>
+<dialog id="record-dialog" aria-labelledby="record-title"><form method="dialog" class="dialog-bar"><span>业务详情</span><button id="close-detail" autofocus>关闭 ×</button></form><div id="detail" class="detail"></div></dialog>
+<footer>本次原始记录、条件、明细和意见按保存值展示。未知、缺项和原采用状态保留；出处编号只在其原任务及记录上下文解释。</footer>
+</main></div><script id="share-data" type="application/json">/*__DATA__*/</script><script>const selectReadingGraph=function selectReadingGraph(g, byId, groups, facet) {
+ const resourceIds=new Set([...(groups.goods||[]),...(groups.warehouses||[])].map(id=>g.nodeMappings?.[id]||byId.get(id)?.contentParent||id));
+ const observationView=(g.coreNodeRefs||[]).some(id=>byId.get(id)?.kind!=='objects'||['VIEW_ANCHOR','OBSERVATION'].includes(g.nodeRoles?.[id]));
+ const edges=g.edges.filter(e=>facet==='business'?observationView||e.kind==='binding'||e.relationFacet!=='observation'||resourceIds.has(e.from)||resourceIds.has(e.to):!facet||e.relationFacet===facet||e.facets?.includes(facet));
+ let ids=new Set(facet&&facet!=='business'?edges.flatMap(e=>[e.from,e.to]):g.nodeRefs);
+ if(facet==='business'){
+  const connected=new Set(g.coreNodeRefs);
+  for(let more=true;more;){more=false;for(const e of edges)if(connected.has(e.from)!==connected.has(e.to)){connected.add(e.from);connected.add(e.to);more=true;}}
+  ids=new Set([...ids].filter(id=>connected.has(id)));
+ }
+ return {nodes:[...new Set([...(g.coreNodeRefs||[]),...ids])].filter(id=>ids.has(id)).map(id=>byId.get(id)).filter(Boolean),edges:edges.filter(e=>ids.has(e.from)&&ids.has(e.to)),nodeRoles:g.nodeRoles||{},nodeLabels:g.nodeLabels||{}};
+};
+const relationReading=function relationReading(relation, graph, byId, edgeId='') {
+ const edges=graph.edges.filter(e=>e.kind==='links'&&e.recordRef===relation.id);
+ const selected=edges.find(e=>e.id===edgeId),edge=selected||edges[0];
+ const endpoints=relation.relationFacet==='business-handoff'&&relation.flowFrom&&relation.flowTo?[relation.flowFrom,relation.flowTo]:[relation.from,relation.to];
+ const displayEndpoints=edge?[edge.from,edge.to]:endpoints.map(id=>graph.nodeMappings?.[id]||byId.get(id)?.contentParent||id);
+ const contentIds=[...new Set([relation.from,...(relation.intermediateRefs||[]),...(edge?.intermediateRefs||[]),relation.to])];
+ return {displayEndpoints,recordEndpoints:[relation.from,relation.to],role:selected?.role||relation.role,fields:selected?.fieldConnections||relation.connections||[],contents:contentIds.map(id=>byId.get(id)).filter(r=>r?.contentParent)};
+};
+(()=>{'use strict';
+ const data=JSON.parse(document.getElementById('share-data').textContent);
+ const byId=new Map(data.records.map(r=>[r.id,r]));
+ const labels={objects:'业务本体',contents:'单据与资料内容',observations:'统计与观察',supporting:'支持资料',unclassified:'未分类对象',identities:'身份说明',properties:'属性',links:'关系',actions:'动作',rules:'规则',measures:'基础量',metrics:'指标',dimensions:'维度',effects:'业务影响',processes:'业务过程'};
+ const facetLabels={'business-handoff':'业务承接','field-reference':'字段引用','person-role':'人员与往来方','action-result':'动作与结果',condition:'审核与办理条件',observation:'观察与统计',content:'单据内容'};
+ const facetColors={'business-handoff':'#176c5b','field-reference':'#7d9c9b','person-role':'#7261a8','action-result':'#b06632',condition:'#a25763',observation:'#b38a35',content:'#7d9c9b'};
+ const $=id=>document.getElementById(id),arr=x=>Array.isArray(x)?x:[],esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const clip=(x,n)=>Array.from(String(x||'')).length>n?Array.from(String(x)).slice(0,n-1).join('')+'…':String(x||'');
+ const state={scenario:'',scope:'',kind:'',query:'',selected:'',lens:'',edgeKind:'',facet:'',edgeId:'',actionOwner:''};
+ const lensLabels={people:'人 · 参与者与往来方',finance:'财 · 金额与结算',warehouses:'仓 · 仓库与库存',goods:'物 · 商品与单位',business:'事 · 当前业务'};
+ let graph,queue=Promise.resolve(),viewbox=[0,0,1000,600],baseBox=[0,0,1000,600];
+ const name=id=>byId.get(id)?.name||id||'';
+ const category=r=>r.kind!=='objects'?r.kind:r.displayRole==='CONTENT'?'contents':r.displayRole==='OBSERVATION'?'observations':r.displayRole==='BUSINESS'?'objects':r.displayRole==='SUPPORTING'?'supporting':'unclassified';
+ const recordLabel=r=>labels[category(r)]||labels[r.kind];
+ const ref=(id,owner='')=>byId.has(id)?selection().records.has(id)?`<button class="ref-button" data-open="${esc(id)}"${typeof owner==='string'&&owner?` data-action-owner="${esc(owner)}"`:''}>${esc(name(id))}</button>`:`<span class="context-name">${esc(name(id))}</span>`:'';
+ const listText=xs=>arr(xs).length?`<ul>${xs.filter(Boolean).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>`:'';
+ const section=(title,body)=>body?`<h3>${title}</h3>${body}`:'';
+ function selection(){
+  const scenario=data.scenarios.find(s=>s.id===state.scenario),scope=data.scopes.find(s=>s.id===state.scope);
+  if(scenario||scope){
+   const v=(scenario||scope).view,g=v.graph,records=new Set([...v.recordRefs,...g.nodeRefs]),objects=new Set([...v.objects,...g.nodeRefs.filter(id=>byId.get(id)?.kind==='objects')]);
+   // A folded parent and its saved content remain readable without importing
+   // the parent's independent business actions into this page's catalog.
+   for(const id of [...objects]){const o=byId.get(id);for(const c of arr(o?.contentRefs)){records.add(c);objects.add(c);}for(const p of arr(o?.properties))records.add(p.id);}
+   for(const id of objects)for(const p of arr(byId.get(id)?.properties))records.add(p.id);
+   const catalog=new Set([...v.catalogRefs,...g.nodeRefs,...[...records].filter(id=>['objects','properties'].includes(byId.get(id)?.kind))]);
+   return {scenario,scope,view:v,graph:g,objects,records,catalog,groups:v.contextGroups};
+  }
+  const all=new Set(data.records.map(r=>r.id));return {objects:new Set(data.objects.map(o=>o.id)),records:all,catalog:all,groups:data.overviewContext,graph:data.overviewGraph};
+ }
+ function rows(){const s=selection(),lens=new Set(contextRefs(s,state.lens));return data.records.filter(r=>s.catalog.has(r.id)&&(!state.lens||lens.has(r.id))&&(!state.kind?(!!state.query||!!state.lens||r.kind!=='properties'):category(r)===state.kind)&&(!state.query||JSON.stringify(data.nativeRecords?.[r.nativeRecordRef]||r).toLocaleLowerCase().includes(state.query.toLocaleLowerCase())));}
+ function contextRefs(s,key){return [...new Set(arr(s.groups[key]).map(id=>s.graph.nodeMappings?.[id]||byId.get(id)?.contentParent||id).filter(id=>byId.has(id)&&!['CONTENT','TECHNICAL','CONTEXT'].includes(byId.get(id)?.displayRole)))];}
+ function renderNavigation(){
+  $('overview').classList.toggle('active',!state.scenario&&!state.scope);
+  $('scenarios').innerHTML=data.scenarios.map((s,i)=>`<button class="side-link ${s.id===state.scenario?'active':''}" data-scenario="${esc(s.id)}">${String(i+1).padStart(2,'0')}　${esc(s.title)}</button>`).join('');
+  $('scopes').innerHTML=data.scopes.map(s=>`<button class="side-link ${s.id===state.scope?'active':''}" data-scope="${esc(s.id)}">${esc(s.name)}</button>`).join('');
+  const current=selection();
+  $('tabs').innerHTML=[['','业务全景'],...Object.entries(labels)].map(([k,l])=>{const count=k?data.records.filter(r=>category(r)===k&&current.catalog.has(r.id)).length:0;return `<button data-kind="${k}" aria-pressed="${state.kind===k&&!state.lens}" class="${state.kind===k&&!state.lens?'active':''}">${l}${k?' <span>'+count+'</span>':''}</button>`;}).join('');
+  $('relation-facets').innerHTML=[['business','业务图'],['','全部联系'],...Object.entries(facetLabels).filter(([k])=>k!=='content')].map(([k,l])=>`<button data-facet="${k}" class="${state.facet===k?'active':''}" aria-pressed="${state.facet===k}"><i style="background:${facetColors[k]||'#176c5b'}"></i>${esc(l)}</button>`).join('');
+ }
+ function renderContext(){const s=selection(),drawn=new Set(s.graph.nodeRefs);$('business-context').innerHTML=Object.entries(lensLabels).map(([key,label])=>{const refs=contextRefs(s,key).sort((a,b)=>Number(drawn.has(b))-Number(drawn.has(a)));return `<section class="context-card ${state.lens===key?'selected':''}"><h3>${esc(label)}</h3><div>${refs.slice(0,3).map(id=>`<div>${ref(id)}${s.view?.resourceRoles[id]==='SOURCE'?'<small class="context-reference">'+(s.scenario?'来自来源单据':'关联业务资料')+'</small>':''}</div>`).join(' ')||'<span class="context-empty">—</span>'}</div>${refs.length>3?`<button data-lens="${key}" class="context-more">查看全部 ${refs.length} 项</button>`:''}</section>`;}).join('');}
+ function renderStory(){const s=selection();$('heading').textContent=s.scenario?.title||s.scope?.name||'全部业务 · 本体全景';$('intro').textContent=s.scenario?'按业务步骤阅读，再看每条关系的字段、约束与结果。':'从对象或目录查看本次原字段与相关记录，沿完整端点关系阅读原始含义。';$('story').innerHTML=arr(s.scenario?.steps).map((step,i)=>`<div class="step"><span class="step-n">STEP ${String(i+1).padStart(2,'0')}${step.optional?' · 可选来源':''}</span><strong>${esc(step.title)}</strong>${step.actor?`<p>参与者：${esc(step.actor)}</p>`:''}${step.when?`<p>条件：${esc(step.when)}</p>`:''}<p>${esc(step.result)}</p>${step.relations.map(id=>`<button data-open="${id}">${esc(name(id))}</button>`).join('')}</div>`).join('');}
+ function paths(fields){return arr(fields).map(f=>`<div class="field-path"><code>${esc(f.source)}</code><br>↓<br><code>${esc(f.target)}</code>${f.label||f.meaning?`<small>${esc(f.label||f.meaning)}</small>`:''}</div>`).join('');}
+ function propertyTable(r,current){
+  const properties=arr(r.properties).filter(p=>current.records.has(p.id));
+  const resultFields=properties.length?[]:data.records.filter(x=>current.records.has(x.id)&&x.kind==='measures'&&x.owners.includes(r.id)&&x.fields?.length);
+  return `<table class="props"><thead><tr><th>${properties.length?'属性':'标识与结果字段'}</th><th>业务含义</th></tr></thead><tbody>${properties.map(p=>`<tr><td>${ref(p.id)}<small class="property-field-paths">${arr(p.fields).map(f=>esc(f.source)+(f.target?' → '+esc(f.target):'')).join('<br>')}</small>${p.valueType?`<small>${esc(p.valueType)}</small>`:''}</td><td>${esc(p.meaning)}</td></tr>`).join('')}${resultFields.map(p=>`<tr><td>${ref(p.id)}<br><code>${esc(p.fields.map(f=>f.source).join('；'))}</code></td><td>${esc(p.meaning)}</td></tr>`).join('')}${!properties.length&&!resultFields.length?`<tr><td>标识／定位依据</td><td>${esc(r.identity)}</td></tr>`:''}</tbody></table>`;
+ }
+ function associatedRecords(object,current){const owners=new Set([object.id,...arr(object.contentRefs)]);return data.records.filter(r=>current.catalog.has(r.id)&&arr(r.owners).some(id=>owners.has(id)));}
+ function relationEndpoints(r){return r.relationFacet==='business-handoff'&&r.flowFrom&&r.flowTo?[r.flowFrom,r.flowTo]:[r.from,r.to];}
+ function nativeDetails(r){
+  const n=data.nativeRecords[r.nativeRecordRef],raw=x=>'<pre>'+esc(JSON.stringify(x,null,2))+'</pre>',fieldLabels={businessName:'业务名称',conditions:'条件',details:'明细',limitations:'限制',evidence:'出处原文',relatedRefs:'相关记录',fromRef:'原起点引用',toRef:'原终点引用',fromEntityRef:'原起点引用',toEntityRef:'原终点引用'};
+  let h=`<span class="type">${esc(recordLabel(r))} · 原始记录</span><h2 id="record-title">${esc(n.name||n.businessName||n.id)}</h2><p class="meaning">${esc(n.meaning)}</p>`;
+  h+=section('原始身份',raw({id:n.id,kind:n.kind}));
+  if(r.kind==='links')h+=section('原记录端点',`<div class="endpoint">${r.from?ref(r.from):'未解析'}<span>→</span>${r.to?ref(r.to):'未解析'}</div><p>${['relationFacet','storedDirection','cardinality'].filter(k=>!Object.prototype.hasOwnProperty.call(n,k)).map(k=>esc(k)+'未报告').join('；')}</p>`);
+  for(const [k,v]of Object.entries(n)){if(['id','kind','name','businessName','meaning','relatedRefs'].includes(k))continue;h+=section(esc(fieldLabels[k]||k),raw(v));}
+  const origins=arr(data.nativeOrigins).filter(x=>x.recordRef===n.id);h+=section('来源位置',raw(origins));h+='<details><summary>原任务阅读上下文</summary>'+raw(arr(data.nativeTasks).filter(t=>origins.some(o=>o.nativeRef.taskRef===t.taskRef)))+'</details>';
+  h+=section('相关记录',arr(n.relatedRefs).map(x=>{const id=data.referenceIndex[JSON.stringify([x.taskRef,x.category,x.path])];return '<p>'+(id?ref(id):'未解析')+'</p>'+raw(x);}).join('')||'<p>未报告</p>');
+  h+=section('字段、动作与基数',['fields','actions','cardinality'].map(k=>'<p>'+esc(k)+'：'+(Object.prototype.hasOwnProperty.call(n,k)?esc(JSON.stringify(n[k])):'未报告')+'</p>').join(''));
+  const saved=data.nativeOpinions[r.nativeRecordRef],opinions=Array.isArray(saved)?saved:saved?[saved]:[];
+  h+=section('保存的模型意见',opinions.map(x=>{const part=(k,label,fallback)=>{const a=x[k]?.answer;return section(label,a===undefined?raw({conclusion:x[fallback]??null})+'<p>理由未保存</p>':raw(a)+(a&&typeof a==='object'&&Object.prototype.hasOwnProperty.call(a,'reason')?'':'<p>理由未保存</p>'));};return part('reading','阅读意见','readConclusion')+part('independentCheck','独立核对意见','checkConclusion')+section('原采用状态','<p>'+esc(x.adoption??'未报告')+'</p>')+'<details><summary>保存的意见原值</summary>'+raw(x)+'</details>';}).join('')||'<p>未保存对应意见。</p>');
+  h+='<details><summary>完整原记录</summary>'+raw(n)+'</details>';return h;
+ }
+ function detail(){
+  const r=byId.get(state.selected);if(!r){$('detail').innerHTML='<span class="type">阅读方式</span><h2>沿着业务关系阅读</h2><p>点击一个对象查看属性、动作和规则；点击一条连线查看连接字段、业务条件和处理结果。</p>';return;}
+  if(r.nativeRecordRef){$('detail').innerHTML=nativeDetails(r);$('detail').dataset.recordId=r.id;return;}
+  const current=selection(),role=current.view?.sourceObjects.includes(r.id)?current.scenario?' · 来源单据参照':' · 关联对象参照':current.view&&!current.view.coreObjects.includes(r.id)&&r.kind==='objects'?' · 未分类对象':'';
+  const sharedAction=r.kind==='actions'&&r.appliesTo?.length&&current.view;
+  const actionTargets=sharedAction?new Set(state.actionOwner&&r.appliesTo.includes(state.actionOwner)?[state.actionOwner]:current.view.coreObjects.filter(id=>r.appliesTo.includes(id))):null;
+  const meaning=sharedAction?r.meaning.replace(/；适用单据包括[^。]*。/,'。'):r.meaning;
+  let h=`<span class="type">${esc(recordLabel(r)+role)}</span><h2 id="record-title">${esc(r.name)}</h2><p class="meaning">${esc(meaning)}</p>`;
+  if(state.edgeKind==='binding')h+='<p class="context-name">此线表示已有字段、基础量或指标的取值与计算归属。</p>';
+  if(r.kind==='links'){
+   const reading=relationReading(r,current.graph,byId,state.edgeId);
+   const referenceOnly=current.view&&!current.view.coreObjects.includes(r.from)&&!current.view.coreObjects.includes(r.to);
+   const [from,to]=reading.displayEndpoints;
+   h+=`<div class="relation-badges">${arr(r.facets).map(f=>`<span style="border-color:${facetColors[f]||'#ddd'}">${esc(facetLabels[f]||f)}</span>`).join('')}</div>`;
+   h+=section('图中连接',`<div class="endpoint">${ref(from)}<span>→</span>${ref(to)}</div>`);
+   if(from!==r.from||to!==r.to)h+=section('原记录连接',`<div class="endpoint">${ref(r.from)}<span>→</span>${ref(r.to)}</div>`);
+   if(r.relationFacet==='business-handoff')h+=section('实际引用方向',`<div class="endpoint reference-direction">${ref(r.referenceFrom||r.from)}<span>引用</span>${ref(r.referenceTo||r.to)}</div>`);
+   if(reading.role)h+=section('关系角色',`<p>${esc(reading.role)}</p>`);
+   if(reading.contents.length)h+=section('经由明细与归属',reading.contents.map(c=>`<div class="relation-content">${ref(c.contentParent)}<span> → </span>${ref(c.id)}<p>${esc(c.identity)}</p></div>`).join(''));
+   h+=section('连接字段',paths(reading.fields));h+=section('约束与条件',listText(r.conditions));
+   h+=section('拒绝条件',listText(r.rejectionConditions));
+   if(r.exceptions)h+=section('配置与例外',`<p>${esc(r.exceptions)}</p>`);
+   const referenceName=current.scenario?'来源单据':'关联对象';
+   if(referenceOnly)h+=`<p class="context-name">以下为${referenceName}的处理说明。</p>`;
+   h+=section(referenceOnly?referenceName+'的动作与处理':'动作与处理',r.actions.map(a=>`<p><strong>${esc(a.title)}</strong></p>${a.actor?`<p>参与者：${esc(a.actor)}</p>`:''}${a.when?`<p>条件：${esc(a.when)}</p>`:''}${a.result?`<p>结果：${esc(a.result)}</p>`:''}`).join(''));
+   h+=section(referenceOnly?referenceName+'的业务结果':'业务结果',listText(r.outcomes));
+   if(r.actionRefs?.length)h+=section('对应业务动作',r.actionRefs.map(id=>ref(id,byId.get(r.from)?.contentParent||r.from)).join(' · '));
+   const edge=current.graph.edges.find(e=>e.id===state.edgeId);
+   if(edge?.fieldConnections?.length&&edge.role&&edge.name!==r.name)h+=section('本条连线的角色与字段',`<p>${esc(edge.role)}</p>`+paths(edge.fieldConnections));
+  }else if(r.kind==='objects'){
+   if(r.contentParent)h+=section('所属业务',ref(r.contentParent));
+   h+=section('实例标识',r.identity?`<p>${esc(r.identity)}</p>`:'');
+   h+=section('属性',propertyTable(r,current));
+   const content=arr(r.contentRefs).map(id=>byId.get(id)).filter(x=>x&&current.records.has(x.id));
+   h+=section('所属内容',content.map(c=>`<details open class="content-section" data-content-id="${esc(c.id)}"><summary>${esc(c.name)} <small>展开属性与关联</small></summary><p>${esc(c.meaning)}</p>${c.identity?`<p class="content-identity">标识：${esc(c.identity)}</p>`:''}${propertyTable(c,current)}<div class="content-links">${ref(c.id)} · 查看该项的规则、数量和来源关系</div></details>`).join(''));
+   const inputTables=arr(data.savedInputTables).filter(x=>x.ownerId===r.id);h+=section('已给源码中的明细输入',inputTables.map(t=>'<p>原答未建立此单据的明细定义；下面只回取已给页面的字段，不套用其它单据，也不表示完整数据库映射已核。</p><table class="props"><thead><tr><th>页面字段</th><th>提交参数</th></tr></thead><tbody>'+t.columns.map(c=>'<tr><td>'+esc(c.title)+'</td><td><code>'+esc(c.key)+'</code></td></tr>').join('')+'</tbody></table><details><summary>实际已发送的原文</summary><pre>'+esc(t.quote)+'</pre></details>').join(''));
+   if(r.definitionFacets?.length)h+=section('保留的用途定义',r.definitionFacets.map(f=>'<details><summary>'+esc(f.name)+' · 原定义 '+esc(f.id)+'</summary><p>'+esc(f.identity)+'</p><p>'+esc(f.meaning)+'</p></details>').join(''));
+   const related=data.relations.filter(x=>current.records.has(x.id)&&arr(r.relationRefs).includes(x.id)&&x.relationFacet!=='content');h+=section('本页业务联系',related.map(x=>{const [a,b]=relationEndpoints(x);return `<p>${ref(x.id)}<br><small>${esc(facetLabels[x.relationFacet]||'业务联系')} · ${esc(name(a))} → ${esc(name(b))}</small></p>`;}).join(''));
+   const associated=associatedRecords(r,current);
+   for(const k of ['actions','rules','measures','metrics','dimensions','effects']){const xs=associated.filter(x=>x.kind===k);h+=section(labels[k],xs.map(x=>ref(x.id,r.id)).join(' · '));}
+  }else{
+   const owners=arr(r.owners).filter(id=>current.objects.has(id)&&(!sharedAction||!r.appliesTo.includes(id)||actionTargets.has(id)));h+=section(sharedAction?'本页适用对象':'所属业务',(owners.length?owners:sharedAction?[]:arr(r.owners)).map(ref).join(' · '));
+   if(sharedAction)h+='<p class="context-name">以下说明该操作的适用对象与规则；每次处理以实际选择的单据为准。</p>';
+   if(r.formulaLabel)h+=section(r.kind==='metrics'?'计算公式':'取值与计算',`<div class="formula">${esc(r.formulaLabel)}</div>`);
+   h+=section('计算输入',arr(r.operands).map(ref).join('<br>'));
+   h+=section(state.edgeKind==='binding'?'连接字段与取值路径':'字段与取值路径',paths(r.fields));
+   if(r.field)h+=section('维度字段',`<div class="field-path">${esc(r.field)}</div>`);
+   h+=section(r.kind==='actions'?'办理前提':'约束与条件',listText(r.conditions));
+   h+=section('拒绝条件',listText(r.rejectionConditions));
+   if(r.filters)h+=section('筛选口径',`<p>${esc(r.filters)}</p>`);
+   for(const [k,l]of [['grain','粒度'],['unit','单位'],['time','时间'],['stage','阶段'],['valueType','类型']])if(r[k])h+=`<div class="meta-row"><span>${l}</span><span>${esc(r[k])}</span></div>`;
+   if(r.origin==='DERIVED'||r.origin==='ANALYSIS')h+='<p>派生分析指标</p>';
+   if(r.boundaries)h+=section('计算边界',`<p>${esc(r.boundaries)}</p>`);
+   if(r.exceptions)h+=section('例外条件',`<p>${esc(r.exceptions)}</p>`);
+   if(r.action)h+=section('业务动作',`<p>${esc(r.action)}</p>`);
+   if(r.result||r.results)h+=section('处理结果',`<p>${esc(r.result||r.results)}</p>`);
+   if(r.usage)h+=section('观察用途',`<p>${esc(r.usage)}</p>`);
+   if(r.actorRefs?.length)h+=section('操作角色',r.actorRefs.map(ref).join(' · '));
+   const participants=arr(r.participants).filter(p=>(!current.view||current.objects.has(p.object)||arr(r.actorRefs).includes(p.object))&&(!sharedAction||!r.appliesTo.includes(p.object)||actionTargets.has(p.object)));
+   if(participants.length)h+=section('参与对象',participants.map(p=>`<p>${ref(p.object)}：${esc(p.role)}</p>`).join(''));
+   const changes=arr(r.changes).filter(c=>(!current.view||current.objects.has(c.target))&&(!sharedAction||!r.appliesTo.includes(c.target)||actionTargets.has(c.target)));
+   if(changes.length)h+=section(sharedAction?'可产生的业务变化':'业务变化',changes.map(c=>`<p>${ref(c.target)} ${esc(c.meaning)}${c.when?'；条件：'+esc(c.when):''}${c.stage?'；阶段：'+esc(c.stage):''}</p>`).join(''));
+   if(r.relationRefs?.length)h+=section('相关业务联系',r.relationRefs.filter(id=>{if(!current.records.has(id))return false;if(!sharedAction)return true;const link=byId.get(id);return [link?.from,link?.to].some(endpoint=>actionTargets.has(byId.get(endpoint)?.contentParent||endpoint)||current.view.coreObjects.includes(endpoint));}).map(ref).join(' · '));
+   if(r.actionRefs?.length)h+=section('过程动作',r.actionRefs.map(ref).join('<br>'));
+   if(r.transitions?.length)h+=section('过程衔接',r.transitions.map(t=>`<p>${ref(t.from)} → ${ref(t.to)}<br>${esc(t.condition)}</p>`).join(''));
+   if(r.kind==='effects')h+=section('变化对象',`<p>${ref(r.target)}${r.when?'；条件：'+esc(r.when):''}</p>`);
+  }
+     const sourceFacets=data.catalogRemediation?.sourceFacets[r.id];
+   if(sourceFacets?.length)h+=section('保留的原定义与独立出处',sourceFacets.map(f=>'<details><summary>'+esc(f.id)+' · '+esc(f.scope)+'</summary><p>'+esc(f.record.meaning)+'</p><p>原审阅状态：'+esc(f.review.review?.status||'未单独记录')+'；正式准入未因折叠改变。</p><p>原答位置：'+esc(f.recordPointer)+'；原局部键：'+esc(f.originalKey)+'</p>'+f.witnesses.map(w=>'<details><summary>'+esc(w.sourceRelativePath)+' · '+esc(w.startLine)+'—'+esc(w.endLine)+'</summary><pre>'+esc(w.quote)+'</pre><p>原文件摘要：'+esc(w.fileSHA)+'</p></details>').join('')+'<details><summary>原定义完整载荷</summary><pre>'+esc(JSON.stringify(f.record,null,2))+'</pre></details></details>').join(''));
+$('detail').innerHTML=h;$('detail').dataset.recordId=r.id;
+ }
+ function directory(){const rs=rows();$('list-title').textContent=state.lens?lensLabels[state.lens]:state.kind?labels[state.kind]+'目录':'搜索结果';$('list-count').textContent=rs.length+' 项';$('list').innerHTML=rs.map(r=>{const [a,b]=r.kind==='links'?relationEndpoints(r):[];return `<button data-open="${r.id}" class="${r.id===state.selected?'selected':''}"><span class="label">${esc(recordLabel(r))}${r.kind==='links'?' · '+esc(facetLabels[r.relationFacet]||''):''}</span><strong>${esc(r.name)}</strong><small>${esc(clip(r.meaning,130))}</small>${r.kind==='links'?`<small>${esc(name(a))} → ${esc(name(b))}</small>`:''}${r.contentParent?`<small>所属：${esc(name(r.contentParent))}</small>`:''}${r.formulaLabel?`<small class="formula-preview">${esc(r.formulaLabel)}</small>`:''}${r.kind==='properties'?`<small>所属：${esc(arr(r.owners).map(name).join('、'))}</small>`:''}</button>`;}).join('')||'<p class="empty">当前范围没有此类内容，可查看其他类别或业务主题。</p>';}
+ function graphData(){
+  const sel=selection();return selectReadingGraph(sel.graph,byId,sel.groups,state.facet);
+ }
+ function columns(length){return Math.min(Math.max(1,length),3,Math.max(1,Math.floor($('graph').clientWidth/300)));}
+ function locations(nodes,edges){
+  const pos=new Map(),cols=columns(nodes.length);
+  nodes.forEach((node,i)=>pos.set(node.id,[(i%cols)*350,Math.floor(i/cols)*210]));
+  return pos;
+ }
+ async function draw(){
+  const view=graphData(),positions=locations(view.nodes,view.edges),values=view.nodes.filter(n=>n.kind!=='objects'||['VIEW_ANCHOR','OBSERVATION'].includes(view.nodeRoles[n.id])).length;$('graph-count').textContent=(view.nodes.length-values)+' 个对象 · '+view.edges.length+' 条显示联系'+(values?' · '+values+' 个字段、量与观察视图':'');
+  const pairs=new Map();for(const e of view.edges){const p=[e.from,e.to].sort().join('|');if(!pairs.has(p))pairs.set(p,[]);pairs.get(p).push(e.id);}
+  const cols=columns(view.nodes.length),rows=Math.max(1,Math.ceil(view.nodes.length/cols));baseBox=[-165,-130,(cols-1)*350+330,(rows-1)*210+250];viewbox=baseBox.slice();
+  const placedLabels=[],edgeLabels=[];
+  const edgeMarkup=view.edges.map(e=>{
+   const [sx,sy]=positions.get(e.from),[tx,ty]=positions.get(e.to),dx=tx-sx,dy=ty-sy;
+   const group=pairs.get([e.from,e.to].sort().join('|')),rank=group.indexOf(e.id)-(group.length-1)/2;
+   const factor=e.from===e.to?0:Math.min(dx?125/Math.abs(dx):Infinity,dy?56/Math.abs(dy):Infinity),a=[sx+dx*factor,sy+dy*factor],b=[tx-dx*factor,ty-dy*factor];
+   const length=Math.hypot(dx,dy)||1,c=[(a[0]+b[0])/2-dy/length*rank*60,(a[1]+b[1])/2+dx/length*rank*60];
+   if(dy===0&&Math.abs(dx)>400)c[1]-=155;
+   if(dx===0&&Math.abs(dy)>220&&Math.abs(c[0]-sx)<300)c[0]=sx+(sx===0?-340:340);
+   let label=e.from===e.to?[sx,sy-105]:[(a[0]+2*c[0]+b[0])/4,(a[1]+2*c[1]+b[1])/4];
+   const labelVisible=!!selection().view||state.facet!=='business'||e.relationFacet==='business-handoff';
+   if(labelVisible&&e.from!==e.to){const origin=c[1];let clear=false;for(let i=0;i<100;i++){
+    const offset=i===0?0:Math.ceil(i/2)*24*(i%2?1:-1);c[1]=origin+2*offset;label=[(a[0]+2*c[0]+b[0])/4,(a[1]+2*c[1]+b[1])/4];
+    if(label[1]>=-70&&![...positions.values()].some(([x,y])=>Math.abs(x-label[0])<230&&Math.abs(y-(label[1]-13))<85)&&!placedLabels.some(([x,y])=>Math.abs(x-label[0])<180&&Math.abs(y-label[1])<22)){clear=true;break;}
+   }if(!clear){label[1]=Math.max(...[...positions.values()].map(p=>p[1]+110),...placedLabels.map(p=>p[1]+32));c[1]=2*label[1]-(a[1]+b[1])/2;}}
+   if(labelVisible){placedLabels.push(label);const right=Math.max(baseBox[0]+baseBox[2],label[0]+135),bottom=Math.max(baseBox[1]+baseBox[3],label[1]+30);baseBox[0]=Math.min(baseBox[0],label[0]-135);baseBox[1]=Math.min(baseBox[1],label[1]-30);baseBox[2]=right-baseBox[0];baseBox[3]=bottom-baseBox[1];}
+   const path=e.from===e.to?`M ${sx+85} ${sy-56} C ${sx+170} ${sy-150},${sx-170} ${sy-150},${sx-85} ${sy-56}`:`M ${a.join(' ')} Q ${c.join(' ')} ${b.join(' ')}`;
+   const color=facetColors[e.relationFacet]||'#7d9c9b';
+   const attrs=`data-open="${esc(e.recordRef)}" data-edge-id="${esc(e.id)}" data-edge-kind="${e.kind}" data-relation-facet="${esc(e.relationFacet)}" data-from="${esc(e.from)}" data-to="${esc(e.to)}" role="button" tabindex="0" aria-label="${esc(name(e.from)+'，'+(facetLabels[e.relationFacet]||'')+'，'+e.name+'，'+name(e.to))}"`;
+   if(labelVisible)edgeLabels.push(`<g class="edge ${e.kind==='binding'?'value-edge':''}" ${attrs}><title>${esc(byId.get(e.recordRef)?.meaning)}</title><text x="${label[0]}" y="${label[1]-7}" text-anchor="middle" font-size="12" fill="${color}" stroke="white" stroke-width="6" paint-order="stroke">${esc(clip(e.name,16))}</text></g>`);
+   return `<g class="edge-hit ${e.kind==='binding'?'value-edge':''}" ${attrs}><title>${esc(byId.get(e.recordRef)?.meaning)}</title><path d="${path}" fill="none" stroke="${color}" ${['field-reference','observation'].includes(e.relationFacet)?'stroke-dasharray="6 4"':''} stroke-width="${e.relationFacet==='business-handoff'?2.4:1.5}" marker-end="url(#arrow)"/><path d="${path}" fill="none" stroke="transparent" stroke-width="17"/></g>`;
+  }).join('');
+  viewbox=baseBox.slice();
+  $('graph').style.height=Math.max(360,baseBox[3]*$('graph').clientWidth/baseBox[2])+'px';
+  const nodes=view.nodes.map(o=>{const [x,y]=positions.get(o.id),value=o.kind!=='objects'||['VIEW_ANCHOR','OBSERVATION'].includes(view.nodeRoles[o.id]),title=view.nodeLabels[o.id]||o.name;return `<g class="node ${value?'value-node':''}" data-open="${o.id}" data-node-kind="${value?'observation':o.kind}" transform="translate(${x},${y})" role="button" tabindex="0" aria-label="${esc(title)}"><title>${esc(o.meaning)}</title><rect x="-125" y="-56" width="250" height="112" rx="9" fill="${value?'#fff6df':'#f6fbf8'}" stroke="${value?'#c29f5b':'#8bb39d'}"/><text text-anchor="middle" fill="#204d48"><tspan x="0" y="-20" font-size="17" font-weight="600">${esc(title)}</tspan><tspan x="0" y="5" font-size="12">${esc(clip(o.meaning,18))}</tspan><tspan x="0" y="29" font-size="11" fill="#597277">${esc(clip(value?(recordLabel(o)||'观察视图')+' · '+(o.grain||o.unit||'取值与计算'):'属性：'+(arr(o.properties).length?arr(o.properties).slice(0,3).map(p=>p.name).join(' · '):o.identity||'')+(o.contentRefs?.length?' · 含'+o.contentRefs.length+'类内容':''),24))}</tspan></text></g>`;}).join('');
+  $('graph').innerHTML=`<svg width="100%" height="100%" viewBox="${viewbox.join(' ')}" role="img" aria-label="${esc(view.nodes.map(o=>o.name).join('、'))}"><defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#669584"/></marker></defs>${edgeMarkup}${nodes}${edgeLabels.join('')}</svg>`;
+  graph=$('graph').querySelector('svg');
+  applyBox();
+  let drag;graph.onpointerdown=ev=>{if(!ev.target.closest('[data-open]')){drag={x:ev.clientX,y:ev.clientY,box:viewbox.slice()};graph.setPointerCapture(ev.pointerId);}};
+  graph.onpointermove=ev=>{if(!drag)return;const scale=drag.box[2]/graph.clientWidth;viewbox=[drag.box[0]-(ev.clientX-drag.x)*scale,drag.box[1]-(ev.clientY-drag.y)*scale,drag.box[2],drag.box[3]];applyBox();};graph.onpointerup=()=>{drag=null;};
+  graph.onwheel=ev=>{if(!ev.ctrlKey&&!ev.metaKey)return;ev.preventDefault();zoom(ev.deltaY>0?1.12:1/1.12);};
+ }
+ function applyBox(){if(graph)graph.setAttribute('viewBox',viewbox.join(' '));$('zoom-label').textContent=Math.round(baseBox[2]/viewbox[2]*100)+'%';}
+ function zoom(factor){const w=viewbox[2]*factor,h=viewbox[3]*factor;if(w<200||w>20000)return;viewbox=[viewbox[0]+(viewbox[2]-w)/2,viewbox[1]+(viewbox[3]-h)/2,w,h];applyBox();}
+ function schedule(){queue=queue.then(draw).catch(e=>{$('graph').textContent='请从下方业务目录继续浏览。';console.error(e);});}
+ function open(id,edgeKind='',edgeId='',owner=''){if(!byId.has(id)||!selection().records.has(id))return;state.selected=id;state.edgeKind=edgeKind;state.edgeId=edgeId;state.actionOwner=owner;detail();directory();const dialog=$('record-dialog');if(!dialog.open)dialog.showModal();$('detail').scrollTop=0;dialog.scrollTop=0;$('close-detail').focus();if(graph){graph.querySelectorAll('[data-open]').forEach(el=>el.classList.toggle('selected',el.getAttribute('data-open')===id));}}
+ function refresh(){renderNavigation();renderStory();renderContext();directory();const catalog=!!state.kind||!!state.query||!!state.lens;$('graph-view').hidden=catalog;$('catalog-view').hidden=!catalog;$('story').hidden=catalog;$('graph-tools').hidden=catalog;if(catalog){$('heading').textContent=(state.lens?lensLabels[state.lens]:state.kind?labels[state.kind]:'搜索结果')+' · '+(selection().scenario?.title||selection().scope?.name||'全部业务');$('intro').textContent='点击任意条目查看原字段、条件、明细、出处及两轮意见。';}else schedule();}
+ function navigate(){state.query='';state.lens='';state.facet='';$('search').value='';refresh();document.querySelector('main').scrollIntoView({block:'start'});}
+ document.addEventListener('click',ev=>{const b=ev.target.closest('button,[data-open]');if(!b)return;if(b.dataset.open){open(b.dataset.open,b.dataset.edgeKind||'',b.dataset.edgeId||'',b.dataset.actionOwner||'');return;}if(b.hasAttribute('data-facet')){state.facet=b.dataset.facet;renderNavigation();schedule();return;}if(b.dataset.lens){state.lens=b.dataset.lens;state.kind='';state.query='';$('search').value='';refresh();$('tabs').scrollIntoView({block:'start'});return;}if(b.dataset.scenario){state.scenario=b.dataset.scenario;state.scope='';state.kind='';state.selected='';navigate();return;}if(b.dataset.scope){state.scope=b.dataset.scope;state.scenario='';state.kind='';state.selected='';navigate();return;}if(b.hasAttribute('data-kind')){state.kind=b.dataset.kind;state.lens='';if(!state.kind){state.query='';$('search').value='';}refresh();$('tabs').scrollIntoView({block:'start'});}});
+ document.addEventListener('keydown',ev=>{if((ev.key==='Enter'||ev.key===' ')&&ev.target.matches('g[data-open]')){ev.preventDefault();open(ev.target.getAttribute('data-open'),ev.target.getAttribute('data-edge-kind')||'',ev.target.getAttribute('data-edge-id')||'');}});
+ let timer;$('search').addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(()=>{state.query=$('search').value.trim();refresh();},100);});
+ $('record-dialog').addEventListener('click',ev=>{if(ev.target===$('record-dialog'))$('record-dialog').close();});
+ $('overview').onclick=()=>{state.scenario='';state.scope='';state.kind='';state.selected='';navigate();};$('fit').onclick=()=>{viewbox=baseBox.slice();applyBox();};$('zoom-in').onclick=()=>zoom(.8);$('zoom-out').onclick=()=>zoom(1.25);
+ document.querySelector('.brand').onclick=ev=>{ev.preventDefault();$('overview').click();};
+ $('summary').innerHTML=[['对象定义',data.counts.objects],['关系定义',data.counts.relations],['规则',data.counts.rules],['量与指标',data.counts.measures+data.counts.metrics]].map(([l,n])=>`<span><b>${n}</b>${l}</span>`).join('');
+ refresh();
+})();
+</script></body></html>

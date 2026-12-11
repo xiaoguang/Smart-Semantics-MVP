@@ -62,7 +62,7 @@ public final class ProgramGraphsExecution {
     this.sourceAnalysisSteps =
         Objects.requireNonNull(sourceAnalysisSteps, "source analysis-step artifact store");
     this.sourceReader = Objects.requireNonNull(sourceReader, "verified source reader");
-    inputs = new PersistedProgramGraphInputReader(this.analysisSteps, this.sourceReader);
+    inputs = new PersistedProgramGraphInputReader(this.analysisSteps, this.sourceReader, this.modules);
   }
 
   /** Reopens only the already-published mapper catalog through the graph input reader's checks. */

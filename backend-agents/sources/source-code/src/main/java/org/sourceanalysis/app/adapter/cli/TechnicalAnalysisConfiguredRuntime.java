@@ -155,7 +155,7 @@ final class TechnicalAnalysisConfiguredRuntime {
       new ArtifactStoreLimits(64, 64L * 1024L * 1024L, 256L * 1024L * 1024L, 4_096);
   private static final ArtifactStoreLimits TECHNICAL_STORE_LIMITS =
       new ArtifactStoreLimits(64, 256L * 1024L * 1024L, 512L * 1024L * 1024L, 4_096);
-  private static final Duration FRONTEND_SYNTAX_TIMEOUT = Duration.ofSeconds(10);
+  private static final Duration FRONTEND_SYNTAX_TIMEOUT = Duration.ofSeconds(30);
   private static final int FRONTEND_SYNTAX_MAX_STDOUT_BYTES = 2 * 1024 * 1024;
   private static final List<String> TECHNICAL_OPERATIONS =
       List.of("collect-code", "analyze-persistence", "assemble-materials");
@@ -323,6 +323,55 @@ final class TechnicalAnalysisConfiguredRuntime {
       case ENTRY_EVIDENCE_WITH_FRONTEND_REQUEST_CONTEXT -> EntryEvidenceContract.FRONTEND_CONTEXT_ENTRY_SCHEMA;
       default -> throw new IllegalArgumentException("entry-evidence product is required");
     };
+  }
+
+  /** Uses the same saved-source, complete-lineage and technical Reader gates as formal export. */
+  static BusinessReadingMaterials reopenBusinessReadingMaterials(Path configurationFile,
+      Path expectedRunStore, RunStoreHandle store, AnalysisRunId materialRun, SelectedSourceBasis expectedBasis) {
+    Configuration configuration = Configuration.load(configurationFile,
+        Invocation.parse("inspect", List.of("--run", materialRun.value())));
+    try {
+      if (!Files.isSameFile(expectedRunStore, configuration.storage().runStore()))
+        throw new IllegalArgumentException("TECHNICAL_MATERIAL_STORE_MISMATCH");
+    } catch (IOException failure) { throw new IllegalArgumentException("TECHNICAL_MATERIAL_STORE_MISMATCH", failure); }
+    ReadySourcePreparation source = configuration.reopenSavedSourcePreparationReady();
+    SourceBasisGuard.requireMatch(expectedBasis, source.selectedSourceBasis());
+    var stores = configuration.technicalStores(store);
+    var observation = configuration.reopenCompletedTechnicalObservation(store, stores, materialRun, expectedBasis);
+    if (observation.materialProduct() != AnalysisRunRequest.MaterialProduct.CODE_READING_MATERIALS
+        || observation.output().operation() != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
+        || observation.output().readingMaterials() == null)
+      throw new IllegalArgumentException("TECHNICAL_MATERIAL_PUBLICATION_CONTRACT_MISMATCH");
+    AnalysisRunRequest request = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, materialRun).request();
+    var upstream = configuration.reopenMaterialUpstream(store,
+        observation.output().persistence().address().runId(), expectedBasis);
+    CodeReadingMaterialSet materials = new CodeReadingMaterialReader(stores.modules(), stores.steps(),
+        configuration.sourcePreparationAnalysisStepStore(store, new CanonicalJsonCodec()))
+        .reopenTechnical(observation.output().readingMaterials(), materialRun, expectedBasis,
+            new ApplicationDiscoveryReference(upstream.codeCollectionOutput().applicationDiscovery()),
+            new ProgramGraphsReference(upstream.codeCollectionOutput().navigation()),
+            upstream.persistenceOutput().persistence(), Configuration.technicalControls(upstream.collectionRequest()),
+            Configuration.technicalControls(upstream.persistenceRequest()), Configuration.technicalControls(request));
+    ObjectNode identity = (ObjectNode) new CanonicalJsonCodec().parseCanonical(
+        RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, materialRun).canonicalJson()).deepCopy();
+    identity.set("readingMaterialCheckpoint", SavedCodeReadingMaterialRunStateCodec.checkpointJson(observation.output().readingMaterials()));
+    String digest = sha256(new CanonicalJsonCodec().encodeCanonical(identity).copyToByteArray());
+    org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextReader textReader = reference -> {
+      if (!reference.equals(materials.header().sourceInventory()))
+        throw new IllegalArgumentException("SOURCE_BASIS_MISMATCH");
+      return source.sourceTexts();
+    };
+    return new BusinessReadingMaterials(materials, observation.output().readingMaterials(), expectedBasis, textReader, digest);
+  }
+
+  record BusinessReadingMaterials(CodeReadingMaterialSet materials,
+      AnalysisStepPublicationReference readingMaterialCheckpoint, SelectedSourceBasis verifiedSourceBasis,
+      org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextReader sourceTextReader,
+      String materialBasisSha256) implements CodeReadingMaterialInput {
+    @Override public AnalysisRunId sourceRunId() { return inventoryPublication().publication().address().runId(); }
+    @Override public VerifiedSourceInventoryReference inventoryPublication() { return materials.header().sourceInventory(); }
+    @Override public CodeReadingMaterialProfile materialProfile() { return materials.header().profile(); }
+    @Override public CodeReadingMaterialSet authenticatedMaterials() { return materials; }
   }
 
   private record Configuration(
@@ -1510,6 +1559,7 @@ final class TechnicalAnalysisConfiguredRuntime {
       profile.put("operation", AnalysisRunRequest.TechnicalOperation.COLLECT_CODE.name());
       profile.put("frontendEnabled", frontend.enabled());
       appendFrontendProfile(profile, frontend);
+      if (usesClasspathDiscovery()) profile.put("frameworkDiscovery", "admitted-module-classpath");
       ObjectNode budget = JsonNodeFactory.instance.objectNode();
       budget.put("externalCompilationInputValidation", true);
       ObjectNode schema = JsonNodeFactory.instance.objectNode();
@@ -1909,15 +1959,24 @@ final class TechnicalAnalysisConfiguredRuntime {
           javaConfiguration.compilationInput());
     }
 
+    private boolean usesClasspathDiscovery() {
+      JsonNode value = document.path("java").get("frameworkDiscovery");
+      if (value == null) return false;
+      if (!value.isTextual() || !"admitted-module-classpath".equals(value.asText()))
+        throw new IllegalArgumentException("java.frameworkDiscovery is unsupported");
+      return true;
+    }
+
     /** Parses the formal v2 Maven-output handoff and optional JDT tool identities. */
     private TechnicalJavaConfig technicalJavaConfig() {
       ObjectNode java = object(document, "java");
+      usesClasspathDiscovery();
       if (java.has("dependencyPreparation")) {
         throw new IllegalArgumentException(
             "technical AUTO_MAVEN dependency configuration is unsupported; use java.compilationInput");
       }
       SourceAnalysisExecution.requireFieldsAllowingOptional(
-          java, Set.of("compilationInput"), Set.of("jdtInstallation", "toolJavaHome"));
+          java, Set.of("compilationInput"), Set.of("jdtInstallation", "toolJavaHome", "frameworkDiscovery"));
       ObjectNode compilationInput = object(java, "compilationInput");
       SourceAnalysisExecution.requireFields(
           compilationInput, Set.of("projectDirectory", "modules"));
@@ -2241,7 +2300,10 @@ final class TechnicalAnalysisConfiguredRuntime {
               new ModuleInstallRequest(
                   readinessAddress,
                   "v1",
-                  List.of(),
+                  usesClasspathDiscovery()
+                      ? java.util.stream.Stream.of(readySource.sourceTexts().sourceInventoryRef(), readySource.sourceTexts().verifiedSnapshotRef())
+                          .sorted(java.util.Comparator.comparing(value -> value.artifactId().value())).toList()
+                      : List.of(),
                   controls,
                   ModuleCompletionStatus.SUCCEEDED,
                   List.of(),
@@ -2254,15 +2316,13 @@ final class TechnicalAnalysisConfiguredRuntime {
       PreparedVerifiedSourceTextReader sourceReader =
           new PreparedVerifiedSourceTextReader(
               preparations, new PreparedSourceArchive(storage.preparedSourceArchive()));
-      TechnicalApplicationDiscovery applicationDiscovery =
-          new ApplicationDiscoveryExecutor(sourceReader, modules, steps, sourceSteps, session)
-              .executeTechnical(
-                  new ApplicationDiscoveryRequest(
-                      new AnalysisStepPublicationAddress(
-                          runId, AnalysisStepKey.APPLICATION_DISCOVERY),
-                      preparedSource,
-                      DiscoveryProfile.standard()),
-                  controls);
+      ApplicationDiscoveryExecutor discovery = new ApplicationDiscoveryExecutor(sourceReader, modules, steps, sourceSteps, session);
+      ApplicationDiscoveryRequest discoveryRequest = new ApplicationDiscoveryRequest(
+          new AnalysisStepPublicationAddress(runId, AnalysisStepKey.APPLICATION_DISCOVERY), preparedSource,
+          usesClasspathDiscovery() ? DiscoveryProfile.classpathCapabilities() : DiscoveryProfile.standard());
+      TechnicalApplicationDiscovery applicationDiscovery = usesClasspathDiscovery()
+          ? discovery.executeTechnical(discoveryRequest, controls, readiness.environment(), readinessReport.reference())
+          : discovery.executeTechnical(discoveryRequest, controls);
       AnalysisStepModuleAddress frontendAddress =
           new AnalysisStepModuleAddress(
               runId, AnalysisStepKey.APPLICATION_DISCOVERY, 6, "frontend-http-discovery");

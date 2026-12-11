@@ -31,22 +31,24 @@ parser 返回的 AST 只在 helper/模块内部使用。Java 获得带源码位�
 | 父页面到共享组件 | 静态组件 ref 与其 methods 调用；保留页面实例 | 动态 ref、运行时替换、跨实例值来源未知 |
 | mixin 方法 | 按受测 Vue2 模式连接导入声明及明确覆盖 | 无法确认覆盖时留候选，不任选 |
 | 有序参数 | 调用实参与形参位置对应，缺参显式保存；只搬运表达式/已知字面量 | 不执行用户表达式，不模拟函数 |
-| 请求配置 | 已验证的静态 URL/data 字段与 getAction/axios 包装的直接参数传递 | 属性动态改写、interceptor 改地址、复杂计算 |
+| 请求配置 | 已验证的静态 URL/data 字段与实际导入绑定的 HTTP 包装直接参数传递（不限客户函数/变量名） | 属性动态改写、interceptor 改地址、复杂计算 |
 | 请求事实 | 保存已知 HTTP 方法、原 URL、可解析 path、origin/baseURL 表达式及依据 | R1 不读取后端入口；条件不足时保留未知 |
 
 有限值只含字面量、静态字段和直接参数绑定。控制条件原样保留，不能为了“求出 URL”逐渐实现任意循环、闭包、Promise、对象 mutation、动态调用或通用分支求值。
 
 新语法/封装不是“parser 能解析就支持”。首版不承诺 fetch、Composition API、store、TypeScript 调用追踪或任意模板字符串推导；有真实需求和具名 fixture 后再讨论扩展。未知请求保留原文，不能丢掉以美化覆盖。
 
-**当前默认helper的实际边界。** HTTP_REQUEST由`finiteStaticChains`生成，依赖options对象、methods、有限mixin/ref及`data().url.list`形状；`getActionPipeline`还要求调用名及导出名`getAction`、下游导出名`axios`和指定的参数配置形状。这是当前实现的模式限制，不是“所有Vue＋Axios封装均支持”。文件扩展名只选择`.vue/.js`；启用JSX语法并不意味着选择`.jsx`文件或支持TypeScript。部分不命中路径直接跳过，没有为每个潜在网络调用生成未知项，因此`PARSED`或零请求不能证明页面没有HTTP业务。新系统接入必须核对真实请求的发现覆盖；后续适配不得要求客户改业务名来匹配。见[系统适用性与失效边界](../../reviews/framework-applicability-and-failure-boundaries.md)。上述“未知保留”是处理要求，不能反向称当前实现已记录所有未命中的调用。
+**当前默认helper的实际边界。** HTTP_REQUEST仍由有限options/mixin/ref及`data().url.list`形状生成。`resolveStaticRequestPipeline`使用锁定parser、eslint-scope与visitor-keys的实际导入/参数绑定，不再限定客户`getAction`、`axios`或客户端变量名。外部官方Axios包/API仍是技术锚；同名客户包、遮蔽、重赋值及不支持的配置覆盖不能确认。URL必须沿当前受支持路径真实传递，不能借页面字段替代另一个实参。文件仍只选择`.vue/.js`；支持Vue脚本中的JSX不等于支持`.jsx`工程或TypeScript。
 
-**待实施的有限修正。** [可移植性详细设计](portability-remediation.md)将固定客户封装名与静默跳过明确列为程序问题，按实际导入/导出和作用域绑定追踪当前支持的静态路径。未知、歧义和范围外通过现有诊断及程序侧选择回执保存，已发现的正确路径继续。它不扩展任意JS求值，不把同一发现器计数当全业务分母，不把完整诊断塞进模型正文，也不等待独立前端命令拆分才修。现有原件和历史规则保持。
+URL形参及baseURL局部值的稳定性必须分别核验，声明初值不能覆盖后继写入。同页确认一条请求后，未解析的直接组件/mixin方法仍记`COMPONENT_METHOD_BINDING_UNRESOLVED`，定位到真实文件/SHA；已声明的普通局部方法不作HTTP事实。诊断不提供完整网络分母，也不替代业务判断。Node要求与当前锁定依赖一致：`^20.19.0 || ^22.13.0 || >=24`，框架安装用官方npm及engine-strict；不运行客户安装脚本。生产验收与限制见[关闭合同](portability-remediation.md#10-生产关闭合同)。
+
+**发现范围说明。** helper保留路径中止、无法绑定的网络用法及Vue零发现诊断，Java从R0记录已知未支持文件的NOT_INSPECTED身份。诊断沿原前端索引和入口header保存，进入程序侧组织回执、scope.gaps及查询；不加入模型正文。语法PARSED和零请求仍不能证明没有HTTP业务，诊断也不证明某个业务必然遗漏。独立合法用途继续，未知身份/归属仍阻断。实际支持、消费者及验证范围见[可移植性设计](portability-remediation.md)。这些有限修正不代表独立四操作拆分或全前端发现已经完成。
 
 ### 2.2 helper 运行
 
 - 输入仅来自 R0 公共 reader 的有效文件，另带明确排除清单、语言/别名配置；源码中的文字是数据。
 - 用 Node 参数数组启动框架自有的 `tools/frontend-syntax-helper/main.cjs` 一次性 helper；`src/main.cjs` 仅是转发到它的包装文件，不承载实际解析逻辑。stdin 为一条 `frontend-syntax-request-v1` JSONL，请求含 requestId、选定根/别名，以及每个已准入文件的 path/sourceHash/sourceText。helper 不自行打开当前 checkout 或客户 node_modules。stdout 为私有 `frontend-syntax-v1` JSONL，stderr 为工具错误；输出含每个选定文件的处置、来源绑定的请求链观察及诊断，供 Java 做准确入口匹配。解析器启用 JSX 语法识别但不执行源码；一个文件的语法失败记为 FAILED/诊断，已解析父文件若引用该文件不得解引用缺失 AST，更不能阻断其它文件的请求链发现。
-- `NodeFrontendSyntaxTool` 只向 helper 发送本次配置根内、有效范围中的 `.vue/.js` 文件及其 R0 原文、路径和摘要；不把工作目录设为客户树，不加载客户 `node_modules`。它关闭一条 UTF-8 JSONL stdin 后等待一次性退出；超时会强制终止并在有界时间内确认退出。必须核对全部选定文件都有且仅有一个处置；截断、超限、重复、未知类型或缺 FILE 的 stdout 不能冒充完整结果。响应的 UTF-16 位置、sourceHash 与本次输入核对，错误不降格为普通未解析请求。Java `String` 与 parser offset 都按 UTF-16 单位核对，行号由同一冻结文本中的换行计算，不把字符 offset 当 UTF-8 字节位置。不是 RPC 平台、常驻服务或恢复系统。
+- `NodeFrontendSyntaxTool` 只向 helper 发送本次配置根内、有效范围中的 `.vue/.js` 文件及其 R0 原文、路径和摘要；不把工作目录设为客户树，不加载客户 `node_modules`。它关闭一条 UTF-8 JSONL stdin 后等待一次性退出。`collect-code` 的等待上限为 30 秒，同一真实输入已出现 13.179 秒的完整返回。超时仍强制终止并在有界时间内确认退出。必须核对全部选定文件都有且仅有一个处置；截断、超限、重复、未知类型或缺 FILE 的 stdout 不能冒充完整结果。响应的 UTF-16 位置、sourceHash 与本次输入核对，错误不降格为普通未解析请求。Java `String` 与 parser offset 都按 UTF-16 单位核对，行号由同一冻结文本中的换行计算，不把字符 offset 当 UTF-8 字节位置。不是 RPC 平台、常驻服务或恢复系统。
 - 新 R1 前端工具身份沿用 Node 可执行文件、框架自有 `main.cjs` 和锁文件字节摘要；静态设置及配置文件来源进入独立 profile 身份。旧 queued request 的内容变化在工具启动前拒绝。launcher 固定解析自有 helper/lockfile，不从客户 YAML 或调用方 CWD 取得工具；旧实现已具备这套固定工具身份，新四运行接线仍待实施。
 - 进程无法启动/非零退出或无法确认超时终止为 `FRONTEND_SYNTAX_TOOL_FAILED`；已确认终止的超时为 `FRONTEND_SYNTAX_TOOL_TIMEOUT`；截断、超限、JSON/记录/FILE 闭合错误为 `FRONTEND_SYNTAX_PROTOCOL_INVALID`；输出 path/hash 不属于本次 R0 为 `SOURCE_OBSERVATION_SOURCE_MISMATCH`。局部语法不支持记录该文件，独立文件可继续。
 - 使用现有工具调用上限；支持清单未命中则停，不通过不断增大深度/候选数发展通用解释器。

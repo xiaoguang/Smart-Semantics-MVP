@@ -31,6 +31,223 @@ class PrivateOntologyReadingBudgetTest {
   private static final List<String> CHANGED_ENTRY_IDS =
       List.of("0".repeat(64), "2".repeat(64));
 
+  @Test void anAuthorizedSuccessorKeepsExactOlderUnknownStartsAndTheSharedConcurrencyCeiling(
+      @org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+    var owner = store(directory, "active-history", "configured-reading");
+    var history = owner.bindOntologyReadingBudget(sourceSha("continuation"), ENTRY_IDS, 8, 6);
+    List<String> olderKeys = List.of(sha256("older 1"), sha256("older 2"),
+        sha256("older 3"), sha256("older 4"));
+    for (int i = 0; i < olderKeys.size(); i++) {
+      owner.reserveOntologyReadingStart(history, olderKeys.get(i), sha256("old logical " + i));
+    }
+    owner.observeOntologyReadingStart(history, olderKeys.get(0));
+    var originalSnapshot = owner.ontologyReadingBudget(history);
+    var originalLimits = Files.readAllBytes(directory.resolve("ontology-reading-budgets-v2")
+        .resolve(history.cohortId()).resolve("limits.json"));
+
+    assertThatThrownBy(() -> owner.prepareAuthorizedReadingCampaignWithCarry(history,
+        sha256("new grant"), 4, olderKeys.subList(0, 3)))
+        .hasMessage("ONTOLOGY_READING_CAMPAIGN_PARENT_CHANGED");
+    var approval = owner.prepareAuthorizedReadingCampaignWithCarry(history, sha256("new grant"), 4, olderKeys);
+    assertThat(approval.path("maxConcurrency").asInt()).isEqualTo(2);
+    assertThatThrownBy(() -> owner.bindAuthorizedReadingCampaign(history,
+        approval.deepCopy().put("maxConcurrency", 3))).hasMessage("ONTOLOGY_READING_CAMPAIGN_BINDING_MISMATCH");
+    assertThatThrownBy(() -> owner.bindAuthorizedReadingCampaign(history,
+        approval.deepCopy().put("priorUnsettledRequestsSha256", sha256("unmatched proof"))))
+        .hasMessage("ONTOLOGY_READING_CAMPAIGN_PARENT_CHANGED");
+
+    var child = owner.bindAuthorizedReadingCampaign(history, approval);
+    owner.verifyOntologyReadingBudgetContinuation(history, child);
+    var legacy = owner.prepareAuthorizedReadingCampaignWithCarry(child, sha256("unsafe ceiling"), 4, List.of());
+    legacy.put("schemaVersion", "ontology-authorized-reading-campaign").put("maxConcurrency", 6);
+    legacy.remove(List.of("priorUnsettledRequestKeys", "priorUnsettledRequestsSha256", "dispatchConcurrencyCeiling"));
+    assertThatThrownBy(() -> owner.bindAuthorizedReadingCampaign(child, legacy))
+        .hasMessage("ONTOLOGY_READING_CAMPAIGN_INVALID");
+    assertThat(owner.readingDispatchRequestState(child, sha256("old logical 0")))
+        .isEqualTo(PrivateModelJobResultStore.ReadingRequestState.UNSETTLED);
+    assertThatThrownBy(() -> owner.reserveOntologyReadingStart(child, sha256("repeat old"), sha256("old logical 0")))
+        .hasMessage("ONTOLOGY_READING_LOGICAL_TASK_IN_FLIGHT");
+    assertThatThrownBy(() -> owner.reserveOntologyReadingStart(history, sha256("late parent")))
+        .hasMessage("ONTOLOGY_READING_BUDGET_SEALED");
+    assertThatThrownBy(() -> owner.finishOntologyReadingStart(history, olderKeys.get(0), true))
+        .hasMessage("ONTOLOGY_READING_CAMPAIGN_PARENT_SEALED");
+    assertThatThrownBy(() -> owner.finishProvenOntologyPreDispatchRejection(history,
+        olderKeys.get(1), sha256("old logical 1"), sha256("external rejection")))
+        .hasMessage("ONTOLOGY_READING_CAMPAIGN_PARENT_SEALED");
+
+    String a = sha256("new physical A"), b = sha256("new physical B");
+    owner.reserveOntologyReadingStart(child, a, sha256("new logical A"));
+    owner.reserveOntologyReadingStart(child, b, sha256("new logical B"));
+    assertThatThrownBy(() -> owner.reserveOntologyReadingStart(child, sha256("too many")))
+        .hasMessage("ONTOLOGY_READING_CONCURRENCY_EXHAUSTED");
+    owner.observeOntologyReadingStart(child, a);
+    owner.finishOntologyReadingStart(child, a, true);
+    assertThat(owner.readingDispatchRequestState(child, sha256("new logical A")))
+        .isEqualTo(PrivateModelJobResultStore.ReadingRequestState.FINISHED);
+
+    var nextApproval = owner.prepareAuthorizedReadingCampaignWithCarry(child, sha256("next grant"), 4, List.of(b));
+    var leaf = owner.bindAuthorizedReadingCampaign(child, nextApproval);
+    var fresh = store(directory, "fresh-reader", "configured-reading");
+    var reopened = fresh.reopenOntologyReadingBudget(leaf.cohortId(), leaf.sourceBasisSha256(),
+        leaf.entryIds(), leaf.maxStarts(), leaf.maxConcurrency());
+    fresh.verifyOntologyReadingBudgetContinuation(history, reopened);
+    assertThat(reopened.maxConcurrency()).isEqualTo(1);
+    owner.reserveOntologyReadingStart(reopened, sha256("one allowed leaf dispatch"));
+    assertThatThrownBy(() -> fresh.reserveOntologyReadingStart(reopened, sha256("too many in leaf")))
+        .hasMessage("ONTOLOGY_READING_CONCURRENCY_EXHAUSTED");
+    assertThat(fresh.readingUnsettledRequestKeys(history)).containsExactlyInAnyOrderElementsOf(olderKeys);
+    assertThat(fresh.readingDispatchRequestState(reopened, sha256("new logical B")))
+        .isEqualTo(PrivateModelJobResultStore.ReadingRequestState.UNSETTLED);
+    assertThat(fresh.ontologyReadingBudget(history)).isEqualTo(originalSnapshot);
+    assertThat(Files.readAllBytes(directory.resolve("ontology-reading-budgets-v2")
+        .resolve(history.cohortId()).resolve("limits.json"))).containsExactly(originalLimits);
+  }
+
+  @Test void readsTheOriginalPhysicalAttemptWithoutConfusingALaterRun(
+      @org.junit.jupiter.api.io.TempDir Path directory) {
+    var owner = store(directory, "original-attempt", "configured-reading");
+    var binding = owner.bindOntologyReadingBudget(sourceSha("continued-source"), ENTRY_IDS, 4, 2);
+    String logical = sha256("logical activity request");
+    String original = sha256("original physical attempt");
+    String later = sha256("a later physical attempt");
+    owner.reserveOntologyReadingStart(binding, original, logical);
+    assertThat(owner.readingRequestState(binding, logical, original))
+        .isEqualTo(PrivateModelJobResultStore.ReadingRequestState.UNSETTLED);
+    owner.observeOntologyReadingStart(binding, original);
+    owner.finishOntologyReadingStart(binding, original, true);
+    owner.reserveOntologyReadingStart(binding, later, logical);
+    var before = owner.ontologyReadingBudget(binding);
+    assertThat(owner.readingRequestState(binding, logical))
+        .isEqualTo(PrivateModelJobResultStore.ReadingRequestState.UNSETTLED);
+    assertThat(owner.readingRequestState(binding, logical, original))
+        .isEqualTo(PrivateModelJobResultStore.ReadingRequestState.FINISHED);
+    assertThat(owner.readingRequestState(binding, logical, sha256("not dispatched")))
+        .isEqualTo(PrivateModelJobResultStore.ReadingRequestState.ABSENT);
+    assertThatThrownBy(() -> owner.readingRequestState(binding, sha256("different logical key"), original))
+        .hasMessage("ONTOLOGY_READING_BUDGET_INVALID");
+    assertThat(owner.ontologyReadingBudget(binding)).isEqualTo(before);
+  }
+
+  @Test void authenticatedOperationCanPinExactNativeAnchorsWithoutNewStarts(
+      @org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+    var owner=store(directory.resolve("anchor-proof"),"owner","ontology-refinement");
+    var binding=owner.bindOntologyReadingBudget(sourceSha("anchor-proof"),ENTRY_IDS,4,1);
+    java.lang.reflect.Method pin;
+    try {pin=PrivateModelJobResultStore.class.getMethod("bindOntologyNativeRecordCorrectionAnchor",ReadingBudgetBinding.class,
+        String.class,String.class,String.class,String.class,String.class,String.class,
+        PrivateModelJobResultStore.CompletedOntologyReadingVerification.class);}
+    catch(NoSuchMethodException missing){throw new AssertionError("Static source pins need the same operation's full budget authentication",missing);}
+    String receipt=sha256("source-receipt"),stable=sha256("first-stable");
+    owner.ontologyReadingBudget(binding); // Initialize the empty immutable budget, without reserving.
+    try(var proof=owner.openCompletedOntologyReadingVerification(binding)) {
+      pin.invoke(owner,binding,binding.sourceBasisSha256(),"task:one","relations","/relations/0",receipt,stable,proof);
+      owner.verifyOntologyNativeRecordCorrectionAnchor(binding.sourceBasisSha256(),"task:one","relations","/relations/0",receipt,stable);
+      var foreign=store(directory.resolve("foreign"),"owner","ontology-refinement");
+      assertThatThrownBy(()->pin.invoke(foreign,binding,binding.sourceBasisSha256(),"task:two","relations","/relations/1",receipt,sha256("second-stable"),proof))
+          .hasCauseInstanceOf(IllegalStateException.class);
+      proof.close();
+      assertThatThrownBy(()->pin.invoke(owner,binding,binding.sourceBasisSha256(),"task:two","relations","/relations/1",receipt,sha256("second-stable"),proof))
+          .hasCauseInstanceOf(IllegalStateException.class);
+    }
+    assertThat(owner.ontologyReadingBudget(binding).path("reservedStarts").asInt()).isZero();
+    owner.verifyOntologyNativeRecordCorrectionAnchor(binding.sourceBasisSha256(),"task:one","relations","/relations/0",receipt,stable);
+  }
+
+  @Test void completedConfiguredReadingProofChecksExactPhysicalAndLogicalAttempts(
+      @org.junit.jupiter.api.io.TempDir Path directory) {
+    var owner = store(directory, "settled-configured", "configured-reading");
+    var binding = owner.bindOntologyReadingBudget(sourceSha("settled-configured"), ENTRY_IDS, 4, 2);
+    String logical = sha256("settled activity request");
+    String physical = sha256("settled activity launch");
+    String unknown = sha256("undecided activity launch");
+    owner.reserveOntologyReadingStart(binding, physical, logical);
+    owner.observeOntologyReadingStart(binding, physical);
+    owner.finishOntologyReadingStart(binding, physical, true);
+    owner.reserveOntologyReadingStart(binding, unknown, logical);
+    owner.observeOntologyReadingStart(binding, unknown);
+    ObjectNode before = owner.ontologyReadingBudget(binding);
+    var otherCohort = owner.bindOntologyReadingBudget(sourceSha("foreign-cohort"), ENTRY_IDS, 4, 2);
+    var wrongPhase = store(directory, "settled-configured", "ontology-refinement");
+    try (var proof = owner.openCompletedOntologyReadingVerification(binding)) {
+      proof.verifyConfiguredReservation(owner, binding, physical, logical);
+      proof.verifyConfiguredReservation(owner, binding, physical, logical);
+      assertThatThrownBy(() -> proof.verifyConfiguredReservation(owner, binding, physical, sha256("wrong logical")))
+          .hasMessage("ONTOLOGY_READING_BUDGET_INVALID");
+      assertThatThrownBy(() -> proof.verifyConfiguredReservation(owner, binding, unknown, logical))
+          .hasMessage("ONTOLOGY_READING_BUDGET_INVALID");
+      assertThatThrownBy(() -> proof.verifyConfiguredReservation(owner, binding, sha256("not dispatched"), logical))
+          .hasMessage("ONTOLOGY_READING_BUDGET_INVALID");
+      assertThatThrownBy(() -> proof.verifyConfiguredReservation(owner, otherCohort, physical, logical))
+          .hasMessage("ONTOLOGY_COMPLETED_READING_AUTHORITY_DIFFERS");
+      assertThatThrownBy(() -> proof.verifyConfiguredReservation(wrongPhase, binding, physical, logical))
+          .hasMessage("ONTOLOGY_COMPLETED_READING_AUTHORITY_DIFFERS");
+      assertThat(owner.ontologyReadingBudget(binding)).isEqualTo(before);
+      proof.close();
+      assertThatThrownBy(() -> proof.verifyConfiguredReservation(owner, binding, physical, logical))
+          .hasMessage("ONTOLOGY_COMPLETED_READING_AUTHORITY_DIFFERS");
+    }
+    // A different operation reads the ledger again and sees a genuinely later terminal event.
+    owner.finishOntologyReadingStart(binding, unknown, true);
+    try (var fresh = owner.openCompletedOntologyReadingVerification(binding)) {
+      fresh.verifyConfiguredReservation(owner, binding, unknown, logical);
+    }
+  }
+
+  @Test void completedRecordProofKeepsLogicalTargetAndFreshCompletionRequired(
+      @org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+    var owner=store(directory.resolve("record-journal"),"record-owner","ontology-refinement");
+    var binding=owner.bindOntologyReadingBudget(sourceSha("record-proof"),ENTRY_IDS,4,1);
+    String stable=sha256("stable-record"),fp=sourceSha("record-input"),task="native-correction";
+    String key=owner.ontologyReadingAttemptKey("ontology-refinement",task,fp);
+    owner.reserveOntologyReadingRecordStart(binding,stable,1,key,task,fp);
+    owner.observeOntologyReadingStart(binding,key);owner.finishOntologyReadingStart(binding,key,true);
+    var proof=owner.openCompletedOntologyReadingVerification(binding);
+    java.lang.reflect.Method verify;
+    try{verify=proof.getClass().getMethod("verifyRecordStart",PrivateModelJobResultStore.class,ReadingBudgetBinding.class,String.class,String.class);}
+    catch(NoSuchMethodException missing){throw new AssertionError("Completed correction authentication must share the same read-only budget proof without confusing logical task roles",missing);}
+    var before=owner.ontologyReadingBudget(binding);
+    verify.invoke(proof,owner,binding,stable,key);
+    assertThatThrownBy(()->verify.invoke(proof,owner,binding,sha256("wrong-target"),key)).hasCauseInstanceOf(RuntimeException.class);
+    var run=new AnalysisRunId("analysis-run:"+sha256("record-owner"));
+    assertThatThrownBy(()->proof.verifyStart(owner,binding,run,task,fp)).isInstanceOf(RuntimeException.class);
+    assertThat(owner.ontologyReadingBudget(binding)).isEqualTo(before);
+    proof.close();assertThatThrownBy(()->verify.invoke(proof,owner,binding,stable,key)).hasCauseInstanceOf(RuntimeException.class);
+    Files.delete(directory.resolve("record-journal/ontology-reading-budgets-v2").resolve(binding.cohortId()).resolve("finished").resolve(key+".json"));
+    try(var fresh=owner.openCompletedOntologyReadingVerification(binding)) {
+      assertThatThrownBy(()->verify.invoke(fresh,owner,binding,stable,key)).hasCauseInstanceOf(RuntimeException.class);
+    }
+  }
+
+  @Test void completedReadingVerificationIsScopedReadOnlyAndCannotHideIndependentDrift(
+      @org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+    var owner=store(directory.resolve("journal"),"completed-owner","ontology-refinement");
+    var binding=owner.bindOntologyReadingBudget(sourceSha("completed"),ENTRY_IDS,5,1);
+    String fp=sourceSha("input"),task="native-completed",key=owner.ontologyReadingAttemptKey("ontology-refinement",task,fp);
+    var logical=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode()
+        .put("domain","ontology-reading-refinement-logical-task-v1").put("taskKey",task);
+    owner.reserveOntologyReadingStart(binding,key,sha256(CODEC.encodeCanonical(logical).copyToByteArray()));
+    owner.observeOntologyReadingStart(binding,key);owner.finishOntologyReadingStart(binding,key,true);
+    var open=PrivateModelJobResultStore.class.getMethod("openCompletedOntologyReadingVerification",ReadingBudgetBinding.class);
+    var proof=(AutoCloseable)open.invoke(owner,binding);
+    var verify=proof.getClass().getMethod("verifyStart",PrivateModelJobResultStore.class,ReadingBudgetBinding.class,
+        AnalysisRunId.class,String.class,String.class);
+    var run=new AnalysisRunId("analysis-run:"+sha256("completed-owner"));
+    var before=owner.ontologyReadingBudget(binding);
+    verify.invoke(proof,owner,binding,run,task,fp);verify.invoke(proof,owner,binding,run,task,fp);
+    assertThat(owner.ontologyReadingBudget(binding)).isEqualTo(before);
+    assertThatThrownBy(()->verify.invoke(proof,owner,binding,run,task,sourceSha("wrong-input"))).hasCauseInstanceOf(RuntimeException.class);
+    assertThatThrownBy(()->verify.invoke(proof,owner,binding,new AnalysisRunId("analysis-run:"+sha256("wrong-owner")),task,fp)).hasCauseInstanceOf(RuntimeException.class);
+    var wrongPhase=store(directory.resolve("journal"),"completed-owner","another-phase");
+    assertThatThrownBy(()->verify.invoke(proof,wrongPhase,binding,run,task,fp)).hasCauseInstanceOf(RuntimeException.class);
+    var another=owner.bindOntologyReadingBudget(sourceSha("different"),ENTRY_IDS,5,1);
+    assertThatThrownBy(()->verify.invoke(proof,owner,another,run,task,fp)).hasCauseInstanceOf(RuntimeException.class);
+    proof.close();assertThatThrownBy(()->verify.invoke(proof,owner,binding,run,task,fp)).hasCauseInstanceOf(RuntimeException.class);
+    Path finished=directory.resolve("journal/ontology-reading-budgets-v2").resolve(binding.cohortId()).resolve("finished").resolve(key+".json");
+    Files.delete(finished);
+    var fresh=(AutoCloseable)open.invoke(owner,binding);
+    assertThatThrownBy(()->verify.invoke(fresh,owner,binding,run,task,fp)).hasCauseInstanceOf(RuntimeException.class);fresh.close();
+  }
+
   @Test
   void configured495And8BindingAcceptsLowerNonConstantLimits(
       @org.junit.jupiter.api.io.TempDir Path temporaryDirectory)
@@ -645,6 +862,94 @@ class PrivateOntologyReadingBudgetTest {
     } catch (RuntimeException rejection) {
       return rejection;
     }
+  }
+
+  @Test void nativeSupplementalSlotKeepsOriginalThreeAndUsesSamePhysicalBudget(@org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+    var f=supplementalFixture(directory);Object token=supplementalMethod("bindOntologySupplementalCorrectionAllowance",ReadingBudgetBinding.class,ObjectNode.class).invoke(f.owner,f.budget,f.allowance);
+    var snapshot=supplementalMethod("ontologySupplementalCorrectionSnapshot",token.getClass());
+    assertThat(((ObjectNode)snapshot.invoke(f.owner,token)).path("usedAttempts").asInt()).isEqualTo(3);
+    assertThat(f.owner.ontologyReadingBudget(f.budget).path("reservedStarts").asInt()).isEqualTo(3);
+    var reserve=supplementalMethod("reserveOntologySupplementalCorrectionStart",ReadingBudgetBinding.class,token.getClass(),String.class,String.class,String.class);
+    String fp=sha256("fourth-input"),task="fourth-correction",key=f.owner.ontologyReadingAttemptKey("ontology-refinement",task,fp);
+    reserve.invoke(f.owner,f.budget,token,key,task,fp);
+    assertThat(((ObjectNode)snapshot.invoke(f.owner,token)).path("usedAttempts").asInt()).isEqualTo(4);
+    assertThat(f.owner.ontologyRefinementRecordAttemptSnapshot(f.stable,3).path("usedAttempts").asInt()).isEqualTo(3);
+    assertThatThrownBy(()->f.owner.ontologyRefinementRecordAttemptSnapshot(f.stable,4)).isInstanceOf(IllegalArgumentException.class);
+    assertThat(f.owner.ontologyReadingBudget(f.budget).path("reservedStarts").asInt()).isEqualTo(4);
+    assertThatThrownBy(()->reserve.invoke(f.owner,f.budget,token,sha256("fifth"),"fifth",sha256("fifth-input"))).hasCauseInstanceOf(IllegalStateException.class);
+    var origin=(java.util.Optional<?>)supplementalMethod("ontologySupplementalCorrectionOrigin",token.getClass()).invoke(f.owner,token);
+    assertThat(origin).isPresent();assertThat(((ObjectNode)origin.orElseThrow()).path("round").asInt()).isEqualTo(4);
+  }
+
+  @Test void supplementalAuthorityCannotMoveStoreSourceGrantOrHistory(@org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+    var f=supplementalFixture(directory);var bind=supplementalMethod("bindOntologySupplementalCorrectionAllowance",ReadingBudgetBinding.class,ObjectNode.class);
+    Object token=bind.invoke(f.owner,f.budget,f.allowance);var changed=f.allowance.deepCopy().put("authorizationSha256",sha256("different-grant"));
+    assertThatThrownBy(()->bind.invoke(f.owner,f.budget,changed)).hasCauseInstanceOf(IllegalStateException.class);
+    var foreign=store(directory.resolve("foreign"),"foreign","ontology-refinement");
+    assertThatThrownBy(()->supplementalMethod("ontologySupplementalCorrectionSnapshot",token.getClass()).invoke(foreign,token)).hasCauseInstanceOf(IllegalStateException.class);
+    var drift=f.allowance.deepCopy().put("baseHistorySha256",sha256("wrong-history"));
+    assertThatThrownBy(()->bind.invoke(f.owner,f.budget,drift)).hasCauseInstanceOf(IllegalStateException.class);
+    assertThat(f.owner.ontologyReadingBudget(f.budget).path("reservedStarts").asInt()).isEqualTo(3);
+  }
+
+  @Test void supplementalSlotRequiresKnownCompletedOriginalHistory(@org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+    var f=supplementalFixture(directory);String task="original-3";var failed=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("taskKey",task);failed.putObject("metadata").put("inputFingerprint",sha256("input-3")).put("requestStarted",true).put("requestEnded",false);
+    // An isolated unknown-history fixture: never rewrite a real journal or an immutable outcome.
+    Path outcome=Files.walk(directory).filter(p->p.getFileName().toString().equals("ontology-outcome.json")&&p.getParent().getFileName().toString().equals(task)).findFirst().orElseThrow();
+    Files.write(outcome,CODEC.encodeCanonical(failed).copyToByteArray());
+    assertThatThrownBy(()->supplementalMethod("bindOntologySupplementalCorrectionAllowance",ReadingBudgetBinding.class,ObjectNode.class).invoke(f.owner,f.budget,f.allowance)).hasCauseInstanceOf(IllegalStateException.class);
+    assertThat(f.owner.ontologyReadingBudget(f.budget).path("reservedStarts").asInt()).isEqualTo(3);
+  }
+
+  @Test void twoOwnersCompeteForOneOriginalStableSupplementalSlot(@org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+    var f=supplementalFixture(directory);var issue=supplementalMethod("bindOntologySupplementalCorrectionAllowance",ReadingBudgetBinding.class,ObjectNode.class);Object first=issue.invoke(f.owner,f.budget,f.allowance);
+    var other=store(directory,"other-run","ontology-refinement");Object second=supplementalMethod("reopenOntologySupplementalCorrectionAllowance",ReadingBudgetBinding.class,ObjectNode.class).invoke(other,f.budget,f.allowance);
+    var reserve=supplementalMethod("reserveOntologySupplementalCorrectionStart",ReadingBudgetBinding.class,first.getClass(),String.class,String.class,String.class);
+    var barrier=new CyclicBarrier(2);var pool=Executors.newFixedThreadPool(2);
+    try {var one=pool.submit(()->{barrier.await();try{String fp=sha256("race-a");reserve.invoke(f.owner,f.budget,first,f.owner.ontologyReadingAttemptKey("ontology-refinement","race-a",fp),"race-a",fp);return true;}catch(java.lang.reflect.InvocationTargetException rejected){return false;}});
+      var two=pool.submit(()->{barrier.await();try{String fp=sha256("race-b");reserve.invoke(other,f.budget,second,other.ontologyReadingAttemptKey("ontology-refinement","race-b",fp),"race-b",fp);return true;}catch(java.lang.reflect.InvocationTargetException rejected){return false;}});
+      assertThat((one.get(10,TimeUnit.SECONDS)?1:0)+(two.get(10,TimeUnit.SECONDS)?1:0)).isEqualTo(1);
+    }finally{pool.shutdownNow();}
+    assertThat(f.owner.ontologyReadingBudget(f.budget).path("reservedStarts").asInt()).isEqualTo(4);
+  }
+
+  @Test void twoJvmsCannotTakeTwoSupplementalSlotsForTheSameOriginalStable(@org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
+    var f=supplementalFixture(directory);f.owner.bindOntologySupplementalCorrectionAllowance(f.budget,f.allowance);
+    Path descriptor=directory.resolve("descriptor.json");Files.write(descriptor,CODEC.encodeCanonical(f.allowance).copyToByteArray());
+    String javaBinary=Path.of(System.getProperty("java.home"),"bin","java").toString(),cp=System.getProperty("surefire.test.class.path",System.getProperty("java.class.path"));
+    var first=new ProcessBuilder(javaBinary,"-Xmx128m","-cp",cp,SupplementalClaimProcess.class.getName(),directory.toString(),descriptor.toString(),"process-a").redirectErrorStream(true).start();
+    var second=new ProcessBuilder(javaBinary,"-Xmx128m","-cp",cp,SupplementalClaimProcess.class.getName(),directory.toString(),descriptor.toString(),"process-b").redirectErrorStream(true).start();
+    try {assertThat(first.waitFor(20,TimeUnit.SECONDS)).isTrue();assertThat(second.waitFor(20,TimeUnit.SECONDS)).isTrue();
+      String a=new String(first.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8),b=new String(second.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+      assertThat(first.exitValue()).as(a).isZero();assertThat(second.exitValue()).as(b).isZero();
+      assertThat((a.contains("CLAIMED")?1:0)+(b.contains("CLAIMED")?1:0)).isEqualTo(1);
+    }finally {first.destroyForcibly();second.destroyForcibly();}
+    assertThat(f.owner.ontologyReadingBudget(f.budget).path("reservedStarts").asInt()).isEqualTo(4);
+  }
+  public static final class SupplementalClaimProcess {
+    public static void main(String[] args) throws Exception {
+      var owner=store(Path.of(args[0]),args[2],"ontology-refinement");
+      var descriptor=(ObjectNode)CODEC.parseStrictJson(ImmutableBytes.copyOf(Files.readAllBytes(Path.of(args[1]))));
+      var token=owner.reopenOntologySupplementalCorrectionAllowance(descriptor);
+      var budget=owner.reopenOntologyReadingBudget(token.descriptor().path("cohortId").asText(),token.descriptor().path("sourceBasisSha256").asText(),ENTRY_IDS,8,2);
+      String fp=sha256(args[2]);
+      try {owner.reserveOntologySupplementalCorrectionStart(budget,token,owner.ontologyReadingAttemptKey("ontology-refinement",args[2],fp),args[2],fp);System.out.println("CLAIMED");}
+      catch(IllegalStateException rejected){System.out.println("REJECTED");}
+    }
+  }
+
+  private static java.lang.reflect.Method supplementalMethod(String name,Class<?>... types) {
+    try{return PrivateModelJobResultStore.class.getMethod(name,types);}catch(NoSuchMethodException missing){throw new AssertionError("Original three-round contract lacks a protected supplemental slot: "+name,missing);}
+  }
+  private record SupplementalFixture(PrivateModelJobResultStore owner,ReadingBudgetBinding budget,ObjectNode allowance,String stable) {}
+  private static SupplementalFixture supplementalFixture(Path directory) throws Exception {
+    var owner=store(directory,"supplement-owner","ontology-refinement");var budget=owner.bindOntologyReadingBudget(sourceSha("supplement-source"),ENTRY_IDS,8,2);String stable=sha256("original-stable");
+    var origins=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+    for(int r=1;r<=3;r++){String task="original-"+r,fp=sha256("input-"+r),key=owner.ontologyReadingAttemptKey("ontology-refinement",task,fp);owner.reserveOntologyReadingRecordStart(budget,stable,r,key,task,fp);owner.observeOntologyReadingStart(budget,key);owner.finishOntologyReadingStart(budget,key,true);var outcome=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("taskKey",task);outcome.putObject("metadata").put("inputFingerprint",fp).put("requestStarted",true).put("requestEnded",true);owner.writeOntologyOutcome(task,outcome);origins.add(owner.ontologyRefinementRecordAttemptOrigin(stable,r,3).orElseThrow());}
+    String receipt=sha256("original-native-receipt");owner.bindOntologyNativeRecordCorrectionAnchor(budget,budget.sourceBasisSha256(),"task:original","metrics","/ontology/metrics/0",receipt,stable);
+    var history=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();history.set("snapshot",owner.ontologyRefinementRecordAttemptSnapshot(stable,3));history.set("origins",origins);
+    var allowance=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode().put("schemaVersion","ontology-native-supplemental-correction-allowance").put("stableIdentity",stable).put("cohortId",budget.cohortId()).put("sourceBasisSha256",budget.sourceBasisSha256()).put("originalTaskRef","task:original").put("category","metrics").put("path","/ontology/metrics/0").put("originalSourceReceiptSha256",receipt).put("baseHistorySha256",sha256(CODEC.encodeCanonical(history).copyToByteArray())).put("authorizationSha256",sha256("approved-one-extra")).put("mechanismGateSha256",sha256("actual-negative-positive-gate"));
+    return new SupplementalFixture(owner,budget,allowance,stable);
   }
 
   private static String sourceSha(String label) {

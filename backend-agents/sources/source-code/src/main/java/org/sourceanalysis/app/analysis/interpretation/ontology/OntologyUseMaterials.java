@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -43,6 +46,8 @@ public final class OntologyUseMaterials {
   private final ObjectNode input;
   private final ObjectNode organizationReceipt;
   private final ObjectNode sourceMap;
+  private final OntologyEvidenceCorpus.EntryBytes entryBytes;
+  private final List<String> originalEntryIds;
   private final String sourceMapSha256;
   private final String organizationReceiptSha256;
   private final String materialFingerprint;
@@ -51,17 +56,67 @@ public final class OntologyUseMaterials {
 
   OntologyUseMaterials(
       String sourceKey, ObjectNode input, ObjectNode organizationReceipt, ObjectNode sourceMap) {
+    this(sourceKey, input, organizationReceipt, sourceMap, false);
+  }
+
+  /** Takes the Preparer's completed private trees; that owner must perform no further mutation. */
+  static OntologyUseMaterials fromCompletedPreparation(
+      String sourceKey, ObjectNode input, ObjectNode organizationReceipt, ObjectNode sourceMap) {
+    return new OntologyUseMaterials(sourceKey, input, organizationReceipt, sourceMap, true);
+  }
+
+  /** Retains the actual corpus owner and the preparer's exact entry order, never decoded trees. */
+  static OntologyUseMaterials fromCompletedPreparation(
+      String sourceKey, ObjectNode input, ObjectNode organizationReceipt, ObjectNode sourceMap,
+      OntologyEvidenceCorpus.EntryBytes entries, List<String> originalEntryIds) {
+    return new OntologyUseMaterials(
+        sourceKey, input, organizationReceipt, sourceMap, true, entries, originalEntryIds);
+  }
+
+  private OntologyUseMaterials(
+      String sourceKey,
+      ObjectNode input,
+      ObjectNode organizationReceipt,
+      ObjectNode sourceMap,
+      boolean completedPreparation) {
+    this(sourceKey, input, organizationReceipt, sourceMap, completedPreparation, null, List.of());
+  }
+
+  private OntologyUseMaterials(
+      String sourceKey,
+      ObjectNode input,
+      ObjectNode organizationReceipt,
+      ObjectNode sourceMap,
+      boolean completedPreparation,
+      OntologyEvidenceCorpus.EntryBytes entryBytes,
+      List<String> originalEntryIds) {
     if (sourceKey == null || sourceKey.isBlank())
       throw new IllegalArgumentException("sourceKey must be nonblank");
     this.sourceKey = sourceKey;
-    this.input = copy("input", input);
+    this.input = completedPreparation ? Objects.requireNonNull(input, "input") : copy("input", input);
     if (!INPUT_FIELDS.equals(fieldNames(this.input)))
       throw new IllegalArgumentException("P02 input must contain exactly its formal fields");
-    this.organizationReceipt = copy("organizationReceipt", organizationReceipt);
-    this.sourceMap = copy("sourceMap", sourceMap);
-    this.sourceMapSha256 = UseTaskManifest.sha256(CANONICAL.encodeCanonical(this.sourceMap));
+    this.organizationReceipt = completedPreparation
+        ? Objects.requireNonNull(organizationReceipt, "organizationReceipt")
+        : copy("organizationReceipt", organizationReceipt);
+    this.sourceMap = completedPreparation
+        ? Objects.requireNonNull(sourceMap, "sourceMap") : copy("sourceMap", sourceMap);
+    this.entryBytes = entryBytes;
+    this.originalEntryIds = List.copyOf(originalEntryIds);
+    if (entryBytes != null) {
+      if (!completedPreparation || !sourceKey.equals(entryBytes.sourceKey())
+          || !(this.sourceMap.get("originalEntries") instanceof ArrayNode originals)
+          || !originals.isEmpty()
+          || this.originalEntryIds.size() != entryBytes.entryIds().size()
+          || !new HashSet<>(this.originalEntryIds).equals(entryBytes.entryIds())) {
+        throw new IllegalArgumentException("P02 original entry owner is invalid");
+      }
+      this.sourceMapSha256 = canonicalSourceMapDigest();
+    } else {
+      this.sourceMapSha256 = canonicalDigest(this.sourceMap);
+    }
     this.organizationReceiptSha256 =
-        UseTaskManifest.sha256(CANONICAL.encodeCanonical(this.organizationReceipt));
+        canonicalDigest(this.organizationReceipt);
     this.materialFingerprint = legacyMaterialFingerprint(this.input, this.sourceMap);
   }
 
@@ -73,12 +128,35 @@ public final class OntologyUseMaterials {
     return input.deepCopy();
   }
 
+  /** Read-only planner borrow; the sole caller must never mutate or expose owned descendants. */
+  ObjectNode plannerInput() {
+    return input;
+  }
+
   public ObjectNode organizationReceipt() {
     return organizationReceipt.deepCopy();
   }
 
   public ObjectNode sourceMap() {
-    return sourceMap.deepCopy();
+    ObjectNode copy = sourceMap.deepCopy();
+    if (entryBytes != null) {
+      ArrayNode originals = copy.putArray("originalEntries");
+      for (String entryId : originalEntryIds) {
+        originals.addObject().put("entryId", entryId)
+            .set("originalEvidence", entryBytes.read(entryId));
+      }
+    }
+    return copy;
+  }
+
+  /** Bounded planning inputs; complete source authority remains owned by this material. */
+  ObjectNode plannerSourceMap() {
+    ObjectNode snapshot = JSON.objectNode();
+    for (String field : List.of("sourceKey", "aliases", "sourceLocators", "literalNavigation")) {
+      JsonNode value = sourceMap.get(field);
+      if (value != null) snapshot.set(field, value.deepCopy());
+    }
+    return snapshot;
   }
 
   /** Complete immutable global source-map identity; it is not a task-local projection digest. */
@@ -94,6 +172,16 @@ public final class OntologyUseMaterials {
   /** Cached legacy manifest-v1 material identity, calculated from the internally owned trees. */
   String materialFingerprint() {
     return materialFingerprint;
+  }
+
+  /** Program-side only; absence means that historical discovery coverage was not recorded. */
+  ArrayNode discoveryNotices() {
+    JsonNode notices = organizationReceipt.get("technicalDiscoveryNotices");
+    return notices instanceof ArrayNode values ? values.deepCopy() : null;
+  }
+
+  String discoveryScopeState() {
+    return organizationReceipt.path("technicalDiscoveryScopeState").asText("UNRECORDED");
   }
 
   /** Returns a copied use inventory, or {@code null} when it is missing or not an array. */
@@ -173,6 +261,25 @@ public final class OntologyUseMaterials {
   synchronized void requireExactOriginalEntries(OntologyEvidenceCorpus corpus) {
     Objects.requireNonNull(corpus, "corpus");
     if (lastVerifiedCorpus == corpus) return;
+    if (entryBytes != null) {
+      if (entryBytes == corpus.entryBytes()
+          && sourceKey.equals(corpus.sourceKey())) {
+        lastVerifiedCorpus = corpus;
+        return;
+      }
+      Set<String> seen = new TreeSet<>();
+      for (String entryId : originalEntryIds) {
+        seen.add(entryId);
+        if (!corpus.hasExactEntry(entryId, entryBytes.read(entryId))) {
+          throw new IllegalArgumentException("ORIGINAL_ENTRY_IDENTITY_MISMATCH: " + entryId);
+        }
+      }
+      if (!seen.equals(corpus.entryIds())) {
+        throw new IllegalArgumentException("ORIGINAL_ENTRY_IDENTITY_MISMATCH: P02 entries differ from corpus");
+      }
+      lastVerifiedCorpus = corpus;
+      return;
+    }
     Set<String> seen = new TreeSet<>();
     for (JsonNode row : requiredArray(sourceMap, "originalEntries", "P02 source map")) {
       ObjectNode original = object(row, "P02 original entry");
@@ -251,7 +358,64 @@ public final class OntologyUseMaterials {
     for (String field : LEGACY_MATERIAL_SOURCE_MAP_FIELDS) {
       if (sourceMap.has(field)) selectedSourceMap.set(field, sourceMap.get(field));
     }
-    return UseTaskManifest.sha256(CANONICAL.encodeCanonical(value));
+    return canonicalDigest(value);
+  }
+
+  private static String canonicalDigest(JsonNode value) {
+    try {
+      java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+      try (var sink = new java.security.DigestOutputStream(java.io.OutputStream.nullOutputStream(), digest)) {
+        CANONICAL.writeCanonical(value, sink);
+      }
+      return java.util.HexFormat.of().formatHex(digest.digest());
+    } catch (java.io.IOException | java.security.NoSuchAlgorithmException unavailable) {
+      throw new IllegalStateException("canonical material digest unavailable", unavailable);
+    }
+  }
+
+  /** Streams the existing complete source-map encoding with one canonical entry at a time. */
+  private String canonicalSourceMapDigest() {
+    try {
+      java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+      try (var sink = new java.security.DigestOutputStream(OutputStream.nullOutputStream(), digest)) {
+        writeCanonicalSourceMap(sink);
+      }
+      return java.util.HexFormat.of().formatHex(digest.digest());
+    } catch (IOException | java.security.NoSuchAlgorithmException unavailable) {
+      throw new IllegalStateException("canonical material digest unavailable", unavailable);
+    }
+  }
+
+  private void writeCanonicalSourceMap(OutputStream sink) throws IOException {
+    List<String> fields = new ArrayList<>();
+    sourceMap.fieldNames().forEachRemaining(fields::add);
+    fields.sort((left, right) -> java.util.Arrays.compareUnsigned(
+        left.getBytes(StandardCharsets.UTF_8), right.getBytes(StandardCharsets.UTF_8)));
+    sink.write('{');
+    boolean firstField = true;
+    for (String field : fields) {
+      if (!firstField) sink.write(',');
+      firstField = false;
+      CANONICAL.writeCanonical(JSON.textNode(field), sink);
+      sink.write(':');
+      if (!"originalEntries".equals(field)) {
+        CANONICAL.writeCanonical(sourceMap.get(field), sink);
+        continue;
+      }
+      sink.write('[');
+      boolean firstEntry = true;
+      for (String entryId : originalEntryIds) {
+        if (!firstEntry) sink.write(',');
+        firstEntry = false;
+        sink.write("{\"entryId\":".getBytes(StandardCharsets.UTF_8));
+        CANONICAL.writeCanonical(JSON.textNode(entryId), sink);
+        sink.write(",\"originalEvidence\":".getBytes(StandardCharsets.UTF_8));
+        entryBytes.writeCanonicalEntry(entryId, sink);
+        sink.write('}');
+      }
+      sink.write(']');
+    }
+    sink.write('}');
   }
 
   private static ObjectNode copy(String name, ObjectNode value) {

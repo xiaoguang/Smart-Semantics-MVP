@@ -79,6 +79,11 @@ final class OntologyFrozenSourceRouting {
           "model-job-execution-config-v29",
           "model-job-execution-config-v30",
           "model-job-execution-config-v38",
+          "ontology-source-selection-reading-execution",
+          OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION,
+          OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION,
+          OntologyUsePublicationContract.SHARED_EXECUTION_CONFIGURATION,
+          OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION,
           OntologyUsePublicationContract.EXECUTION_CONFIGURATION);
   private static final JsonFactory FACTORY =
       JsonFactory.builder()
@@ -147,7 +152,9 @@ final class OntologyFrozenSourceRouting {
     }
   }
 
-  record ProjectionMetadata(ObjectNode rule, ObjectNode selectedScope, ObjectNode identity) {
+  record ProjectionMetadata(ObjectNode rule, ObjectNode selectedScope, ObjectNode identity,
+      String compactReadingCommonSha256, String sharedPriorReadingCommonSha256,
+      String modelProtocol, String validationPolicy) {
     ProjectionMetadata {
       rule = rule.deepCopy(); selectedScope = selectedScope.deepCopy();
       identity = identity.deepCopy();
@@ -202,13 +209,15 @@ final class OntologyFrozenSourceRouting {
   private enum Position {
     ROOT,
     CONFIG,
+    ONTOLOGY,
     PATHS,
     POLICIES,
     CONTROLS,
     ORCHESTRATION,
     SCOPE,
     RECEIPT,
-    USE_EXECUTION
+    USE_EXECUTION,
+    READING_RESOURCES
   }
 
   private static void scan(JsonParser parser, Position position, Selection selected)
@@ -255,6 +264,12 @@ final class OntologyFrozenSourceRouting {
         case CONFIG -> {
           if ("policies".equals(field)) scan(parser, Position.POLICIES, selected);
           else if ("paths".equals(field)) scan(parser, Position.PATHS, selected);
+          else if ("ontology".equals(field) && parser.currentToken() == JsonToken.START_OBJECT)
+            scan(parser, Position.ONTOLOGY, selected);
+          else skip(parser, selected);
+        }
+        case ONTOLOGY -> {
+          if ("modelEvidenceProjection".equals(field)) selected.normalizedProjection = capture(parser, selected);
           else skip(parser, selected);
         }
         case PATHS -> {
@@ -273,6 +288,7 @@ final class OntologyFrozenSourceRouting {
         }
         case ORCHESTRATION -> {
           if ("budget".equals(field)) selected.budget = capture(parser, selected);
+          else if ("modelProtocol".equals(field)) selected.modelProtocol = capture(parser, selected);
           else if ("identity".equals(field) && selected.projection != null)
             selected.identity = capture(parser, selected);
           else if ("scope".equals(field)) scan(parser, Position.SCOPE, selected);
@@ -288,6 +304,15 @@ final class OntologyFrozenSourceRouting {
         }
         case USE_EXECUTION -> {
           if ("executionBinding".equals(field)) selected.executionBinding = capture(parser, selected);
+          else if ("resourceDigests".equals(field)
+              && (OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION.equals(text(selected.schema))
+                  || "ontology-source-selection-reading-execution".equals(text(selected.schema))))
+            scan(parser, Position.READING_RESOURCES, selected);
+          else skip(parser, selected);
+        }
+        case READING_RESOURCES -> {
+          if ("compactReadingCommonSha256".equals(field)) selected.compactReadingResource = capture(parser, selected);
+          else if ("sharedPriorReadingCommonSha256".equals(field)) selected.sharedPriorReadingResource = capture(parser, selected);
           else skip(parser, selected);
         }
       }
@@ -341,9 +366,13 @@ final class OntologyFrozenSourceRouting {
     private JsonNode receiptEntryIds;
     private JsonNode projection;
     private JsonNode firstLayerRules;
+    private JsonNode modelProtocol;
     private JsonNode selectedScope;
     private JsonNode identity;
     private JsonNode executionBinding;
+    private JsonNode compactReadingResource;
+    private JsonNode sharedPriorReadingResource;
+    private JsonNode normalizedProjection;
     private boolean refinementIsNull;
     private final Set<String> rootFields = new java.util.LinkedHashSet<>();
     private long metadataBytes;
@@ -386,8 +415,14 @@ final class OntologyFrozenSourceRouting {
     }
 
     private Optional<ProjectionMetadata> projectionMetadata(String version) {
-      boolean sourceValidatedRules = "model-job-execution-config-v38".equals(version)
-          || OntologyUsePublicationContract.EXECUTION_CONFIGURATION.equals(version);
+      boolean sourceSelection = "ontology-source-selection-reading-execution".equals(version);
+      boolean shared = OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(version);
+      boolean savedFrontend = OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(version)
+          || (shared || sourceSelection) && rootFields.contains("savedFrontendProjection");
+      boolean authorized = OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION.equals(version)
+          || ((savedFrontend || shared) && rootFields.contains("readingCampaign"));
+      boolean sourceValidatedRules = sourceSelection || "model-job-execution-config-v38".equals(version)
+          || shared || authorized || savedFrontend || OntologyUsePublicationContract.EXECUTION_CONFIGURATION.equals(version);
       if (!"model-job-execution-config-v30".equals(version) && !sourceValidatedRules) {
         if (projection != null || firstLayerRules != null) throw invalid();
         return Optional.empty();
@@ -395,17 +430,33 @@ final class OntologyFrozenSourceRouting {
       if (sourceValidatedRules ? !(firstLayerRules instanceof ObjectNode rules)
               || rules.size() != 2
               || !"ontology-use-material-projection-v2".equals(rules.path("materialProjection").asText())
-              || !"ontology-use-validation-v2".equals(rules.path("validationPolicy").asText())
+              || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.supportsFirstLayerValidationPolicy(rules.path("validationPolicy").asText())
           : firstLayerRules != null) throw invalid();
+      Set<String> expectedRoots = new java.util.HashSet<>(Set.of("schemaVersion", "normalizedConfig", "profile", "sourceBasis",
+          "upstreamRefs", "selectedScope", "manifest", "outputControls", "modelSettings", "useExecution", "refinementExecution",
+          "orchestration", "modelEvidenceProjection"));
+      if (sourceValidatedRules) expectedRoots.add("firstLayerRules");
+      if (authorized || sourceSelection) expectedRoots.add("readingCampaign");
+      if (savedFrontend) expectedRoots.add("savedFrontendProjection");
+      boolean separated = OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION.equals(version);
+      String selectedRule = projection instanceof ObjectNode ruleNode ? text(ruleNode.get("ruleVersion")) : null;
+      boolean sharedPrior = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_SHARED_PRIOR_READING_PROJECTION.equals(selectedRule);
+      if (separated || sourceSelection ? !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isScopedReadingProjection(selectedRule)
+          : !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_PROJECTION_V1.equals(selectedRule)) throw invalid();
+      String compactDigest = null;
+      String sharedPriorDigest = null;
+      if (separated || sourceSelection) {
+        compactDigest = text(compactReadingResource);
+        if (!compactDigest.matches("[0-9a-f]{64}")) throw invalid();
+      }
+      if (sharedPrior) {
+        if (!selectedRule.equals(text(normalizedProjection))) throw invalid();
+        sharedPriorDigest = text(sharedPriorReadingResource);
+        if (!sharedPriorDigest.matches("[0-9a-f]{64}")) throw invalid();
+      } else if (sharedPriorReadingResource != null) throw invalid();
       if (!(projection instanceof ObjectNode rule) || rule.size() != 1
-          || !"ontology-model-evidence-projection-v1".equals(text(rule.get("ruleVersion")))
           || !refinementIsNull
-          || !rootFields.equals(sourceValidatedRules ? Set.of("schemaVersion", "normalizedConfig", "profile", "sourceBasis",
-              "upstreamRefs", "selectedScope", "manifest", "outputControls", "modelSettings",
-              "useExecution", "refinementExecution", "orchestration", "modelEvidenceProjection", "firstLayerRules")
-              : Set.of("schemaVersion", "normalizedConfig", "profile", "sourceBasis",
-              "upstreamRefs", "selectedScope", "manifest", "outputControls", "modelSettings",
-              "useExecution", "refinementExecution", "orchestration", "modelEvidenceProjection"))
+          || !rootFields.equals(expectedRoots)
           || !(selectedScope instanceof ObjectNode selected) || !(identity instanceof ObjectNode scopedIdentity)
           || !(executionBinding instanceof ObjectNode binding))
         throw invalid();
@@ -423,7 +474,9 @@ final class OntologyFrozenSourceRouting {
       String bindingSha = org.sourceanalysis.app.analysis.knowledge.OntologyPublicationSupport.sha256Hex(
           new org.sourceanalysis.app.artifact.CanonicalJsonCodec().encodeCanonical(binding).copyToByteArray());
       if (!bindingSha.equals(text(scopedIdentity.get("executionBindingSha256")))) throw invalid();
-      return Optional.of(new ProjectionMetadata(rule, selected, scopedIdentity));
+      return Optional.of(new ProjectionMetadata(rule, selected, scopedIdentity, compactDigest, sharedPriorDigest,
+          modelProtocol != null && modelProtocol.isTextual() ? modelProtocol.textValue() : null,
+          firstLayerRules == null ? null : firstLayerRules.path("validationPolicy").asText(null)));
     }
 
     private Optional<ScopedReadingMetadata> scopedReading() {

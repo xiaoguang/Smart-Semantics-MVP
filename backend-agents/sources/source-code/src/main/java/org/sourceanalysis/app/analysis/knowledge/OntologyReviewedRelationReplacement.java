@@ -49,7 +49,7 @@ public final class OntologyReviewedRelationReplacement {
         || !prepared.request().taskId().equals(task.taskRef())
         || !"REFERENCE".equals(prepared.request().taskKind())
         || !"urn:sourceanalysis:ontology-reference-response-v3".equals(prepared.schema().path("$id").asText())
-        || !JSON.encodeCanonical(packet.input()).equals(prepared.request().untrustedInputJson())
+        || !JSON.encodeCanonical(packet.modelEvidence()).equals(prepared.request().untrustedInputJson())
         || !JSON.encodeCanonical(prepared.schema()).equals(prepared.request().outputJsonSchema())
         || !packet.input().path("taskPrerequisites").equals(sortedPrerequisites(prerequisites))) throw invalid();
     OntologyUseRequestAssembler.verifyReferenceEvidenceMenu(packet.input(), packet.sourceMap());

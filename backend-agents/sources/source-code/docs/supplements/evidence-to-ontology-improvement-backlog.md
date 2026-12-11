@@ -1,6 +1,60 @@
 # 证据到本体识别：25项改良与当前缺口
 
+## 当前一键验收的未决项
+
+- **库存原答缺端点。** 本次待入库查询恢复了「待入库单据 → 单据明细 → 商品」，仓库筛选关系也指向明细。另一用途的库存流水原答写了「单据明细关联商品」，目标引用仍是 `null`，两份复核均为未决。保留正式候选及两份意见。 [冻结源码、原答和正式值对照](../../.workspace/ontology-warehouse-oneclick-20261209T052616Z/inventory-recognition-review.md)
+- **一项 Java 入口定位失败。** `GET /person/getPersonByType` 保存了 `JDT_QUERY_FAILED`。该路径未进入本轮实际出站用途；采集、两轮阅读及正式重开整体已完成。留存精确失败位置，原因待独立核查。 [真实采集日志](../../.workspace/ontology-warehouse-oneclick-20261209T052616Z/commands/05-collect-code/stderr#L313) · [一键验收](../plans/warehouse-shared-source-object-query.md#当前一键入口与正式验收)
+
+## 真实新识别的数据验收阻断：本轮处理，不因登记Backlog而延期
+
+### Sol/ultra复核后的低耦合核对与追加纠正（真实机制通过，业务门未关）
+
+执行依据为[详细后继实施计划](../plans/low-coupling-claim-review-implementation.md)，旧源采集及首轮Schema不动。原三轮Reader不可用参数4读原事件；获准追加仍是原stable唯一第四槽。原800账本保留，获准后继20不叠加原余11；当前后继8次已启动／观察／结束（机制4、客户whole4）。库存五节点业务门已通过；采购、退货及最终累计验收未关闭。
+
+[诊断与实际推演](../reviews/low-coupling-root-diagnosis-and-design-probes-20261111.md)已完成两份独立Sol/ultra诊断及一次反证复查。原先“可直接复用正确旧PATCH”的建议已被三轮原件反证撤回；不得自行补行号/删越权字段后称原答正例。当前不足以改变采集层、首轮Schema或重新读全批。
+
+现有Material已生成有限实际用法，Runtime/Composition已接显式选择；旧呈现、原答和正式结果保持。隔离探针已核实际结构展开、说明不影响结构、闭合q×q负例到达语义门、过期回执拒绝及中性合法源码表达式通过原policy/首轮Schema/CHECK接受。0.986秒/约129MiB，业务模型启动0，不是客户修复或正式端到端通过。
+
+当前成员整记录合同已通过最小真实新READ／独立CHECK正反例；旧首对失败和未接受的附带说明诊断保留。242项直接相关回归通过，发布／证据身份分离另有34项相关检查通过；历史四份请求同字节。四份客户whole CHECK原答完整保存，但订单坏引文曾中断整批：现已逐记录隔离，并由正式saved-wrapper零调用发布（caf65cfe…），原FAILED不改。接下来仍须三个必要owner与采购／退货的真实纠正、采用及独立重开；不能将已有工程门写成这些业务已修好。数据门未关前不做HTML或推广其他业务。
+
+保存恢复的准备344.495秒、执行发布621.844秒，峰值RSS分别3,899,432,960B、4,028,051,456B，新增模型0。1秒CPU采样只证实分配／GC活动，没有符号化Java热点；尚不能认定该耗时来自具体方法。此性能问题留有实物，不借本轮扩大上游／缓存祖先树或加堆。
+
+### 当前公式核对与采用保护（库存五节点有限通过，其他范围不扩大）
+
+[真实否证及程序保护](../reviews/current-formula-reference-root-verification-20261111.md)保留r6坏计算未采用、旧Luna误ACCEPT的原件。当前库存金额及其四个必要依赖已真实纠正／独立核对、正式采用，并由ecf6625a… fresh Reader独立恢复：2386条键序保持，恰五个获准目标变化、2381条其他完整记录相同。引用菜单、当前定义和共同采用仍共用准确回执；缺/漂移/未认证/悬空分别阻断。这个五节点结论不外推为全目录公式正确或新旧全系统优劣。
+
+研究回放只从旧map切换新比较，不等同完整新Context准备。原首轮允许BINDING、LITERAL.expression及UNKNOWN；没有源码重采或新数学校验器的必要性证据。四目标追加额度按各自真实历史核验，不因新run或后继预算重置。根因未闭合前不继续下游展示或相同CHECK追加。
+
+### 首轮职责校准及真实对照后的当前门
+
+[有限A／B真实结果](../reviews/reading-responsibilities-controlled-trial-20261110.md)已保存10 READ＋10 CHECK新答、6次环境失败，无重发；共享段748／800，剩52。B未达到推广门，不增加正文，不把低错引或少答关系当业务成功，不展开旧18—30小时二轮方案。该研究没有改生产代码或业务结果，原父计划未关闭。
+
+同记录完整问题保存及准确owner交接的组件门已通过：73项直接检查、两份真实原答模块复验；旧报告精确重现，正确兄弟及有效／隔离集合保持。新规则与旧规则分派，纯程序owner索引不进入模型前置。正式JAR及非空新报告正式独立认证尚未完成，不能算业务修复。优先剩余为二轮准确非引文问题的纠正及当前整记录重核，然后才做普通关系单次端点选择和真实表达式适配。采购新A的文字／别名／地址仍互相矛盾，B无关系；财务B有缺量引用；退货行级角色未稳；库存同B两次有错有对。不得逐例写规则、禁止一切自环或靠HTML修补。
+
+通用执行门：追加模型调用只用于已定位的共同机制修复及必要影响验证，不为补齐次数、修提示字段或下游表现而派发。先最小输入定位、修复并验证根因，再向下游推进；额外22次许可不是消费任务。当前追加0，不以修复“问题为何修不完”冒称所有初始错答原因已经查明。
+
+本实验的核对适配器也有明确缺陷：计时double不适配规范Codec、引用检查误用jsonPointer、研究CHECK错误索要recordType/jsonPointer。失败终态已按真实进程完成捕获补齐，引用用category/path另存机械核查；不改旧原答，不把无效核对要求登记成缺源码。未通过的完整重复门与生产采用门保留，32次路线评估不冒充四业务生产修复。
+
+客户端点、退货／出库具体边界、库存金额粒度及请购—采购—入库链的原答／端点矛盾，已列入[当前问题表](../reviews/historical-real-e2e-observed-issues-20261109.md#当前必处理的数据问题先于最终图验收)和原H4／H5执行门。正确来源、成功保存和网页可读都不能证明这些业务结论正确；不按名称修图，不手工提供正确后像。先修确定接线，再由受限真实阅读及独立核对形成可采用决定；无决定不替换旧已审结果。金额问题先分清文字歧义和真实公式错误。
+
+[共同根因核查](../reviews/native-real-e2e-shared-root-causes-20261110.md)及[生产详细设计](../modules/evidence-ontology/native-issue-guided-repair.md)已完成，实施归入[原plan新增checklist](../plans/frozen-source-real-e2e-unblocking.md#native-issue-guided-repair-checklist)和[七阶段子计划](../plans/native-issue-guided-repair-implementation.md)。当前只改文档，未启动实现或调用。待修是准确问题交接、关系有限修正、缺定义先补具体类型、独立CHECK与同等机械复验、只替换被接受revision，以及正式候选／有效索引；不能把这组必修项登记Backlog后视为延期或以HTML更清楚关闭。
+
+此轮诊断的共同问题是“解释语句与结构化实体引用／口径不一致”未完整进入核对与纠正，不能逐例堆业务规则。新原答、失败及修正历史保持，旧四修复／三对／七事实与新识别复现分别验收。
+
 ## 当前去重实施清单与原25项的关系
+
+### 续接准备的正式读取前置（未关闭）
+
+[续接实施报告](../reviews/frozen-source-continuation-remediation-implementation-20261109.md)记录三个接点及真实验证，不新增业务幻觉统计或扩大原25项关闭范围：
+
+- Runtime前置策略重复整树恢复：已在获准四文件内薄改为完整字节＋类型化清单认证，随后通过真实来源/控制请求门。
+- 旧LOCAL的649,926,632B全局清单曾在Canonical与PublicationSupport大JSON恢复失败。两个读取接点获准薄改后，4GiB堆完整准备通过，224.205秒、RSS5,195,259,904B；原件不转换。仍须读取该大件，不宣称全局存储/整体性能已解决。
+- 43项准确准备现已全部证明为原Provider字符门阻断，实际输入1.478097—3.638037MB。不是43次模型失败、缺源码或NO_LINK。后续精简表示须用新准确身份重新准备并核预算，不能修改旧冻结上限/摘要放行。
+- 普通B空菜单的Reader分派已在获准第七文件修正，五项直接正反例通过。正式CLI继续发现CatalogPublisher两处同样的affected限制，已保存薄提案并请求第八文件授权；Writer未通过前保留PUBLICATION_CONTRACT_UNAVAILABLE安全停止，准确终态保持。该问题属于程序交接，不能写成缺源码或LLM错误。
+
+CLI对发布端拒绝仍只给CONFIGURATION_INVALID，缺安全的阶段定位；本轮只记录该诊断缺口，不扩大CLI错误合同。
+
+四条修复、三对采用、七条事实及原额度继续保留。源门未过时不收口RUNNING、不制造新图，不新增模型调用。两个旧集成夹具失败与失败的基线对照如实保存，未作为“原有问题所以忽略”的依据。
 
 现有25项/EXP/CG的ID和历史关闭范围保持，不增加“15个业务错误”。[当前代码矩阵](../reviews/evidence-ontology-experiment-production-reconciliation-20261101.md#15项差异的本轮准确处置)列实施前定位与本轮处置；[生产实施部分](../modules/evidence-ontology/business-view-derivation.md#实施差异与后续生产整改)拥有接点及验收。紧凑v24正式发布/重开已通过，不能把当前结果仍写成全部未实施；也不能把有限交付扩大为全范围关闭。
 
@@ -113,6 +167,7 @@ fresh typed Reader现已核验LOCAL93＋CATALOG302的全部395处置；320份结
 - 当前原答没有自填key/id，而旧第二层菜单只认原对象key，造成不能直接复用。已写[有限交接设计](../modules/evidence-ontology/current-record-handoff.md)，通过程序既有记录目录和完整payload指纹生成地址；直接反例已复现，尚须实现后GREEN及正式链核对。这个地址不替代业务身份、来源证明或采用决定。
 - 补读一个签发任务的多个块，每块都重开同一v4基线。直接计数反例两块2次，目标同调用内复用为1次；不建全局缓存，不减逐块来源核验。整链内存7GB目标仍未达到，不能以这一计数收益宣称整体内存问题解决。
 - 本次一个0.107281MB计算请求返回`max_output_tokens`，失败捕获中发现连续523855个空白字符，源输入和Schema约30KB并非自身超过窗口的证明；另一个0.847855MB关系请求同报错但没有此空白模式。保留原请求、Schema和失败，不能统一归因为上下文越界或业务推理能力。计算raw上游已有`[truncated...]`标记，不能只凭外层COMPLETE/8MiB限额声称上游文本完整。Provider格式/截断诊断的统一整改仍开放。
+- 正常速度新联合运行的[有限只读诊断](../reviews/frozen-source-normal-provider-compatibility-diagnosis.md)保留四项无业务回答的`max_output_tokens`失败及同批成功。enum590的失败、enum596的成功已经否定“超过1000是共同根因”；输入、Schema或最低输出字节的单一阈值也不足。部分出站Schema超出官方API兼容约束，是本地检查缺项，不等于已证明Codex订阅内部拒绝原因。没有相同Schema成功／失败配对，不能断言瞬态；不热改、自动重试或重置额度，独立任务继续。本故障族仍未关闭。
 - 具体采购SOURCE_SELECTION核对：linkApply原答的字段传递有源码支持，但最终引用错指供应商；linkNumber输入有完整LOCAL定义，回答仍未建立绑定。两项与GENERAL统计抽样分开。逐源报告在本轮operational-01/logical-comparison/core-source-selection-review-01.json；不把“定义文本存在”当作前置已审，也不把合法结构当业务正确。
 
 ## 当前生产薄整改的已完成范围与余项
@@ -673,7 +728,7 @@ Java内存先行门实际start对照：595.965→184.177秒，RSS7,893,413,888�
 
 ### 三次定向增量的执行结论（原18／22／23，实验部分通过，生产仍未迁入）
 
-用户明确批准三个原关系目标各再一次；现按原稳定身份各累计4次，类型各3次，组合348／495。新实验只3次、全部取得完整Luna／low正常速度原答，没有重跑395或重试。旧请求、原答、图、1110受保护文件及20冻结输入保持。实验实物为`.workspace/ontology-relation-gap-targeted-refinement-experiment-20261027/`，设计第十一节已更新实际状态。
+用户明确批准三个原关系目标各再一次；现按原稳定身份各累计4次，类型各3次，组合348／495。新实验只3次、全部取得完整Luna／low正常速度原答，没有重跑395或重试。旧请求、原答、图、1110受保护文件及20冻结输入保持。实验实物为`.workspace/ontology-relation-gap-targeted-refinement-experiment-20261027/`，设计第十四节已更新实际状态。
 
 - **得到验证：按记录保护可以解决跨轮丢兄弟。** 145原记录、62属性、19类型视图与18非目标关系卡保持。库存p2第二轮原答恢复为历史候选；末次Luna对它明确指出端点冲突并保留未决。l7新增header_id归属解释获得有限采用，没有把两个目标都说成正确新边。
 - **采购条件内容已补出，定位仍未闭合。** 两条目标各新增来源类型和状态条件，均来自Luna实际原答；组件相同赋值在两个方法重复，每目标6处引文歧义，所以四条新增条件只作为可读候选，未手工加上下文或放宽定位门。现格式已可表达唯一连续长引文，原答却用了重复短句；首选仍用现合同引用必要签名至相关语句，不先增加新地址。当前source-2没有携带方法范围；若首选被实物证伪才考虑真实出现位置和上下文适配，不假定范围存在或新建Vue解析器。位置通过仍需核用途，不把重复原句统称业务幻觉。
@@ -1326,14 +1381,14 @@ FileRead累计观测3,543,662,266B，209.55MB旧catalog累计约4份文件长度
 
 ## 跨系统适用边界核查
 
-本轮只读核查及接入指导见[适用性与失效边界](../reviews/framework-applicability-and-failure-boundaries.md)。未启动整改、新客户扫描或模型调用。以下问题不能被既有单系统验收自动关闭：
+技术适用性与接入边界见[适用性与失效边界](../reviews/framework-applicability-and-failure-boundaries.md)。有限整改已实施，未启动新客户扫描或模型调用。以下范围不能被单系统或小夹具自动扩大关闭：
 
-- 当前前端helper按有限options/mixin/ref/`data().url.list`及`getAction`/`axios`封装模式发现请求。其他同技术栈写法可能文件PARSED却无请求记录，影响页面驱动范围。需支持形状与未命中覆盖反例；不能以改客户业务名解决。
-- 框架信号只看冻结原POM有限直接依赖。传递starter可能导致有真实MVC依赖却入口前置不满足。未来适配应使用准确依赖证据，不增加客户starter名白名单。
+- 前端helper已去客户封装名限制，按真实绑定连接有限options/mixin/ref/`data().url.list`结构；遮蔽、假包和错误URL反例已覆盖。未知调用和已知未支持文件有程序侧说明，PARSED仍不代表业务覆盖。任意JS、Composition API和全部网络形状仍非已支持能力。
+- 新配置可从已核模块classpath识别有限标准API并正式保存重开，内部starter名称不进入规则。旧冻结配置仍按原POM规则；未知、多版本或冲突API保持未证，真实第二系统整体接入仍待验收。
 - 入口组装已有前缀映射，但配置backendApplicationRef无法从保存应用身份认证，仍保守留下候选。多应用同路由的合法正例与错配反例尚需完整交接验证。
 - 多源码根/生成成员、XML以外的SQL和运行时流程/插件，分别属于交接或分析支持边界；既有源码来源核验不能证明这些语义已经齐全。完整真实跨系统验收仍缺第二系统样本。
 
-已形成[分类与薄整改详细设计](../modules/technical-analysis/portability-remediation.md)及[五步验证计划](../plans/technical-analysis-portability-thin-remediation.md)，状态仍为待审阅、未实施。优先处理三个确认程序问题：固定封装名、READY模块classpath能力未被消费、静默漏采。按实际导入绑定、准确API证据和程序侧范围缺口修复，不建设JS解释器、Maven求解器或客户规则白名单。预计14—23有效小时；其他支持扩展、客户运行和下面四类延期任务不自动纳入。
+已形成[分类与薄整改详细设计](../modules/technical-analysis/portability-remediation.md)及[五步验证计划](../plans/technical-analysis-portability-thin-remediation.md)，有限生产代码及正式接线已完成，定向验收和真实来源守恒见交付报告。三个确认程序问题按实际导入绑定、准确API证据和程序侧范围缺口处理；准备、冻结、执行及发布共用非阻断提示分类，不建设JS解释器、Maven求解器或客户规则白名单；其他支持扩展、客户运行和下面四类延期任务不自动纳入。
 
 ## 语义命名后的四类薄整改待办
 
@@ -1355,3 +1410,394 @@ FileRead累计观测3,543,662,266B，209.55MB旧catalog累计约4份文件长度
 前端其他十二项有限请求、重命名、投影与协议检查已通过。两项缺夹具测试尚未执行到解析，因此不能据此判定解析器已发生串用。五个纠正用例也未执行到它们要验证的最终保护断言，不能据前置失败判断业务结果已经损坏。
 
 公开Java类型和外部脚本缺少完整外部样本。两个冻结Schema拥有者的七个私有旧名保持精确源码。Skill未追加模型Agent行为压测。默认过程的Store、新JVM及隔离scripted执行器验证与真实账户阅读分别报告。
+
+## 可移植性生产验收的剩余边界
+
+URL形参与baseURL写入后的旧值误确认、同页成功请求遮蔽未解析方法，已在[生产关闭合同](../modules/technical-analysis/portability-remediation.md#10-生产关闭合同)中定义并通过直接反例修正。生产关闭另以真实JDT/Node、官方依赖、原生CLI及旧件守恒验收，不再沿用合成API和注入Java会话作为真实工具证明。完整回执见[生产验收](../reviews/technical-analysis-portability-production-acceptance.md)。
+
+| 待办 | 影响与边界 | 最薄后继方向 |
+|---|---|---|
+| JDT关闭后LSP线程延迟退出 | 真实CLI采集完成后观察到约60秒非daemon cached线程等待，增加命令耗时；当前无证据表明业务值受损 | 另行核定Launcher执行器所有权和关闭回归，不能用System.exit或改daemon掩盖；本轮不扩展 |
+| Maven属性式编译级别 | 仅有maven.compiler.release属性、有效POM没有compiler-plugin显式结论的合法项目，会按现行有限交接合同阻断；不代表项目编译失败 | 后继评估如何取得官方已求值的插件参数；不让Agent猜级别、不自动改客户POM，本轮正例明确使用已支持形状 |
+| 安装文件与锁文件身份范围 | 现有工具身份绑定Node/helper/lock；不证明任意被外部替换的node_modules全部内容 | 当前使用官方锁文件安装、engine-strict及受控工具目录；完整安装内容认证另议，不自建包管理器 |
+| 技术摘要的查询键可发现性 | 原生采集/持久化摘要的availableOutputGroups存在，而queryableKeys仍为空；真实artifact键可读，不影响保存的业务值，但Skill不能只靠这个数组发现全部技术文件 | 后继同步枚举与摘要投影，按实际Reader逐键验证；本轮用准确现有键验收，不冒充该元数据缺口已修 |
+| 全栈与动态覆盖 | 两个中性真实工具变体证明受支持形状，不代表第二真实客户系统、全部HTTP或完整业务语义 | 保持现有适用边界和缺口；不因通过本轮关闭全局覆盖、方向、旧夹具或语义义务 |
+
+## 新冻结源码到两层真实阅读的三个阻断
+
+状态：**按用户要求暂停，新全链尚未通过**。同源技术三步及原生有限接线已有实物；累计284次启动、227份完整回答、57项Provider失败，另123项未启动。LOCAL已正式保存，正常联合进程异常退出但未正式发布；原run悬置RUNNING，不自动恢复。准确停止点及原件由[暂停交接](../reviews/frozen-source-real-e2e-pause-handoff-20261108.md)拥有。[详细设计](../modules/evidence-ontology/native-first-reading-live-handoff.md)及[执行验证清单](../plans/frozen-source-real-e2e-unblocking.md)仍不关闭。
+
+| 项目 | 根因与影响 | 最薄处置及关闭证据 |
+| --- | --- | --- |
+| 同源Maven文件丢失 | 配置引用已消失的临时输出，正式采集在JDT前BLOCKED；不是Luna语义错误 | 默认零Java修改，恢复/具名授权导出官方文件到持久运行目录，核R0/模块/选择，正式技术三步实际通过 |
+| 原生首轮到实时第二层断点 | 现live父链、语义起点和原答认证仍面向已有封存视图；仅放宽版本不足以建立完整当前值及逐成员审查 | 有限原生交接、用途主审、真实READ/CHECK、具名纠正和分项采用；新JVM从本次真实原答/源重建，新HTML对照通过 |
+| 新全链预算未明确 | 旧394/495只余101，旧live10/10；代码启动及重建还有固定验收限额，改外层配置不能解决 | 原Store内显式授权批次与原历史分开记账，实际N/S/C数值冻结，所有启动及失败计数；换run不能重置、旧目标不获第四次、无新增授权零派发 |
+
+新交接正常路径不恢复旧任务/请求整树。明确统计技术、首轮、二层及独立导出的真实进程、读取、RSS/耗时；预检失败单列。全局判同、公式任意修改、全生命周期/算法及已延期方向/夹具问题不借本项自动关闭。四条修复、三对采用、七条事实、旧原答/来源/账本均保护。真实新增启动和完成数以本轮campaign事件及progress中的实际回执为准；不能把早先零启动状态沿用到已开始的Luna阅读。
+
+### 原生首轮任务冻结的配方复制峰值
+
+2026-11-07正式新材料准备在4GB堆中失败，异常位于`UseTaskManifest.Task`的`recipe.deepCopy`，由`TaskDraft.freeze`触发；原始技术链已完成，模型启动0。运行证据见`progress/frozen-source-real-e2e-implementation.md`的preflight04。暂用已允许较大堆继续本轮；后续优化应证明草稿与冻结配方的所有权、规范字节和任务身份守恒，不能删除防御复制后暴露可变JSON，也不能以未发模型的背景任务数冒充派发范围。与第二层只读语义起点、不恢复旧整树的目标分别计量。
+
+
+### Authenticated saved frontend: exact page-instance ownership (limited compatibility implemented)
+
+Saved contexts with distinct request-instance IDs are accepted only through the historical contract's exact page identity/hash and explicitly registered request membership. New frontend inputs retain exact-instance rules; sources, request arguments and bodies are not relabeled. Actual same-source request/source authentication passed. Corrected preparation still selects407 versus historical395; actual membership differences reflect fresh Java/SQL feature statistics and remain separately reported, not semantic acceptance.
+
+### First-layer materialization and frozen preflight ownership (partially fixed, overall performance open)
+
+Actual failures: whole canonical byte buffers during eager source-map digest; simultaneous draft/frozen recipes; retaining old full frozen root while rebuilding; duplicate full frozen reopen in CLI/preflight; callback retaining full root for kind. Finite fixes preserve canonical algorithms, public defensive copies, source checks and exact old reference. Scoped source contracts release only the method-owned authenticated manifest and hash the entire rebuilt root against the unchanged reference. Old frozen contracts keep their exact comparison. Same-run zero-start preflight interruptions and OOM originals remain saved; no quota reset.
+
+An earlier frozen root measured650655620bytes; the actual normal joint configuration independently rechecked now is650656574bytes (SHAf17e7ccbf6041cb83d0a74c926b057de3cb7cf6bf035146788df4e98e2fdee3a). Neither is a single model context. Single-open execution reached actual Luna dispatch with6workers; an intermediate post-release heap sample267318KiB proves release at that point, not a final peak reduction. Preparation peakRSS8802242560bytes and abnormal execute peakRSS8404566016bytes keep the global performance issue open. Second layer still must read first-layer semantic results and necessary sources rather than restore this whole history.
+
+The first real93 LOCAL requests all returned complete answers; publication then failed. Exact authenticated manifest sizing found649926653bytes, exceeding the CLI's384MB single-artifact allowance. Its3154 background recipes are not3154 dispatched readings: selected range remains407. The immediate finite fix keeps the existing1GB publication total and aligns the single-artifact bound within it; explicit same-run saved-only recovery cannot start missing requests. This fixes a deterministic publication guard mismatch, not recipe duplication or overall memory. Global technical frequency statistics remain necessary; materializing full source recipes for unselected background tasks should be separated from selected recipe construction in a future identity-aware change. Do not delete them from this already-frozen run, rewrite hashes, or reread93 answers to work around the guard.
+
+### 模型证据与程序审计分离：最终候选准备与独立读取通过，语义仍开放
+
+[分离详细设计](../modules/evidence-ontology/model-evidence-and-memory-separation.md)和[原plan前置整改checklist](../plans/frozen-source-real-e2e-unblocking.md#内存与出站证据前置整改执行checklist)记录本批范围。原E2E及未完成的真实阅读仍暂停；本批新增业务Provider启动0。工程小夹具和离线表示核验不能代替新Luna对新材料的业务阅读、采用或语义验收。
+
+**旧历史三文件整改的当前结果。** [正式交付](../reviews/legacy-history-reader-production-delivery-20261109.md)记录同一第26次输入、Java17/12GiB、同一测量器的第27次唯一候选：历史认证及导出281.525→77.476秒，复合进程300.32→99.79秒，峰值RSS5,576,019,968→3,671,535,616B。批准的历史50%时间、30%RSS两门通过，不套用准备50%RSS门。100项直接检查、4270份原件及四修复/三对采用/七事实守恒，HTML同字节；模型启动和预算预占0。父值在同次查询前向交接，预算小字段不复制整树，近期父交接不再走String往返，不缓存祖先大树或跳过来源核验。
+
+**继续开放的准确边界。** 第一次旧大配置完整认证、其他必要祖先读取及双侧规范编码仍存在；本轮通过不意味着任意系统只需3.67GB，也不关闭全部历史性能工作。真实工厂调用48→9是控制流推导，非另行插桩实测；更广置换、显式循环及跨政策祖先专用夹具留测试backlog。密集SVG鼠标问题仍复现：付款欠款线打开付款供应商，调出条件线打开库存重算；对象详情按钮正确不替代SVG通过，未改模板。后继若处理命中只改展示几何，不重识别或按名称合并。
+
+**最终JAR准备门及独立读取通过。** 计量修复后正式JAR SHA为 `d78b8cf0b16cff49dec482eb4efae929a7c34806b43ff98a28b652ae128be2f0`。第25次同12GiB堆准备112.41秒、峰值RSS 3,188,371,456B、footprint 3,171,241,984B，相对正式基线RSS下降53.90587%、时间下降71.78181%；14项来源、任务和所选配方身份保持，新正式共享物理manifest为67,071,518B。第26次同JAR独立重开及导出300.32秒、RSS 5,576,019,968B、footprint 6,086,103,040B；其中manifest读取13.468秒、407配方2.681秒、旧历史/HTML 281.525秒，正式HTML 5,731,879B、SHA `4d1c8660da219398df5f894b1d7513c1eedb50cfcf85742a777b40e08d0d8f90`与基线相同。含旧历史链的全进程RSS较旧C下降22.47238%，不套用准备50%门或算成本次准备优化收益。第22次失败和第23/24次旧候选回执保留；第9次分配诊断及第12次3GiB可行性诊断不替代原门。
+
+**已完成的有限机制。** 正文及完整值导航按原内容拥有和去重，按任务保有序引用、角色与作用域；具名新manifest/catalog、独立政策、Store、Reader和新JVM消费已贯通。旧逻辑任务身份及展开字节不变，旧物理格式严格保留。材料认证复用、只读所有权和元数据消费已有直接反例及验证；真实7条同源依赖声明、3份源码已进入3个实际LOCAL请求，无法证明闭合的源码仍保全文。A1完整有效校验依据与新模型表示分开，四kind Factory、捕获恢复、冻结资源/规则与隔离scripted CLI发布及读取已有工程验证。非空R/B实际scripted CLI正例以5次启动覆盖2L、R、C、B，正式发布并新CLI读取相同回答，保1条关系和2项量；这是合成夹具，不是新业务模型结果。公开Map可变POJO反例实际RED后限制复用仅私有字节owner；终审另发现Factory混合A1前置与M总字节计量，经直接RED修正为M计量，正式编译及182项相关检查通过，旧180/181批次有重叠、不相加；两个既有测试加强后分别通过：CLI核有效R/B记录及WITHHELD，Factory38项核四kind同回答完整Validator报告/下游Snapshot一致；不增加唯一测试计数。
+
+**全局工作与技术计划边界。** 相同私有不可变字节原件与完整profile的技术计划在同次准备中复用成功结果；变更来源、投影、profile或新Reader仍独立计算和认证。公开Map构造可能含`POJONode`等可变值，不缓存计划；只允许canonical/projected私有字节owner的受控复用。第25次证明包含该修正的最终候选达到准备门，不单独归因其RSS收益。3154项仍保留紧凑任务元数据与有序导航引用，完整导航行在物理存储中按值共用，未选任务完整recipe展开0；旧逻辑身份仍须流式处理所有任务字节。不能据此宣称全局计算为0或全部更强轻量目标已完成。
+
+**实际可见字节。** 第20次对284份旧实发请求先逐项核V1收据，再用当前投影精确逆向，正文与原前置response保持；包含新增提示、包装及Schema的完整可见字节合计149,213,375→126,503,249B，下降15.21990%。新最大完整请求986,033B（input 923,590B，Schema 56,224B），任务不是旧最大任务。这是已保存请求的离线表示/传输测量，不是新实发或Luna语义判断；其余123项未启动，也不能据此承诺全部407项容量通过。新依赖后的R/B缺完整真实前置，不冒充已测。
+
+历史反例继续保留：首次配对准备398.36→367.10秒、RSS 6,917,087,232→7,806,394,368B，旧shared manifest 649,926,290→286,325,014B；逻辑身份守恒及源码目录读取字节当量753→8只能说明局部工作减少。第8次230.49秒/RSS 6,944,243,712B仍未达门；第9次显式GC诊断的样本不能替代正常RSS。完整导航原先重复238,783,643B，23,555个unitRef存在多种作用域载荷，因此按完整值而非编号分享。旧失败和数据来源见[验证回执](../reviews/model-evidence-memory-production-delivery-20261108.md)及[端到端核对](../reviews/model-evidence-end-to-end-work-audit-20261108.md)。
+
+| 尚未关闭的义务 | 必要证据 |
+| --- | --- |
+| 全局职责、来源与未选材料的组织 | 保全量频次及精确身份，区分必需扫描与冗余常驻；同绑定不重复认证，独立Reader仍fresh验证，不能仅凭共享存储或小夹具宣称整体完成。 |
+| 有限性能通过后的扩域边界 | 第25次准备门、第27次旧历史时间/RSS门及真实HTML守恒已通过；保留未改的首次大配置认证和其他必要旧读，不推断任意系统或整条历史链RSS下降50%。 |
+| 原依据、准入与真实模型理解 | 所有源码、连续引用、前置原答、Schema及接受/隔离边界持续可证；新表示须另获授权的有限真实阅读核语义，不能用回放或scripted结果代替。 |
+| 第二层和历史查询重建的剩余成本 | 第27次单次父交接及有界预算已过本轮性能门；首次旧大配置认证和其他必要旧读仍有成本。新二层应只读第一层语义与必要出处，不因兼容读取通过恢复全量历史作为新阅读输入。 |
+| 完整容量与未启动请求 | 核实际profile、完整prompt/schema和Provider门；没有完整前置的R/B不拼造，旧配置/请求/结果不改。 |
+
+第26次后保护复核逐文件核4270项、1,566,586,573B、零差异，四修复/三对/七事实与最终HTML内嵌值一致（`measurements/final26-protected-conservation.json`及`measurements/final26-business-proof.json`）；这是逐文件时点核验，不是跨文件原子快照。既有付款关系SVG鼠标误命中本项中仍复现，未改UI。新REFERENCE/BUSINESS_BINDING非空正式CLI合成正例已通过，真实业务模型语义仍未验。内存目标、程序合同、表示字节和业务语义分别判定；不新增通用框架或全局缓存，不按名称/共表判同，不重跑395项或重置额度。
+
+## 续接准备与普通空绑定：当前通过和保留门
+
+归属：[续接子计划](../plans/frozen-source-continuation-remediation.md)及[实施报告](../reviews/frozen-source-continuation-remediation-implementation-20261109.md)，不关闭真实识别父计划。
+
+- **已修程序交接：**旧LOCAL清单的两个整树读取改为原字节／逻辑身份保持的流式认证；真实控制指纹和43项准备通过。普通空B的Executor、Reader及Publisher共用已有证明，专用、mixed、affected、语义命名正式发布及独立重开通过；空B零派发，准确历史终态优先，非空B正式纵切保持。不增加格式或语义能力。
+- **收口工程已接、真实材料门仍开：**同run独立互斥、意图／原Store转换、结果／拒绝查询、崩溃不确定及幂等已在隔离CLI通过；原预核未消费历史工具记录；后续已找到原命令／配置／run及会话退出，精确OS字段未存、当前历史接受未接，本轮未执行真实close，RUNNING保持。不得以PID不存在或新写核查报告补造历史身份。
+- **仍开容量与预算：**43项全部原Provider字符门阻断、原规则可派发0；当前新表示未再准备，S／P及有效B未形成准确接受范围。旧123余额未被证明足够；原3／3＋1和失败额度不重置。
+- **直接测试补齐与边界：**新增同批空B／非空B经真实Publisher和新JVM的隔离夹具；缺源与未知异常共用审计分类器，容量及无保存回答复用原Factory／TaskExecutor反例。测试及scripted Provider属于工程验证，不是新Luna语义验收；其他格式的有界性能不随本次兼容读取通过而关闭。
+- **核查工具事故与防止复发：**前轮脚本复用路径变量，将报告误写原空预算锁；错误字节、失败复核及恢复收据保留。已在排他POSIX锁内恢复认证的原空字节，未改预算JSON、原答、状态或基线，未隐藏mtime；随后4,270原件及2,217运行／账本元数据复核通过。报告输出必须显式限于本工作目录、使用独立变量及排他创建，输入只读。不把这次恢复写成“从未修改任何原件”。
+
+证据在`.workspace/continuation-remediation-production-20261109/`，保留全部失败日志。上述工程通过不等于Provider失败已修复、旧run已恢复或新的模型语义通过；本轮真实模型启动、预占、业务发布和运行状态转换均为0。
+
+### 本轮收口、只读处置与预算保留项
+
+详见[正式交付](../reviews/interrupted-run-close-budget-production-delivery-20261109.md)。57项旧失败经原Factory和保存认证仍是失败；9份旧空B的指纹／raw／终态保留；9项R按5个缺固定候选、2个单边用途、2个来源owner未决区分。43项容量回执复用，不改为无关系；71个B的27／42／2前置门逐项保持，未伪造非空菜单或接受决定。
+
+当前共享407已用284、在途0、余额123；未来57个READ仅为有条件节点，二层正式交接、具名问题、稳定历史与核对／纠正节点仍缺完整冻结输入，本轮执行授权0。不得把123当成已证明足够的总预算，不重置3／3＋1。
+
+新格式saved-only必须保留原读取通路；有界分支不能笼统拦截所有CATALOG格式。只读性能计量首次受沙箱sysctl限制，保留失败日志；原三进程上限内第二次获得实测，第三次独立查询，无第四次真实Java。首次旧配置认证仍有成本，本轮未证明整个系统内存目标。
+
+## 历史执行接受与真实集中验收：待实施
+
+依据[订正核查](../reviews/historical-execution-evidence-reassessment-20261109.md)及[薄计划](../plans/historical-execution-and-real-e2e-acceptance.md)：原命令不是缺失，原工具记录已找到。缺口是历史接受分支与正常观察生产者；目前只有完整观察消费者，测试父进程采集不能代替生产自动采集。计划仅薄改Runtime／Capabilities，禁新shell／聊天解析器、反造host／起始时间或强制收口。
+
+真实本体全链待批准，当前0启动。新批次预算建议800、6并发；首层407、真实二层S、独立核对及纠正共同计账，旧123不混用。历史155组是量级参考；407任务结构上界402组并不代表实际需402次阅读，预算不足必须集中确认，不截组或悄然扩量。第二层先READ批后CHECK批的现有调度保持，不隐藏此边界。
+
+集中验收复用程序引用／方向／归属检查、真实独立CHECK、正式采用／发布／新JVM和HTML映射及鼠标检查；所有新确定问题先设计、推导和定向验证，未决取舍集中讨论。全量结构检查与有限模型语义审阅分开，不承诺发现全部错误，不以模拟／旧答关闭。旧4／3／7、原件、账本、准入及旧图保持；新来源不能支持的结论如实标回退／未决。
+
+## 原生技术入口与规范化配置的发布策略一致性
+
+**已修复，真实下游验收继续。** 原生材料入口在准备中规范化成语义共享材料配置，但执行前策略检查仍使用原生配置的旧格式选择。仅Runtime按配置种类、显式前端声明和准确共享策略引用统一选择，旧未声明原生配置及第二层策略保持。直接反例先失败、11项相关检查通过；同一真实QUEUED run保留完整冻结和请求字节后已进入执行并启动Luna，没有新增run、重置额度或改旧摘要。
+
+通用约束：保存原始配置不等于下游可以重新推断另一种发布格式。准备、执行前校验和发布须消费同一准确格式决定；规范化身份与原始配置来源分别保留。正式结果验收随当前H3—H5继续，不能用小夹具通过替代。
+
+## 真实首层引用与Provider枚举兼容风险
+
+**未实施；本次真实全链在联合JSONL发布OOM阻断。** 新93份LOCAL均有局部检查问题；不能把整份失败率当业务幻觉率。引用窗口、物理归属与真实业务错误须分别核对，后续第一层是否复用第二层的代码单元／起止行机制应另立兼容及真实验证门。另有两计算请求单个callee枚举超过1000，同时出现零token的max_output_tokens；只证明公开约束风险，不把Codex错误映射猜成已验证原因。API Schema不能代替完整程序权限目录；精简前须核准确成员终检，禁止截断候选或改旧摘要。
+
+实际原答、Schema、来源、最薄设计边界及未决见[当前问题表](../reviews/historical-real-e2e-observed-issues-20261109.md)。不得借新run／新指纹重试已消耗的失败启动，本轮F=0保持。
+
+## 真实联合发布JSONL复制与恢复
+
+当前H3：275次调用均终态，联合182份结果已保存。初次jsonlPayload→canonicalJsonl汇总数组扩容使4GiB堆OOM，RSS4.87GB；明确批准Support后，准确计长输出及同字节流式帧摘要已实施。其后Publisher重复驻留与Core完整帧复制各有真实失败、独立批准及直接反例，不合并为一个已经解决的内存成绩。沿现有保护收口／saved-only恢复，额外Provider和预占必须0，不改变失败原答，不把132项未调用补成NO_LINK。整体收益待实测。来源、记录、ID和规范字节守恒是继续门。
+
+两C超公开枚举约束与两R未超该约束均返回同类max_output_tokens/0token，不能将四个错误统一归因。精确Schema及当前范围见[真实集中问题表](../reviews/historical-real-e2e-observed-issues-20261109.md)；修Schema属于另一未批准范围，F=0不自动重发。
+
+## 联合发布的来源映射拥有者
+
+Support修复降低编码分配，但真实4GiB恢复仍在最终数组分配处OOM；已证实Publisher同时持有验证映射、临时覆盖统计映射以及输出行deepCopy。用户明确批准追加Publisher后，临时列表在统计完成后清除，输出行只借用方法独占已核映射；公开OntologyPublication构造及getter继续防修改。18项直接检查通过、行投影夹具分配19.05MB→8.83MB，均不替代真实恢复门。Publisher真实恢复随后在Core.concatenate触发第三次OOM：684.652秒、4GiB堆、RSS4.63GB，FAILED且无输出；预算275事件逐字保持。Core单类后继已获明确批准，移除完整JSONL帧、描述符SHA及落盘的整段副本，规范行仍逐一严格认证，staging及新JVM仍独立核验。39项直接检查通过，不代表真实4GiB恢复已通过；当前同run零调用实测中。详见详细设计7.8。
+
+### 发布拥有者交接与来源规模的保留边界
+
+真实失败的共性是各交接方重复保留树和复制大字节。只测编码器、只用小型安装不能证明完整发布可用；验收必须跨过生成、安装前核验、staging重开和新进程读取。所有权修正保留公开防修改，流式摘要保留准确长度帧和完整字节，不能删来源或信“已核”标签。182份sourceMap约165.38MB紧凑表示，含503,459对象容器和2,219,451对象条目；sourceLocators、bodyOrigins及aliases是主要序列化字段。它们不是模型输入大小或保留堆实测，字符串节点可能共享。后续可独立核共用来源索引的准确引用与按需认证，但本轮不改sourceMap格式、旧SHA或Reader，也不把这些来源字段一概当无用数据删除。
+
+真实恢复的一次线程样本在286.95秒落于`OntologyUseMaterials.sourceLocator`→`actualPageUse`→REFERENCE组装。只读代码确认每次定位都遍历sourceLocators且复制匹配节点；另一个旧样本落于Factory重新编码完整指纹。一个样本不能量化总耗时占比。本轮只记录，不改Assembler／Materials／Factory。后续若共享索引或流式摘要，须同时保留重复定位拒绝、错误优先级、具体页面归属、原请求规范指纹及新JVM漂移检查；不能用提前返回或外部verified标记跳过核验。
+
+### 新原生二层的空菜单与真实表示开销
+
+真实首37份终态30无答均带空objectRef／operationRef／relationRef枚举，7份结构合法均无空枚举；后继78份快照为32无答／46结构合法，仍保持此相关性。原文max_output_tokens、tokens0不足以单独证明后台原因，不能归为业务幻觉或统一容量溢出。Material原生分支无条件登记空菜单和五类替代项，纯计算scope没有对象菜单是合法输入。后续按许可闭合Schema分支，不能伪造对象、删掉计算组或改变最终成员权限；旧实际Schema／指纹严格保留，需先核冻结与重开消费者。当前未获追加Material范围，不改本轮运行JAR；初读失败F0不重试，其他独立业务继续。
+
+首个有效READ828,284B输入中，来源文本仅283,736B，精确重复19,812B；sourceUnits／codeUnits登记含大量定位与长引用。完整可见903,444B，不应把整个包视为业务文本或用文本重复率解释全部体积。实际分项及取舍边界见native-first-reading-live-handoff末节；后续引用别名／定位投影必须冻结准确映射及指纹，保留原始source／unit权限，不按名称合并，不在当前实际运行中换表示。
+
+### 本次真实二层集中验收未决（未扩大实施）
+
+当前集中证据由[真实问题表](../reviews/historical-real-e2e-observed-issues-20261109.md)拥有，避免按每条业务另加提示或写死规则。分别保留：
+
+- **已确认程序缺口及有限修复：**旧5个实发前拒绝现已通过原实现、命令、请求及冻结证明追加准确终态；原UNKNOWN及预占保留、不退款。原生问题、有限关系／类型纠正、独立CHECK、采用与候选／有效分离已有有限工程证据；真实同run初始报告续接已完成，没有重发原5份回答。FAILED部分结果可正式读取；这些工程门不等于四范围业务正确。
+- **来源表示的工程补门已过，业务仍待验：**真实财务／退货回答要求旧编号到代码单元的对应，后台有准确映射而出站缺失。显式referenced-source-context按设计9.3接入，并共享重复Schema菜单。68项直接检查、旧请求逐字重建、正式冻结／发布及新JVM通过；正式反例补齐了Composition重新生成goal时遗漏选择的问题，同run复用三份模拟CHECK，未重发。真实Luna尚未读取新表示，不能宣称业务已改善。旧sourceMenu为空不能被误报为同源源码不存在。两次max_output_tokens／0token保留为真实失败，重复枚举是已量化冗余，不把错误消息单独当成容量根因证明。
+- **后继当前值交接仍未实现：**零模型预核证实四份READ有两个拥有者，五项已采用引文均有准确当前revision，四个目标各余两轮；当前单一savedReadingsFromRun及首层起草入口不足以完整继承。设计9.4要求从一个准确当前二层结果认证交接，保留旧接受及原回答拥有者，不重发采购READ、不从公开投影补造前像。旧完整报告恢复与FAILED初始续接不是该能力，不能仅换run／加局部预算后派发。
+- **未达到的业务门：**本子计划已发生31次真实启动、正式保存5项局部引文修订，但采购／财务端点、退货具体类型与关系仍未修好；金额公式引用不存在的measure索引2，实际只有0、1，当前锁定公式的说明修正不能解决。原四修复／三对／七事实和全部原件保持；候选图396对象／326关系与v6已审业务图不是相同分母，新图不能替代旧图。
+- **展示与范围边界：**列表可实际鼠标打开关系／指标／属性；本次退货SVG点击无效果，既有命中问题保留，不借本轮重写Renderer。有效图仅1对象／0关系反映未通过采用及依赖门，不能靠补图增加业务事实。完整目录的未审候选和本次四范围的缺口分别统计。
+
+Scope预检、READ原答、CHECK判断、程序隔离、可执行纠正、采用和公开读取分别有状态。当前新批次部分发布保持WITHHELD，不能以正式文件存在关闭父计划。
+
+本组由[问题驱动原生纠正设计](../modules/evidence-ontology/native-issue-guided-repair.md)统一拥有，避免逐例加提示。原800段当前474预占／469真实启动／474终态／326余额，四范围32已用31，只余1次，不足一对CORRECT／CHECK。后继子额度集中待确认；不以换run或表示刷新稳定三次。原4270旧件仅保留之前已批准的1项生命周期变化，其他原件以及1924近期原答／账本原件摘要保持。
+
+
+### 首轮引文失败需要分清原句、上下文和物理边界
+
+本次保存原答抽查见`.workspace/native-issue-guided-repair-20261110/saved-quotation-context-diagnosis.json`。按路径排序前20份真实首轮结果中335条QUOTE_MISMATCH：228条字面引文能唯一出现、前后文不相邻；92条在声明阅读正文中未找到，14条重复/上下文未消歧，1条窗口字面可匹配但仍须核归属及保留段落。该检查只是字面诊断，未证明全部物理段落、权限或业务语义，因此不据此自动采用。
+
+影响：把同一总错误码当业务错误，会让二层重复纠正可机械定位的信息，且已核业务仍被技术问题阻断。最薄后继应复用已认证原答、原始body/段落映射及唯一连续原文定位，分别输出SOURCE_ID、QUOTE_ABSENT、AMBIGUOUS、CONTEXT、PHYSICAL_GAP、OWNERSHIP等准确原因。只有完整来源门可机械证明的定位才生成独立来源修复回执，保留原错引及原报告；业务含义仍由真实独立CHECK判断。不得简单删除contextBefore/After或把本次228条推为全批比例，不改旧Validator规则冒充旧答本来合法，不直接把候选图当有效图。
+
+
+### 第二层技术辅助项误作业务主审（真实输入已复现）
+
+证据和薄整改见native-issue-guided-repair详细设计9.10。64个待新READ组有29个纯辅助组，首16个真实返回均只审算法覆盖/参数/分支/查询等技术项；业务目录却明示不接受这些类别，当前要求全部primary有效的完成门因此不可达。属于程序职责/分母问题，不能称模型业务幻觉或源码缺证。先分清业务primary与技术context、保留全部源记录，再按原有限阅读/独立CHECK判断真正业务。当前真实批次保留，不按展示隐藏或篡改原始状态收口。
+
+
+### 普通二层阅读没有收到既有引文别名映射
+
+真实6819的source-address-and-check-audit.json证明：旧S编号可由同一task的后台nativeSourceAliases准确解析，但普通READ/CHECK没有citationContexts，只有CORRECT分支接过该表示。详细设计9.11用显式新选择接回实际请求及独立重建；不同task重复S编号仍分开。直接测试通过不等于业务采用：错原句/上下文、缺原文和错误归属继续单列；不能靠新增定位表关闭语义问题。当前执行的请求保持原件，正式零模型重开门尚未完成。
+
+
+### 原生二层：实际页面用途交接不足（已证实丢字段，未推定业务后果）
+
+2026-11-10只读抽查保存的真实首轮请求与当前CHECK：同一task的首轮`uses`含PUT页面操作、URL、实参顺序及来源选择用途；二层`taskContexts`只保entityAliases／endpointScopes／relationBindings，示例三项均为空。`sourceMap.aliases.uses`只含U编号、entryId及role，不能还原丢失页面和实参。准确原件见`.workspace/native-issue-guided-repair-20261110/g7-unreviewed-current-real-final/actual-business-use-context-audit.json`。这是已证实的交接遗漏，不等于已证明每条端点错配均由它造成。
+
+后续应在现有认证Handoff上有限交接真实已发送用途，由显式新表示消费，并由正式重开重建；不得手填页面角色、读取整批历史、改变旧请求摘要，或把sourceAlias表当完整页面上下文。本轮进行中的输入不修改；新增表示须先比较正文／权限守恒并实际捕获请求。此项尚未实现或真实验收，不并入9.11已经通过的定位表能力。
+
+### 原生当前记录重核与修正CHECK：有限接线已实施，累计业务门未关闭
+
+当前状态：实际用法核对、完整recordReview、具名原生修订、受保护3＋1及保存CORRECT的新CHECK已有限接入，原三轮／旧请求保持；库存修订已有真实采用和独立重开，但完整有效闭包及采购／退货未关闭。最新202项直接检查通过，不等于真实恢复已通过。下述为原缺口与设计取舍，准确后继状态见[低耦合子计划](../plans/low-coupling-claim-review-implementation.md)。现有READ／CHECK能准备单记录MEMBER_REVIEW，Refiner也能绑定原稳定目标及轮次；不需另造诊断模型协议。但Loop尚需把这种重核计入同一目标额度，并在核对后按当前值重建下一轮权限。当前修正CHECK不能表达独立的整记录结论，额外诊断字段被Schema拒绝；用途新增字段被Material拒绝；整公式操作数被旧Policy拒绝。不能通过改提示、扩大全文、手填业务后像或仅修HTML解决。
+
+最薄设计及影响边界见[详细设计第十四节](../modules/evidence-ontology/native-issue-guided-repair.md#十四基于真实输入输出探针的有限设计)，实际输入输出见[九探针报告](../reviews/native-repair-design-io-probes-20261110.md)。预期六个已有生产职责内补齐用途、重核、有限BINDING、当前审阅替代及有界续轮；Publisher／Reader／Core先只回归，不预设重构。新增模型调用和生产修改仍为0，原停止状态保持。
+
+实施／验收安排见[当前记录真实闭环子计划](../plans/native-current-record-closed-loop-acceptance.md)，已并入原plan，尚未实施。只读账本核出采购／退货关系均3／3、共享722／800；剩余共享额度不能用于第四轮。若仍要修这些原关系，追加轮次及存储接点需单独确定，不能换身份重读。真实金额基础量的根是`expression`而非指标`formula`，且仍有valueSummary COMPLETE无阶段的机械缺项；操作数绑定不自动关闭它，不能只修指标后把相邻基础量写成已通过。
+
+已实测上下文变化不是零：待核原文+212B、两条用途裸JSON+860B、一个既有定位表示+12687B；额外后像预览若带整页引文会多带15—19KB，故只对预览移除可准确追溯的重复引文正文，原件及认证保留。最终Schema、提示、Provider请求、整流程耗时及RSS仍待同操作验证。单价新定义不是唯一修法，LITERAL语法合法也不代表可直接采用；须先验证受限BINDING及所有受影响引用。新Luna、独立CHECK、正式采用和重开未通过前，不关闭业务问题。
+
+### 未调用的当前值辅助getter（低耦合G0预核发现）
+
+`NativeCurrentCorrectionContext.currentRecord` fallback读取`directory.records[].value`，而正式Handoff写`nativeValue`；正常下游通过准备包`value.definition`消费，不调用此getter。Sol/ultra核源码确认，真实Context准备已完成，探针触发该helper的真实未覆盖缺陷后失败。当前改探针复用正式已认证准备包并核完整值SHA，不扩大生产修改；将来若启用该getter，先补新旧当前值及防修改反例后修复。此缺陷不构成本轮业务错答的已证根因。
+
+## 当前已采用修订的有效性边界
+
+库存指标的Luna修正、采用与有效图准入分开报告。已证实的消费者缺口是父槽修订未覆盖旧子引用问题；另有数量COMPLETE空阶段声明及三个依赖的引文／语义审阅未闭合。有限新投影与摘要权限已通过Java17直接工程门；四依赖已真实CORRECT/CHECK，数量和维度已接受，仓库保存CHECK已接受、明细旧CHECK拒绝。保存CHECK发布分支曾误记配置身份，freshReader正确拒绝；现正从最后合法r8和两份真实CHECK作零模型前向恢复，旧错误发布保持。完整有效成员及最终独立重开仍属执行中。完整五节点闭包已经用户批准，不把未审owner静默省略，不把引文原子接受等同完整记录接受。方案见详细设计“已采用修订的有效闭包”和低耦合子计划D0—D4。
+
+### 准备阶段的私有错误定位缺口
+
+真实新准备在创建run之前被公开CONFIGURATION_INVALID拒绝，原CLI为防私有路径／原答泄露而隐藏栈；本次只能用同一官方JAR的私有诊断重做一次认证才定位Reader upstream差异（396.460秒失败准备＋334.853秒诊断，0模型）。后续应评估是否复用已有安全控制回执，按准确输入身份保存有界私有cause并公开安全定位。此项尚未实施，不新增诊断框架，不弱化来源检查，也不能把诊断可读性缺口归为模型错误。
+
+
+## 有限补审必须保留累计责任和跨任务来源
+
+**已核程序缺口及范围。** context-only记录不能直接作为current member重新审阅；扩大selected也不应展开全部未审scope。新增有限owner必须继承父scope的全部既有primary／auxiliary责任，再追加准确新责任，派发问位另行收窄。不能通过将旧primary挪到unselected缩小完成分母。当前实际父夹具为94责任，新增三项的scope须保持旧owner及原记录值。
+
+**跨scope交接。** 共享同一SOURCE_SELECTION物理点只证明材料对应；实际page SHA、位置、pageContext、instanceKey及有序参数均核验，不能推成SAME或父归属。候选的完整定义、source aliases、task context及独占源码必须一直到CORRECT／CHECK；仅在base group放一份记录不够。新端点还需准确effective revision资格。旧CLOSED的原过滤规则保持，新精确bridge／显式included-task-aliases投影才开启新行为。
+
+**验证状态。** 中性正反例和212项直接检查已通过，涵盖owner守恒、无prior新member、旧member前像、错物理点／页版本／实参、未审候选不进端点菜单、跨任务独占源码实际进入CORRECT和CHECK。真实有限新READ／CHECK已经获准并执行中，尚不能据工程检查称采购／退货完成。首次READ批后，必要纠正须依真实诊断逐项确定，不从旧说明猜修改权限。
+
+## 当前引文职责与首次整记录入口的共同缺口
+
+实际d02…反查区分两个模型失败：正确订单选区被CHECK误报，出库选区本身错误。程序切行和两边正文SHA一致，未证实包大小或行号漂移因果。有限`citation-grounded-actual-use`将字面位置、受保护PATCH与业务支持分责；引用存在不代表主张成立。真实负控制已用一次Luna准确保留引文RESOLVED并拒绝无过滤meaning，正控制及业务余项尚在执行。旧误拒和错位原答保持，不能改写成成功。
+
+普通新MEMBER入口原先缺显式合同选择，首次采用误要prior批次；正式中性纵切又证实businessUses在readingRepresentation前eager验证导致误拒。已在原Material/Composition/Runtime接通配置时序、首次memberBatch、当前prior及唯一MEMBER Schema。正式模拟首轮→READ/CHECK→SOURCE_EXPRESSION纠正→采用→新JVM通过，1个pool兄弟与11个辅助记录保持；模拟通过不表示客户新语义全部已验。旧读法和四份冻结请求字节保持。无采集、首轮Schema、HTML布局或全局判同扩展。
+
+引用策略的剩余保守边界：独立静态复查可将旧错位理由改挂语义父容器，仍使whole保留候选；未发现自动业务ACCEPT。当前根因门不得宣称“不会再发生任何误拒”；任意语义理由也不能凭字段菜单证明正确。先以在跑真实正例裁决，不为静态改写逐项叠补丁。若同类实际失败重现，再用完整raw进入Sol诊断，准确区分机械合同矛盾与新的业务分歧。
+
+该分支的真实后继检查又证明了职责边界：原quote连续存在不代表支持保存结果，不能禁止整个引文槽报告支持不足。位置／业务支持分离已接入生产，原答认证保持原值，程序引文状态在认证后派生，业务判断不强制接受；60项定向检查及真实Luna正反门通过。原采购A对所选type/subType两行的支持不足判断保留，现有实发保存链足够，无须补采集或手工改后像。采购／退货的正式纠正与最终重开仍未完成。
+
+远端传输仍有未证边界：两次新合同无回答，完整旧合同当前成功；有据怀疑合同差集，尚未证明某个Schema关键词或包大小致因。官方同版本CLI源码表明incomplete原因来自上游，不是Java的1MB返回门。不得靠修改远端参数、证据层或HTML掩盖这一未知。后续只从实际大包结果判断，不由中性控制通过宣布它已解决。
+
+## 首轮来源标注与薄复核的未闭合边界
+
+[绑定已有关系的真实薄实验](../reviews/procurement-bound-relation-review-experiment-20261111.md)中，Luna阅读和盲核对对已有字段引用及两道限定对应均判断正确；隔离程序撤掉跨事实换号后保持原始正确角色。该方法尚未迁入生产，只有一组，稳定性未验；不能用确定性角色保持冒充模型重新识别。
+
+当前阻断为出处闭合：原第一轮K8已将选择器中的取号语句挂到入库页面单元，新答继续使用；另有一处入库分类错源及一处XML前导空格不精确。正确物理源码都在原材料中，无需补采集。后续先区分旧标注与实际字面来源、保留原件，再决定最小修法；不得直接改旧原答或只加提示继续阅读。输入旧标注与输出错引相同是已证事实，模型是否因袭该标注尚未做因果对照。
+
+已核的前一实验接线退回：绑定关系实验要求sourceRef+quote，由程序事后核验，没有复用生产相关分支已有的unitRef/startLine/endLine程序回取。[后继行范围实验](../reviews/procurement-line-evidence-review-experiment-20261111.md)已实际调用现有Java行标签与回取函数；12个零模型正反例及新一读一盲核对中的13个实际选段回取通过，不重建采集或引文系统，未改生产。
+
+后继实验仍未通过完整支持门：两份限定业务判断与源码相符、角色保持，但READ理由称订单固定提交采购分类，所选却是同一文件的销售订单选择方法；正确分类代码已在输入里。程序真实回取不能替模型判断选段是否支持理由。盲核对不看READ，独立结论一致也不认证READ选段。其余选段支持缺口逐项留存，不自动跨题拼证据、不手补原答、不叠提示重试，后五组未启动。尚未证明稳定性，不能将物理来源通过和语义支持不足合并成“来源全通过”或“业务全错”。
+
+[零调用定位核查](../reviews/procurement-evidence-location-root-audit-and-thin-design.md)进一步确认任务分工可收薄：四处既有证据原句均可唯一找到真实位置，其中三处旧文件标注不匹配；程序侧已有分类赋值sourceSpan与保留段映射也能直接定位。实验“代码单元”实际可能是314行多方法段，不等于已认证方法。先由程序认证／恢复已有出处，再让模型判断明确问题，不继续让模型重报同一批行号；模型内部为何选择错误行的唯一原因仍未证，不能据此扩大采集。
+
+获批的[程序定位后继实验](../reviews/procurement-program-located-review-experiment-20261111.md)已用相同冻结输入完成六组、十二次新Luna/low/fast：三项限定业务判断、程序出处及原关系表达全部通过，无失败或改提示重试。16项证据绑定对应13个物理范围，完整正文保持；两个未精确匹配旧原句仍保留，不自动修历史或扩大对象审阅。四类有限生产迁入已接通并通过隔离正式发布／新JVM重开，真实材料与旧件核验通过；不能将本例有限重复成功扩称自由端点识别、全局判同或全部历史来源已正确。
+
+这项实验已落入[生产详细设计](../modules/evidence-ontology/program-located-existing-claim-review.md)及[四类最薄实施计划](../plans/program-located-existing-claim-review-implementation.md)，原差距中的坐标输出、见提案CHECK、整成员投影及计划冻结已由新显式只读分派处理；旧PATCH保持真实提案核对。17项Java17直接检查通过，真实业务调用为0。不能把研究收据改称正式Luna收据。首批仅有界复核，正式业务采用、更多来源形状和新生产请求语义验证保持独立待办。
+
+较早的行号实验首组完整来源门未过，后五组未启动；这是历史失败记录，不是后继程序定位六组的状态。生产父计划、既有成果及原预算历史保持。角色和对象语义问题与技术定位不精确分别报告，不将本组定位失败扩大为业务端点再次错误。
+
+### 程序定位已有结论：有限迁入已完成，真实新请求语义门保留
+
+[交付](../reviews/program-located-existing-claim-production-delivery-20261111.md)已完成四类薄接线、正式隔离发布、新JVM重开及真实父结果准备认证。保留完整原材料、当前定义、精确定位/声明上下文/未定位的区别、同一物理位置去重和`NOT_APPLIED`；旧提案CHECK仍看真实修改。没有新增展示工程或新业务采用。
+
+原有限定位协议的真实错端点验证曾失败，后继定义交付协议已另取得限定生产正反例通过，见下述生产迁入；不得用十二份旧原答的解析兼容或scripted通过替代，也不覆盖原失败。父计划错端点采购关系及采购/退货未闭合任务仍暂停；本子项复核的是另一条已有字段引用。完整历史父认证仍有约500秒、3.63GiB成本，内部读取次数未测；当前四类范围不顺带重构Reader或上游。未定位原句保留，LOCAL/REFERENCE之外的材料合同尚未验证支持。旧4/3/7、全部原件和额度保持。
+
+### 程序定位后，实际错端点的盲核对仍误接受
+
+[两次真实生产API调用](../reviews/program-located-wrong-endpoint-real-review-20261111.md)直接复核原835cc…坏候选，不是先前d529…正确关系。READ指出实际起点为供应商，CHECK却只论证一般订单/入库字段联系并接受，语义门失败。完整输入、前像及定义逐值相同；新程序定位一处原句成功，不能把这次失败归为漏交定义或引用未定位。
+
+已知断点是核对以弱的一般关系代替了当前实填引用；模型内部漏核及最低合同修法尚未证明。不改提示重试，不开展纠正/采用/HTML，不扩上游。旧4/3/7与6,458原件保持，旧预算4,665文件不变，新2次授权及终态另存。普通CLI多代budget声明不是本次方法验证的已通过项，不以API成功或失败冒充整条CLI发布验收。
+
+### 实填端点说明未交接：Sol复核后的薄方案
+
+[Sol/ultra根因核查](../reviews/endpoint-resolution-blind-review-root-diagnosis-20261112.md)确认，Handoff已经能把实填from/to解析成准确记录，但新复核材料未把该身份直接交给模型。CHECK回答一般联系而漏掉供应商实填端点；不是漏交定义或引文定位失败。不能把模型内部唯一原因归为包大小，也不能靠恢复旧Schema校验宣称修好。
+
+[薄设计](../modules/evidence-ontology/linked-endpoint-review-design.md)只重组同一材料的目录和本题实填端点说明。零模型可逆投影后，获准执行的[4次真实Luna实验](../reviews/linked-endpoint-real-experiment-20261112.md)取得限定正反例通过：坏例两答均指出供应商错端点，正确例两答均支持原字段引用。提示/回答格式不变，实际出站分别净少358/355 B，生产及正式业务值未改；没有继续纠正/采用/HTML。两份坏答仍误报缺少订单完整定义。[Sol/ultra根因复核](../reviews/missing-order-definition-root-diagnosis-20261112.md)已核最早请求就有两份完整原定义，旧关系先产生假缺证限制，作为准确前像进入本轮；自由limitations未被指定为复核字段或程序事实核验。本只读分支不据该文字补文/纠正/采用，NOT_APPLIED保持。不得把旧限制直接变成后继补文或递归审阅前置，也不能重采已给定义。基数/数据库约束未知独立保留，最初模型内因未证。一组正反例不证明稳定性或唯一因果；正式新表示迁入及真实纠正保持待办。TO历史定义和当前后像有4字段差异，不能混版或以名称相同宣布全等。旧工程门与上一组CHECK误接受记录不覆盖。
+
+### 定义交付与业务未知分离：生产迁入及限定真实验收完成
+
+[详细设计](../modules/evidence-ontology/definition-delivery-and-business-unknowns-design.md)保留首版失败和撤回理由：程序已经能算存在性，却让模型回填路径/状态，再次造成坐标错误。修订为程序登记真实缺口菜单、模型只选ID，先期方法验证的7次物理启动及Provider400拒绝全部保留，不能覆盖原失败。后继[生产交付](../reviews/definition-delivery-production-migration-delivery-20261112.md)已完成Material/Loop/Composition/Runtime四类迁入、30个唯一直接检查、正式构建和四次Luna/low/fast新调用。实际835cc…错例两答均指出供应商错端点，d529…正确例两答支持入库通过link_number引用订单number；两组均经正式发布和独立新JVM重开，NOT_APPLIED，旧业务值未改。
+
+仍未解决：原错误关系的纠正/采用，坏READ附带“起点应为采购订单”与CHECK字段引用方向的建议分歧，跨业务稳定性和全部自由语义。AGREED只是结论相同，不认证完整替换后像，不自动补读或递归审阅。下一步必须围绕准确关系类型、真实后像及原权限证明纠正，而不是继续为提示措辞或HTML追加调用。本轮没有取得新业务采用授权，也不关闭暂停父计划。
+
+后继[定向纠正设计第九节](../modules/evidence-ontology/targeted-correction-design.md#九实填错端点到真实纠正分开引用角色与业务承接)已逐字段核旧名称/基数scope与引用meaning的不同次序；复核Schema不产生后像，AGREED不比附带方向建议。方案先固定单条字段引用的角色化纠正，再由看实际提案的独立CHECK决定是否可采用；旧基数/限制的必要权限差额须派发前核清，不能只换端点或强制接受。来源和定义未缺，不扩采集/上下文；模型内部采信哪句的原因仍未证。[后继验证计划](../plans/relation-role-correction-and-adoption-validation.md)尚未执行，本轮代码及模型调用均0，不把计划写成修复通过。
+
+### 定义交付方法门补齐；生产优先程序准备而非模型找定义
+
+[2次真实撤文补验](../reviews/definition-delivery-completion-validation-20261112.md)取得准确非空菜单双答选择：保留另一同名CURRENT，缺的是准确PARTICIPANT，两答没有换号。程序原值恢复与正式目录模块对照通过；同输入已存在真实正例，不重发模型。只读源回取的零模型探针不读任何模型答案，业务records保持。方法范围已有限验证，累计9启动与全部原件保留。
+
+[设计第11节](../modules/evidence-ontology/definition-delivery-and-business-unknowns-design.md)要求生产准备优先回取本题已获准的直接定义，不把模型选已知缺口设为必经阶段；缺源/歧义/漂移拒绝，不做全树恢复或同名替换。不自动把业务未知变成材料菜单/授权。Runtime/Material/Loop/Composition的有限生产迁入、正式发布/独立重开及四次真实正反例已通过；不能外推为任意字段/历史的通用恢复器。当前真实数据已有定义，不需菜单补读，非空菜单的真实证据仍由方法实验拥有；本轮未实际触发新的缺文补读。真实业务纠正、采用及所有自由语义正确仍未关闭。
+
+
+### 定义交付迁入后的旧父认证资源问题
+
+[本轮正式资源回执](../reviews/definition-delivery-production-migration-delivery-20261112.md#输入体积和资源实测)显示：两组准备及独立重开仍约6—8分钟，正式命令峰值RSS约3.80—4.35GiB，Java堆保持4GiB。局部准备索引只新增1,087/1,090B，不等于旧父首次认证已经有界。没有相同操作的可靠旧峰值，不报告性能收益或将成本唯一归因于新合同。此项需另行沿实际读取链定位，禁止以缓存祖先大树、减少来源核验或加堆放行；本四文件迁入计划不扩改Reader，不自动恢复历史性能整改或业务全量调用。
+
+
+### 字段引用角色纠正：核心已正式采用，数量口径仍未证
+
+[两次真实纠正/后像核对交付](../reviews/relation-role-correction-trial-20261112.md)已在准确835cc…坏记录上得到入库CURRENT→同用途订单PARTICIPANT，程序单次角色查表一致；不是用正确d529…关系替代。原供应商问题有真实候选后像，并已沿后继分项采用正式发布；整体后像及数量没有随之采用。
+
+未过部分是实验强制重填基数而口径未定义，Luna给KNOWN 1、独立CHECK整体接受。已有选择器单条记录及同订单多次入库的不同范围证据，不能断言数字1绝对错误，也不能推全局唯一。Sol/ultra及主执行者按实际材料核清：未见程序换号或采集缺口，断点在修订范围/数量表达和CHECK的接受范围。原三轮及已发生第4轮保持，原件和4/3/7保持。
+
+后继[有限采用设计第十一节](../modules/evidence-ontology/targeted-correction-design.md#十一只采用已核引用核心未证数量独立保留)和[实施验证计划](../plans/scoped-reference-core-adoption-validation.md)已完成四个既有职责的接线，[正式交付](../reviews/scoped-reference-core-adoption-production-delivery-20261112.md)证明同一835cc…核心ADOPTED、五文件发布、新JVM重开及查询通过。未证基数仍NOT_ADOPTED/SCOPE_UNRESOLVED，原KNOWN/UNKNOWN和值不改；旧整记录OPEN错引及候选保持，原G2失败不追改。完整派生视图非目标值、原4/3/7承载原件和真实账本保持，新增调用0。未单独执行的捕获篡改/伪作者/发布篡改、跨后继父重复采用及中性换名换序测试作为后续防御覆盖缺口，不与真实正例失败混为一谈；本次不扩采集、首轮Schema、模型上下文或HTML。
+
+
+### 当前续接：已采用分项的连续交接与基础量表达式
+
+[生产详细设计第十二节](../modules/evidence-ontology/targeted-correction-design.md#十二当前业务续接保留已采用分项补齐准确表达式槽)及[六步后继计划](../plans/current-business-continuation-implementation.md)中的累计父交接、基础量SOURCE_EXPRESSION和旧summary组合锁已接通。真实647609…采用金额基础量8c091…；真实f875…采用退货两端1362fc…；两者均有正式发布和新JVM同字节重开回执，采购835cc…核心及未证基数保持。不能继续把这两处写为未实施，也不能由两条采用推成父计划完成。
+
+采购835cc…端点/字段/方向已采用不重做；其基数未证、原完整候选错引未过不推翻核心。财务当前正确端点有准确ea016f…原答及接受，当前引文问题已CLOSED，整对象EFFECTIVE仍未过；退货端点已修但端点整对象依赖未EFFECTIVE，不能混作端点仍错；库存五节点和邻接基础量均保留。ea8349…、342b6…在本段初版时尚待修复，现已分别沿719d单条采用及297741集合替代正式闭环，不能继续把原错端点列为当前未修。任务/候选/物理选择桥仍按准确身份，不按同名归并；968ab…已正式采用并独立重开，原基数和端点整对象行为边界仍保留。
+
+当前136失败/阻断已按准确task和指纹列差集：18空B有可核回执，不派空菜单；旧43预核不是当前43。共享冻结差异已定位两个schemaBundleSha256字段；不改原摘要、不冒称136项缺源码。旧JAR的单次核查仍不支持该新冻结种类，续接资格未过，但不阻断已具备来源的局部工作。正式准备审计和原前置判断见[核查报告](../reviews/current-business-continuation-design-audit-20261112.md)，历史设计状态不覆盖当前实际实施结果。
+
+968的后继G0核实原fullGoal未交全部五候选，既有纯helper补齐后为42记录/642出处；实际一次正常READ无答，CHECK未启动，失败保留。Sol回源码确认Member前置只是目标收集器耦合，不能强制先整记录阅读才能修叶子；实际纯模块以未确认问题生成有限CORRECT，再按原K17机器调用链及准确出处保留13记录/151完整片段，input301,693B。真实两次正常CORRECT/CHECK已把端点选到准确订单，普通第1轮保留；但主引文错选另一单元同数字304，CHECK误接受，完整支持失败、未采用。程序回取正确，本试点的既有当前核对策略交接缺失；先复用现有quoteLocations/Material策略，不新造定位器、不手补行号或叠提示，不先铺live、facet、多core或发布。Provider此前无答内部原因、后继方法支持门、三条采购正式修法及整图成员准入仍未证。后续全部业务与诊断调用正常速度/default/fast=false；旧fast身份不改。
+
+
+### 当前采购单条修复的已证接线差额
+
+后继当前准备及两采购批结果见[交付记录](../reviews/current-readiness-and-procurement-delivery-20261113.md)。不改变下文既有968采用事实，新增剩余项如下：
+
+- **342关系集合差额已关闭**：原单记录只能一个终点，无法无损保留销售订单或请购单两种来源；这是原触发依据，不再作为当前阻断。真实慢速Luna给出两条引用及七个附面，独立CHECK接受，正式297741…已ADOPTED、旧342 SUPERSEDED，五文件发布/新JVM同字节重开及守恒通过，见[交付](../reviews/reviewed-relation-set-replacement-delivery-20261114.md)。本轮七个现有职责，未改采集、首轮Schema或HTML；原失败、三轮及一次追加保持，原数量不传成新关系已证结论。
+- **有限角色不能倒退成整端点审阅**：整对象behavior旧问题不能自动否定这条已核关系的具体角色。当前已用真实CHECK、准确端点定义SHA及typed地址证明，仅处理该关系四个端点槽；缺/错/漂移仍拒绝，端点本身与其他依赖不升级。23项直接正反例及实际正式发布/重开通过，不再新增递归业务审读。
+- **ea已采用保持**：旧权限/格式失败、第三轮支持不足及第四轮真实接受原件保持；719d0bda…逐值不变，968/835、四修复/三对/七事实及其他2385业务记录保持。两条采购本批有限修复现均正式闭环；基数、端点整对象原引文及其他F3/F4/F5任务继续保留。
+- **旧链性能与计量仍有缺口**：本条4GiB正式准备704.547秒、执行728.334秒、新JVM查询742.642秒，RSS分别3,974,770,688/3,913,670,656/3,878,109,184 B。没有性能改善声明，总读取/解析量和父链恢复次数本轮未插桩。后续如优化，仍以准确独立认证、原件和业务守恒为门，不加堆或缓存祖先大树。
+
+- **紧凑准备摘要次要缺项**：Runtime投影currentDependencyTaskRefs，Executor未单列；完整私有dependencies仍保存，不影响身份、范围、权限。低优先级延期，不扩本批生产修改。
+
+### 当前续接的历史输入、空菜单与有限消费缺口
+
+状态依据[零模型实物报告](../reviews/current-continuation-zero-model-validation-20261114.md)、[生产设计13.8](../modules/evidence-ontology/targeted-correction-design.md#zero-model-continuation-design)和[原执行checklist](../plans/current-business-continuation-implementation.md#zero-model-continuation-validation)。本项的历史零模型门已完成；后继[单来源方法](../reviews/source-selection-method-to-binding-menu-20261114.md)已取得真实Luna有限正例，必要生产接线仍按原Z1—Z5状态逐项验收。
+
+- **历史语义复用与新请求缓存耦合——已定位，待薄修。** 78份原件及历史值消费者通过，不意味着新normal指纹可复用旧fast回答；当前完整输入未全部保存，不能说仅速度不同。保原身份和逐记录诊断，不要求重复所有旧答，也不整体放行66份不完整结果。
+- **MIXED被两个调用方接成COMPUTATION——程序限制已证。** 真实header/coverage/Codec接受原null及LOCAL前置，Runtime/Executor后续错误要求空前置和单类stage。复用既有mixed Reader，完整认证后再过滤准确所需合法R/C；不改旧request，不新增RunInputs/格式。完整正式新B入口仍须验收。
+- **合法binding不足——不是靠接目录解决。** 70份R的合法relations为0；26份提出的53个binding仍原样隔离。真实0011db44的旧B菜单已实际为空。其R0b455说缺定义，但完整五定义已在原输入且Schema允许判断。后继新单K1角色判断、真实R3及独立CHECK已使准确comp3获得1合法主单关系，原B值组装器生成1个正确菜单；不回写旧raw。错targetIdentity继续隔离，非所选候选部分理由错名、数量及完整绑定未升级，正式B新run仍须认证。一个正例不能推成80个B都能派发；不推NO_LINK、不重采已有源码、不按名称借其他关系。
+- **一个真实容量包的机械重复——无损可行，未迁生产。** 2502a752在原上限下1,141,397 UTF16；共享task地址及证据列头后1,036,178，精确恢复全输入/依据。正文无完整重复，业务先验不删；旧恢复器拒绝新格式，需原Projection/Factory及准确冻结/执行选择器接通。单包余量仅12,398，还要计格式说明；其余42包和Luna语义均未验证，不能算容量整改完成或宣称内存收益。
+- **F3旧完整CHECK未有限消费——有可复用正例，不应递归再审。** EA719、9685b883、退货1362fc已有当前后像/端点readback/semanticChecks/recordReview，六个端点版本吻合，隔离适配正反例通过。当前derived专用消费者未消费旧native；进一步复核已证不能只增加四个端点路径：现membership是整行输出，会把968/退货连未证数量一起升级。原amendment也未携带完整readback/semanticChecks，应从准确原CHECK认证会话回取。现历史有限core仅容纳一个特定实验核心并排除条件，不足以承载三关系的通用有限接受。因此按Z3原门保留正式有限载荷/消费者差额，未实施放行、不先扩Publisher/Reader/Material；EA旧scene诊断保持。财务缺相同结构化覆盖，保正确端点，后续缺语义才有限核对，不能自由reason补字段。
+- **三旧behavior引文——物理候选已核，业务接受未核。** 原已发送源码内可唯一恢复sourceRef/连续上下文，quote不改；不是需要重新采集。先保原端点值和已核角色，后续行为采用沿原权限/支持检查及影响规则，不先改无关引文导致所有角色重读。
+
+全部旧失败、三轮/3＋1、追加及封段保留；旧800算术余额11实际可派0。真实调用数须按合法菜单与依赖重算，不能用136减78。性能仅有512MiB模块探针，不代表完整CLI资源门；父计划、基数及全局判同未关闭。生产/原答/来源和实时历史守恒报告随本项交付，不增加HTML工作。
+
+本批当前136项准备及新JVM回执查询完成；ca04、四修复、三对、七事实、原答、来源及旧账本守恒。F3有限身份/旧引文、F4基数及F5其余任务不由准备通过自动关闭。
+
+本体端点与出处支持分别判定。968原两轮主出处借用条件片段均拒绝保留；逐槽权限及准确历史读取修复后，唯一获准第四轮真实CORRECT/实际后像CHECK通过，正式ca04b5…ADOPTED/发布/新JVM同字节查询通过，后像5b883a…，未知基数不变。已证通用缺口：新程序定位菜单未保留槽归属；追加许可认证只从单一cohort核原三轮，不能接连续授权段内的真实历史。仅沿现有Material/Store职责薄修，范围与验证归属targeted-correction-design.md 12.11.1—12.11.2及current-business-continuation-implementation.md S2；不据此改采集、首轮Schema或HTML，不制造Member接受。已采用835核心、未证基数、量和退货及2385非目标值/状态与C2相同，4270原件、6226旧账本/锚及15输入守恒；见[正式交付](../reviews/current-procurement-inbound-formal-adoption-delivery-20261113.md)。当前新增登记期望值与旧用途表示的差额已通过已有认证投影修复，严格比较保持。较深累计父链的正式认证仍耗时：准备466.904秒、执行638.137秒、读取593.496秒/4GiB堆；此为后续有据性能核查，不在本轮继续增加缓存或改认证。本条尚受两个端点原行为引文的整对象门限制，不因此撤回已采用角色或自动递归新阅读。
+
+
+### 来源选择先行验证后的明确边界
+
+[本轮交付](../reviews/source-selection-method-to-binding-menu-20261114.md)已证明真实慢速Luna生成一条合法引用并由原Assembler进入正确B菜单；MIXED三处误分派和普通REFERENCE冻结协议接线已修，七职责含Z2可逆输入表示，工程74项通过。保留以下真实缺口，不把它们混成来源已丢或业务全错：
+
+- R3方法的等价有限输出Schema编码与角色材料仍需准确producer/冻结/回读绑定；未冒充正式首轮checkpoint。该缺口独立于Z2输入压缩，先固定真实格式及收据差额，不将旧raw改写成新合同。
+- 43容量中仅一个真实包完成新规则模块/容量观察，小夹具完成正式写读；其他42包和新规则Luna理解尚未验证，不能据此自动派发全范围。
+- 三份旧完整CHECK可证有限角色，现有限正式载荷不够；直接开启native四路径会把未证量整行升级。保旧有效值，后继先用真实有限输入验证最小输出合同，再定必要拥有者，不重造全字段状态框架。
+- 两处新增测试误用公开/私有层次及旧gaps回执字段，已由实际合同/Sol核对订正；生产隐私、哈希和来源门不因此改变。后续先核真实producer/consumer形状再写断言。
+- **同次已核前置仍完整再读——已证，三owner性能后继未实现。** 当前SOURCE执行在Executor282→1460→1596先核旧FINISHED run、请求/输出、冻结/campaign，再于1667/1680完整重开LOCAL/MIXED；1735只保prior/outcomes，Publisher789又重开相同目录。Reader904实际失败的规范响应数组为314项/14,427,207B，摘要与旧准入相等；逐项流式摘要及四项直接检查仅消除这个缓冲，未证明整体4GiB内存已解决。最小后继见[设计15.3](../modules/evidence-ontology/targeted-correction-design.md#153-来源选择复用既有共享材料读写)：只在既有Reader/Executor/Publisher内用私有构造、首次真实认证后签发的不透明载体，传既有outcomes/snapshots引用及receipt/selection小元数据；保旧请求/冻结/来源认证，并在Publisher核本run、完整prior、source/evidence/manifest、旧stage及本次scope/affected后一次消费。不得保旧catalog/manifest实例、verifiedPayloads、原JSONL/冻结大树，不改ExecutionContext、不新增文件格式或全局缓存；现有outcomes含完整sourceMap，不能称总驻留很小。先验Store重开计数和错绑定/二次消费拒绝，再验独立新JVM完整核源及串行4GiB整链；真实收益未测。此未实施后继不阻断冻结7a3964正式JAR当前R/B复验，不授权重发或新增业务任务。
+
+- **累计双源准备的历史预算重放热点——已观察，未作性能整改。** 正式累计START `0964bb…` 使用4GiB堆，649.970秒、峰值RSS4,025,577,472B，exit0/QUEUED、physicalStarts0。492.66秒的main栈为RUNNABLE、累计CPU457.848秒，位于旧297父目录重放中的saved-method第四轮许可认证：`nativeCorrectionAttemptOrigin → nativeScopedSupplementalBinding → reopenOntologySupplementalCorrectionAllowance → reopenOntologyReadingBudget → readReadingEvents`；不是Provider等待或锁阻塞。新P2只构造一次旧父Reader、调用一次`readVerifiedCatalog`，该Reader只调用一次认证supplier，五文件比较不逐文件重启父重放。旧continuation内部仍按历史frame重放saved-method，描述符式许可重开又递归核预算祖先和完整事件；源代码能确认这些重读接点，单栈不能计出实际重复次数、单帧进度或剩余时间，也没有同条件旧父基线证明新回归。后继若单独授权性能核查，先记录同一操作内各准确预算/许可的认证次数，再评估既有拥有者内复用已核不可变证明；保留独立新进程完整历史、campaign seal、来源及真实raw/start认证，不引入全局缓存或跳过旧父。详证见工作区`cumulative-start-performance-observation.json`；本次成功准备不等于执行、发布或fresh重开已通过，不增加模型额度。
+
+该历史批次没有新增业务采用、重读395项、修改首轮Schema定义或重置历史；后继实际状态以[当前收尾清单](../plans/current-business-e2e-closeout.md)为准，原父计划仍未关闭。
+
+### 当前收尾的分组阅读与未决门
+
+- **有限方向采用已闭合。** 0964bb正式累计及新JVM重开保住旧297完整业务视图，仅新增真实CHECK接受的方向slice；whole/cardinality拒绝保持。17份保护产物与6374份原历史重核无漂移。不是整记录/基数/整图全部正确。
+- **B事实门与独立任务分开。** 639c19已真实READ/CHECK及独立读取，1KEEP/4NEEDS_SOURCE意见未作为新业务值采用。a178真实CORRECT修调用状态及条件出处，CHECK接受两改动但整记录仍NEEDS_SOURCE；文字减法的实际结构却引用单据汇总量，候选未采用，新JVM已核。现有SOURCE_EXPRESSION可表达撤掉错输入的薄修法，组合权限及真实pair诊断发行须先过准备门；不强制CHECK接受、不先建设部分字段采用。当前48/800全终态、余752。实发call/query菜单缺已认证项，但前端参数/代码并非没有；B未决不能升级成所有独立任务必须先等待的全局前置，只允许准确无依赖、无旧采用冲突且准备/预算合格的成员续行。
+- **多比较上下文不得每片全塞。** 首个真实GENERAL_LINK为6×12比较，不是72条已证关系；完整无损共享仍超字符门。每片只展开其比较两侧完整LOCAL与实际typed/有向调用依赖，全部片覆盖完整范围；原18答与全根程序认证不删。481个可选REPORT_ONLY目标不是481个必答项，更不是每片需全面复审的业务义务。不新增报告角色，不改采集。
+- **真实方法取得有限通过，正式分组读写未闭合。** 旧5.6 Luna完整格式失败原件保留，不能将max_output_tokens当已证客户端字段错误。当前Luna6/low/normal在原提示及Schema下实际返回；原输入READ把七alias串义，CHECK未发现。只将程序已认证的原定义并列到同一alias及CHECK位置后，再一组READ/CHECK七alias不再串义；READ增20343B，未删除业务材料。pair仍UNRESOLVED、bindings为空；辅助错引及具体子型未证保留候选，不称全部语义正确。纯值汇总/原Validator的34项直接检查通过，但没有正式分片发布或采用；46/800全终态，余754。见当前执行记录及`resolved-definition-luna6-method/`原件。
+- **根验证和出站容量不得混用。** 当前两段完整根实测为39根/465 READ组，4根仍有后续single比较超字符门2268—4620单位；既有35根/399组逐件SHA保持且未重跑。完整根只作程序认证/重建，实际子片缩定后核完整Schema及真实字节/字符/枚举限制；原15/79及过早根枚举门拒绝原件保持。精确定义共享已过Java反例及实际8片门，但8片通过不等于8完整根通过；下一只核同父bodyRef重复运输字段的严格逆变，不删比较/源码/定义、不放宽上限。新表示真实理解、正式多raw读写及全角色预算仍未过；465不等于全链预算。
+- **失败捕获语义需后续校准。** 本次失败的`read-raw.txt`是包含输入与错误的CLI transcript，不是模型原答；COMPLETE仅代表捕获字节完整，不代表模型返回业务JSON。现公开结果仍失败且没有业务生效。后继区分实际model raw、未分类Provider诊断及安全原因，不把stderr冒充回答；本轮先保存准确私有原件，不为此扩大生产修改或转HTML。
+- **一次操作复用认证。** 分组方法的READ与实际后像CHECK应各自独立模型请求，但可在同一JVM复用已认证根及预算；不为“独立核对”重复恢复同一大链。正式发布后的新JVM仍必须独立完整核源。分片Writer/Reader/Handoff的同根多原答认证仍是未实现生产差额，必须在真实方法通过后最小迁入；不得把程序聚合装成单份Luna raw。
+## 从零两轮运行的保留边界
+
+依据[真实交付](../reviews/source-to-final-real-e2e-delivery-20261116.md)，以下不自动扩大本批代码或调用：
+
+- CHECK失败时原READ/raw保存，但最终public receipt缺成功单侧意见；状态仍INCOMPLETE/NOT_APPLIED。本批100份全完成，未触发。后续应先用真实Loop失败链反例，薄修准确单侧认证/显示，不能强制模型接受或重发业务。
+- R原件可读而LOCAL私有前置缺失、正式刊物仍在的恢复边界未动态验证。复用已有刊物读取拥有者，不从公开directory伪造Snapshot或建设新恢复框架。
+- 新collect-code有3个准确JDT_QUERY_FAILED入口，全流程技术采集约81分钟。后续诊断以真实入口日志为据，不先扩采集或加堆。
+- 新40个前端请求仅静态候选成立，runtime host未确认；动态导入/组件方法等限制保留。历史91与新40范围不同，不能拿旧索引填新范围或把UNRESOLVED当模型失败。
+- 26份零记录回答的顶层unknown/scope正式保存但未二次出题，这是ALL_MODEL_RECORDS的准确边界。不能为增加覆盖伪造业务记录。
+- 69条意见分歧、9条双侧未知、2条双侧反证意见作为模型结果保留，不自动构成新增公式、实体或归属语义校验需求。阅读精度改进应另定证据粒度/次数，不能继续扩大专用机制。
+
+
+
+## 固定构建从零实跑的普通路径清理
+
+依据[11/17真实交付](../reviews/source-to-final-pinned-real-e2e-delivery-20261117.md)。运行/取证已结束，原FAILED、NOT_APPLIED、22缺答及全部原件保留。材料整改只有一个[详细设计](../modules/evidence-ontology/ordinary-reading-material-contracts.md)、[代码台账](../reviews/ordinary-reading-contract-remediation-ledger.md)和[实施计划](../plans/ordinary-reading-material-contracts-implementation.md)。其九owner主线已实施，44项直接检查及预算运输修复6项检查通过；新E0真实全链已完成（76首轮、48READ/48盲CHECK、新JVM四出口），不把原FAILED改成功，也不恢复原暂停业务纠正计划。
+
+| 项 | 当前事实 | 处置 |
+| --- | --- | --- |
+| Q1 相邻源码抄写 | 新literal已进入76份当前实发首轮请求，来源/连续原句仍核 | 已实现并实跑；旧策略/原报告保留，不再列为未开发 |
+| Q2/Q3 材料重展开与原编号表 | 新紧凑表示与nativeRef已进入96份真实二层请求，48对材料一致 | 已实现、发布/新JVM/指定模板通过；完整认证保留，不将fixture比例推广全系统 |
+| R1 已知未派发的粗报告 | charge/local marker不等于Provider启动；Refiner已正确terminal处理，旧报告仍unknown | 先如实对账；新只读报告须独立兼容门，不能改旧计数/额度或混入材料mode |
+| J1 技术入口失败 | 旧三入口JDT_QUERY_FAILED内部cause仍缺证；本轮新339入口均已组装且javaCollected=true | 原失败不改、不倒填cause；新采集真实材料另有见证，不新增业务特例 |
+| O1 复审边界 | 十类实际记录受审，顶层control/unknown等未独立出题 | 准确说明当前合同；另行范围决策，不伪造记录 |
+| C1 配置/查询 | typed metadata/Codec及FAILED部分Reader在真实CLI可用 | 当前说明去重即可，不重新开发转换器/恢复器 |
+| H1 历史/公开消费者 | C05—C07及旧读取有保留资格，新整方法删除资格0 | 历史raw/class/资源不动，不因一次未调用删除 |
+| M1 模型意见 | 新错端点、42分歧、18共同未知、2共同反证原值保留 | 不生成公式/实体/归属语义校验；有限效果观察后置，不要求全部读对 |
+| E01 复合摘要差额 | 一份比较JSON与旧诊断登记SHA不等，原因未证；独立三锚原件及源码另核相等 | 保两SHA，不改旧证据；按实际消费原件重认证，不冒称全链原件完全相同 |
+
+11/16的69/9/2及其他历史边界保在上节，不替换成11/17数目。模板/固定启动已完成，不反复计入新工作；旧多raw分组、业务修法、全局判同及所有模型错答不自动成为本批必改。
+
+
+## 本次材料整改真实全链后的明确剩余边界
+
+本次新根为`.workspace/source-to-final-contract-remediation-real-e2e-20261117T141031Z/`，实际JSON/原答/来源及清理证据归该根audit。以下是准确剩余项，不是自动追加实施或调用授权：
+
+- **模型漏识别与不确定性：** 当前76份首轮共608条，12份LOCAL全空。采购一准确用途旧10条、新全空，相关页面和Controller已在输入中，不能把它说成程序丢代码；也没有同条件对照证明哪项新设计导致它。允许今后有界更细阅读或模型比较，不加指定采购对象/公式/端点的程序语义校验。
+- **复审范围：** ALL_MODEL_RECORDS只核已经存在的记录，空任务顶层unknowns/限制和“未生成任何记录”本身不产生记录核对槽。此边界可明确展示；不能由程序臆造对象或强迫非空。608条已有记录都取得两份意见，原旧22条缺答状态仍保留在旧run。 后继[用途精读生产迁入](../reviews/second-reading-precise-production-delivery-20261118.md)已接通ALL_SOURCE_SCOPES及两份独立新候选，合法空用途可入；这关闭了新模式只许评论旧记录的程序边界，旧模式仍保持。有限真实采购0/0、库存0/32，存在已证错挂与模型误称缺材；稳定识别、全范围效果和业务采用未通过/未执行。 后继完整协议对照又确认迁入扩大了首轮可引用菜单，不能把所有变化归成模型能力；[等实验协议薄修正](../plans/precise-second-reading-experiment-fidelity-implementation.md)工程及4次有限观察已完成；采购0/27、库存0/17，仍有空答和本答错挂，不强行语义修补，原工程/质量状态保持。保留原答与候选，不因此启动专用公式/实体/端点验证器或反复重发。
+- **启动预算默认值：** 本轮原默认cohort8与物理上限6不一致，已使用现有不可变后继段1950/6保障本次上限，旧40保留计账。Runtime campaign字段漏传已修，但默认cohort8本身未修改。未来从零要求硬6时，必须冻结明确的同源6槽授权并核实际aggregate guard；不能仅凭执行池6宣传绝对物理6，也不能把本次后继配置写成框架业务规则。
+- **构建与兼容：** 本轮经用户明确批准使用两个固定构建阶段，不满足原“整轮单JAR”的最初条件；新旧1870条目仅Runtime.class不同、两个JAR原件保持。普通新mode及历史旧合同均保留；公开/历史消费者未排除，没有新增整方法删除资格，不宣称全项目0冗余。
+- **报告与资源边界：** R1已知Provider前拒绝的旧粗标签仍未迁移，当前批0未知启动。4GiB堆下各命令峰值RSS与wall/CPU有真实记录；最高单命令测量约4.11GiB，不等于系统总并发RSS，未采完整GC/所有底层读取次数，不声明全系统内存下降百分比。
+- **语义准入：** 608条全部NOT_APPLIED、目录CANDIDATE_UNREVIEWED/WITHHELD；571共同支持、6共同未知、31分歧只是模型意见。旧四修复/三对采用/七事实/两采购及全部受保护原件未改，不代表新Luna已经复现这些业务结论。工程贯通不能自动通过“识别不退化”的业务验收。
+
+### 用途精读协议保真后的模型效果边界
+
+[本轮交付](../reviews/source-scope-independent-reading-production-delivery-20261119.md)已证明完整实验模型包迁入、正式保存和新JVM均贯通，旧成果保持；4次真实Luna结果采购0/27、库存0/17，采购新答仍有文字/端点编号错挂。保留独立候选、原答和分歧，不自动采用、重试到正确或增加专用语义检查。下一步若需改善，只能另行有界调整阅读粒度/策略/模型并观察；本轮不承诺概率或全系统识别优劣，不授权新增调用。原历史错挂和父计划业务未决继续保留。
+
+## 调用记录（本轮）
+
+见[报告](../reviews/provider-call-recording-comparison-delivery-20261119.md)。空答仍在，不能凭8次归因。

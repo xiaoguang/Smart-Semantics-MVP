@@ -38,9 +38,23 @@ public final class OntologyUseRequestAssembler {
     return assembleInternal(manifest, taskRef, corpus, materials, prerequisites, true);
   }
 
+  /** New ordinary input retains the actual source scope and declarations without semantic eligibility. */
+  static PreparedUse assembleReadingDriven(
+      UseTaskManifest manifest, String taskRef, OntologyEvidenceCorpus corpus,
+      OntologyUseMaterials materials, OntologyUsePrerequisites prerequisites) {
+    return assembleInternal(manifest, taskRef, corpus, materials, prerequisites, false, true);
+  }
+
   private static PreparedUse assembleInternal(
       UseTaskManifest manifest, String taskRef, OntologyEvidenceCorpus corpus,
       OntologyUseMaterials materials, OntologyUsePrerequisites prerequisites, boolean referenceV2) {
+    return assembleInternal(manifest, taskRef, corpus, materials, prerequisites, referenceV2, false);
+  }
+
+  private static PreparedUse assembleInternal(
+      UseTaskManifest manifest, String taskRef, OntologyEvidenceCorpus corpus,
+      OntologyUseMaterials materials, OntologyUsePrerequisites prerequisites, boolean referenceV2,
+      boolean readingDriven) {
     Objects.requireNonNull(manifest, "manifest");
     Objects.requireNonNull(corpus, "corpus");
     Objects.requireNonNull(materials, "materials");
@@ -62,12 +76,13 @@ public final class OntologyUseRequestAssembler {
     ObjectNode taskJson = input.putObject("task");
     taskJson.put("taskRef", task.taskRef());
     taskJson.put("kind", task.kind().name());
-    if (task.kind() != OntologyUseKind.LOCAL) {
+    if (task.kind() != OntologyUseKind.LOCAL
+        && (!readingDriven || task.kind() != OntologyUseKind.COMPUTATION)) {
       taskJson.put("kindVariant", requiredText(recipe, "kindVariant", "task recipe"));
     }
-    if (task.kind() == OntologyUseKind.REFERENCE) {
+    if (!readingDriven && task.kind() == OntologyUseKind.REFERENCE) {
       taskJson.put("correctionPolicy", "REPORT_ONLY");
-    } else if (task.kind() == OntologyUseKind.BUSINESS_BINDING) {
+    } else if (!readingDriven && task.kind() == OntologyUseKind.BUSINESS_BINDING) {
       taskJson.put("correctionPolicy", "DEFERRED_TO_DIAGNOSTICS");
     }
     ArrayNode entryIds = taskJson.putArray("entryIds");
@@ -92,7 +107,9 @@ public final class OntologyUseRequestAssembler {
     ObjectNode privateMap =
         materials.taskSourceProof(task.entryIds(), sourceUnitRefs, useRefs, selectionRefs, bodyRefs);
 
-    switch (task.kind()) {
+    if (readingDriven) {
+      assembleReadingDrivenDeclarations(input, privateMap, task, prerequisites);
+    } else switch (task.kind()) {
       case LOCAL -> {
         // LOCAL always carries even an empty fixed selection directory for its dynamic schema.
       }
@@ -111,7 +128,7 @@ public final class OntologyUseRequestAssembler {
       ObjectNode reversible = privateMap.putObject("useFirstBindingKeyMap");
       snapshotIndex.bindingKeys.forEach(reversible::put);
     }
-    if (task.kind() == OntologyUseKind.REFERENCE || task.kind() == OntologyUseKind.BUSINESS_BINDING) {
+    if (!readingDriven && (task.kind() == OntologyUseKind.REFERENCE || task.kind() == OntologyUseKind.BUSINESS_BINDING)) {
       if (referenceV2 && task.kind() == OntologyUseKind.REFERENCE) attachScopedEndpointCatalog(privateMap, input);
       else if (!referenceV2) attachUseFirstCatalog(privateMap, input, task, snapshotIndex, materials);
       ArrayNode pendingReadingCandidates = snapshotIndex.pendingReadingCandidatesJson();
@@ -126,6 +143,64 @@ public final class OntologyUseRequestAssembler {
         task, input, privateMap, preparationReceipt);
   }
 
+  private static void assembleReadingDrivenDeclarations(
+      ObjectNode input, ObjectNode sourceMap, UseTaskManifest.Task task,
+      OntologyUsePrerequisites prerequisites) {
+    sourceMap.putObject("readingDrivenRecords").put("schemaVersion", "ontology-reading-driven-records")
+        .put("taskRef", task.taskRef());
+    if (task.kind() == OntologyUseKind.LOCAL) return;
+    // This is the frozen question context, not a program interpretation of the answers.
+    input.set("readingContext", task.recipeMetadata());
+    if (task.kind() == OntologyUseKind.COMPUTATION) return;
+    input.set("taskPrerequisites", prerequisites.toJson());
+    ArrayNode records = input.putArray("validReferenceCatalog");
+    LinkedHashMap<OntologyRecordRef, String> entities = new LinkedHashMap<>();
+    ObjectNode available = task.kind() == OntologyUseKind.BUSINESS_BINDING
+        ? input.putObject("availableBindings") : null;
+    String referenceTask = available == null ? null
+        : requiredText(task.recipeMetadata(), "referenceTaskRef", "BUSINESS_BINDING recipe");
+    if (available != null && prerequisites.snapshots().stream().noneMatch(snapshot ->
+        referenceTask.equals(snapshot.taskRef()) && snapshot.kind() == OntologyUseKind.REFERENCE))
+      throw new IllegalArgumentException("ordinary binding reference task is not an actual prerequisite");
+    for (OntologyUsePrerequisites.Snapshot snapshot : prerequisites.snapshots()) {
+      for (OntologyRecordRef ref : OntologyUsePrerequisites.completeRecordDirectory(snapshot.response())) {
+        records.add(ref.toJson());
+        if ("entities".equals(ref.category())) entities.putIfAbsent(ref, "entity-" + (entities.size() + 1));
+        // Candidate relevance remains a reading question in readingContext. Null or newly
+        // declared endpoints cannot remove an actual relation or manufacture an endpoint.
+        if (available != null && referenceTask.equals(snapshot.taskRef())
+            && snapshot.kind() == OntologyUseKind.REFERENCE && "relations".equals(ref.category())) {
+          available.putObject("binding-" + (available.size() + 1)).set("relationRef", ref.toJson());
+        }
+      }
+    }
+    ObjectNode entityCatalog = catalogJson(entities);
+    input.set("entityCatalog", entityCatalog);
+    sourceMap.set("useFirstEntityCatalog", entityCatalog.deepCopy());
+    sourceMap.set("validReferenceCatalog", records.deepCopy());
+    if (available != null) sourceMap.set("availableBindings", available.deepCopy());
+  }
+
+  /** Rebuilds ordinary address authority; a reader may omit model input after authenticating its run. */
+  public static void verifyReadingDrivenAuthority(
+      UseTaskManifest manifest, String taskRef, ObjectNode sourceMap,
+      OntologyUsePrerequisites prerequisites, ObjectNode actualInput) {
+    Objects.requireNonNull(sourceMap, "sourceMap");
+    UseTaskManifest.Task task = manifest.task(taskRef);
+    requireExactPrerequisites(manifest, task, prerequisites);
+    ObjectNode expectedInput = JSON.objectNode();
+    ObjectNode expectedMap = JSON.objectNode();
+    assembleReadingDrivenDeclarations(expectedInput, expectedMap, task, prerequisites);
+    if (actualInput != null) for (var entry : iterable(expectedInput))
+        if (!entry.getValue().equals(actualInput.get(entry.getKey())))
+          throw new IllegalArgumentException("ORDINARY_READING_AUTHORITY_MISMATCH: " + entry.getKey());
+    for (String field : List.of("readingDrivenRecords", "useFirstEntityCatalog", "validReferenceCatalog", "availableBindings"))
+      if (!Objects.equals(expectedMap.get(field), sourceMap.get(field)))
+        throw new IllegalArgumentException("ORDINARY_READING_AUTHORITY_MISMATCH: " + field);
+    for (String field : List.of("referencePriorCorroboration", "useFirstBindingCorroborations", "useFirstFixedOwners"))
+      if (sourceMap.has(field)) throw new IllegalArgumentException("ordinary reading cannot carry historical semantic authority");
+  }
+
   /** Checks the prepared packet against a protocol obtained from its authenticated outer run. */
   public static void verifyReferenceProtocol(ObjectNode input, ObjectNode sourceMap, String expectedProtocol) {
     String expectedPolicy;
@@ -133,7 +208,8 @@ public final class OntologyUseRequestAssembler {
     if ("ontology-use-reference-v3-corroboration-v1".equals(expectedProtocol)) {
       expectedPolicy = "ontology-reference-prior-corroboration-v1";
       expectedInput = "ontology-use-input-v3";
-    } else if ("ontology-use-reference-v3-corroboration-v2".equals(expectedProtocol)) {
+    } else if ("ontology-use-reference-v3-corroboration-v2".equals(expectedProtocol)
+        || ReferenceReadingCapability.SOURCE_SELECTION_READING.referenceProtocol().equals(expectedProtocol)) {
       expectedPolicy = "ontology-reference-prior-corroboration-v2";
       expectedInput = "ontology-use-input-v4";
     } else throw invalidReferenceUnit();
@@ -179,7 +255,7 @@ public final class OntologyUseRequestAssembler {
     UseTaskManifest.Task task = manifest.task(taskRef);
     if (task.kind() != OntologyUseKind.REFERENCE) throw new IllegalArgumentException("REFERENCE_AUTHORITY_INVALID: kind");
     SnapshotIndex snapshots = new SnapshotIndex(manifest, task, requireExactPrerequisites(manifest, task, prerequisites));
-    ObjectNode recipe = task.recipe();
+    ObjectNode recipe = task.recipeMetadata();
     ObjectNode input = JSON.objectNode();
     LinkedHashMap<OntologyRecordRef, String> catalog = new LinkedHashMap<>();
     String variant = requiredText(recipe, "kindVariant", "REFERENCE recipe");
@@ -1069,7 +1145,7 @@ public final class OntologyUseRequestAssembler {
     OntologyUsePrerequisites.Snapshot r = snapshots.byTaskRef.get(rTask);
     String variant = requiredText(recipe, "kindVariant", "BUSINESS_BINDING recipe");
     if (r == null || reference.kind() != OntologyUseKind.REFERENCE || r.kind() != OntologyUseKind.REFERENCE
-        || !variant.equals(reference.recipe().path("kindVariant").asText())) throw invalidEndpointProof("reference identity");
+        || !variant.equals(reference.recipeMetadata().path("kindVariant").asText())) throw invalidEndpointProof("reference identity");
     boolean source = "SOURCE_SELECTION".equals(variant);
     if (!source && !"GENERAL_LINK".equals(variant)) throw invalidEndpointProof("variant");
     ObjectNode context = input.putObject("contextKey");
@@ -1081,16 +1157,16 @@ public final class OntologyUseRequestAssembler {
       String candidateKey = requiredText(recipe, "candidateKey", "binding recipe");
       firstUse = requiredText(recipe, "candidateUseRef", "binding recipe");
       JsonNode candidate = null;
-      for (JsonNode c : reference.recipe().path("candidates")) if (candidateKey.equals(c.path("candidateKey").asText())) candidate = c;
+      for (JsonNode c : reference.recipeMetadata().path("candidates")) if (candidateKey.equals(c.path("candidateKey").asText())) candidate = c;
       if (candidate == null || !firstUse.equals(candidate.path("candidateUseRef").asText())) throw invalidEndpointProof("candidate");
-      secondUse = soleText(reference.recipe().path("currentOwnerUseRefs"), "SOURCE_OWNER_NOT_AVAILABLE");
+      secondUse = soleText(reference.recipeMetadata().path("currentOwnerUseRefs"), "SOURCE_OWNER_NOT_AVAILABLE");
       first = requiredLocal(locals, firstUse, "CANDIDATE_LOCAL_NOT_AVAILABLE");
       second = requiredLocal(locals, secondUse, "SOURCE_OWNER_NOT_AVAILABLE");
-      sceneKey = comparisonSlot(reference.recipe(), candidateKey);
-      observation = snapshots.sourceObservation(second.taskRef(), requiredText(reference.recipe(), "selectionKey", "reference recipe"));
+      sceneKey = comparisonSlot(reference.recipeMetadata(), candidateKey);
+      observation = snapshots.sourceObservation(second.taskRef(), requiredText(reference.recipeMetadata(), "selectionKey", "reference recipe"));
       context.put("comparisonKey", sceneKey);
     } else {
-      GeneralLinkPair pair = generalLinkPair(reference, reference.recipe(), snapshots, materials);
+      GeneralLinkPair pair = generalLinkPair(reference, reference.recipeMetadata(), snapshots, materials);
       requireMatchingGeneralLinkBinding(task, recipe, pair, snapshots);
       firstUse = pair.leftUse(); secondUse = pair.rightUse(); first = pair.leftTask(); second = pair.rightTask();
       sceneKey = pair.pairKey(); context.put("pairKey", sceneKey);
@@ -1105,7 +1181,7 @@ public final class OntologyUseRequestAssembler {
     if (source) {
       Set<String> expectedUses = new TreeSet<>();
       expectedUses.add(firstUse); expectedUses.add(secondUse);
-      expectedUses.add(requiredText(reference.recipe(), "selectionUseRef", "reference recipe"));
+      expectedUses.add(requiredText(reference.recipeMetadata(), "selectionUseRef", "reference recipe"));
       for (JsonNode c : requiredArray(recipe, "computationTaskRefs", "binding recipe"))
         expectedUses.addAll(snapshots.manifest.task(c.asText()).useRefs());
       if (!expectedUses.equals(new TreeSet<>(task.useRefs())) || expectedUses.size() != task.useRefs().size())
@@ -1116,12 +1192,12 @@ public final class OntologyUseRequestAssembler {
     if (!firstUse.equals(scene.path(firstPrefix + "Use").asText()) || !first.taskRef().equals(scene.path(firstPrefix + "Task").asText())
         || !secondUse.equals(scene.path(secondPrefix + "Use").asText()) || !second.taskRef().equals(scene.path(secondPrefix + "Task").asText()))
       throw invalidEndpointProof("scene endpoints");
-    if (source && (!reference.recipe().path("selectionKey").equals(recipe.path("selectionKey"))
-        || !reference.recipe().path("selectionKey").equals(scene.path("selectionKey"))
+    if (source && (!reference.recipeMetadata().path("selectionKey").equals(recipe.path("selectionKey"))
+        || !reference.recipeMetadata().path("selectionKey").equals(scene.path("selectionKey"))
         || !recipe.path("candidateKey").equals(scene.path("candidateKey")) || !observation.toJson().equals(scene.path("selectedSource"))))
       throw invalidEndpointProof("selection identity");
     if (source) {
-      context.put("selectionKey", reference.recipe().path("selectionKey").asText());
+      context.put("selectionKey", reference.recipeMetadata().path("selectionKey").asText());
       context.set("selectedSource", observation.toJson());
     }
     ObjectNode catalog = proof.entityCatalog();
@@ -1278,19 +1354,19 @@ public final class OntologyUseRequestAssembler {
       String candidateKey = requiredText(recipe, "candidateKey", "BUSINESS_BINDING recipe");
       UseTaskManifest.Task reference =
           snapshots.manifest.task(requiredText(recipe, "referenceTaskRef", "BUSINESS_BINDING recipe"));
-      String ownerUse = soleText(reference.recipe().path("currentOwnerUseRefs"), "SOURCE_OWNER_NOT_AVAILABLE");
+      String ownerUse = soleText(reference.recipeMetadata().path("currentOwnerUseRefs"), "SOURCE_OWNER_NOT_AVAILABLE");
       Map<String, UseTaskManifest.Task> localByUse = snapshots.localByUse();
       UseTaskManifest.Task candidate = requiredLocal(localByUse, candidateUse, "CANDIDATE_LOCAL_NOT_AVAILABLE");
       catalog.put(snapshots.uniqueCurrent(candidate.taskRef()), "entity-1");
       UseTaskManifest.Task owner = requiredLocal(localByUse, ownerUse, "SOURCE_OWNER_NOT_AVAILABLE");
       catalog.putIfAbsent(
           snapshots.uniqueCurrent(owner.taskRef()), "entity-" + (catalog.size() + 1));
-      context.put("comparisonKey", comparisonSlot(reference.recipe(), candidateKey));
+      context.put("comparisonKey", comparisonSlot(reference.recipeMetadata(), candidateKey));
     } else if ("GENERAL_LINK".equals(variant)) {
       UseTaskManifest.Task reference =
           snapshots.manifest.task(requiredText(recipe, "referenceTaskRef", "BUSINESS_BINDING recipe"));
       GeneralLinkPair fixedPair =
-          generalLinkPair(reference, reference.recipe(), snapshots, materials);
+          generalLinkPair(reference, reference.recipeMetadata(), snapshots, materials);
       requireMatchingGeneralLinkBinding(task, recipe, fixedPair, snapshots);
       context.put("pairKey", fixedPair.pairKey());
       catalog.put(snapshots.uniqueCurrent(fixedPair.leftTask().taskRef()), "entity-1");
@@ -1444,27 +1520,27 @@ public final class OntologyUseRequestAssembler {
 
   private static BindingFixedOwners bindingFixedOwners(
       UseTaskManifest.Task task, SnapshotIndex snapshots, OntologyUseMaterials materials) {
-    ObjectNode recipe = task.recipe();
+    ObjectNode recipe = task.recipeMetadata();
     String variant = requiredText(recipe, "kindVariant", "BUSINESS_BINDING recipe");
     UseTaskManifest.Task reference =
         snapshots.manifest.task(requiredText(recipe, "referenceTaskRef", "BUSINESS_BINDING recipe"));
     if ("SOURCE_SELECTION".equals(variant)) {
       String candidateUse = requiredText(recipe, "candidateUseRef", "BUSINESS_BINDING recipe");
       String ownerUse =
-          soleText(reference.recipe().path("currentOwnerUseRefs"), "SOURCE_OWNER_NOT_AVAILABLE");
+          soleText(reference.recipeMetadata().path("currentOwnerUseRefs"), "SOURCE_OWNER_NOT_AVAILABLE");
       Map<String, UseTaskManifest.Task> locals = snapshots.localByUse();
       UseTaskManifest.Task candidate =
           requiredLocal(locals, candidateUse, "CANDIDATE_LOCAL_NOT_AVAILABLE");
       UseTaskManifest.Task owner = requiredLocal(locals, ownerUse, "SOURCE_OWNER_NOT_AVAILABLE");
       return new BindingFixedOwners(
           comparisonSlot(
-              reference.recipe(), requiredText(recipe, "candidateKey", "BUSINESS_BINDING recipe")),
+              reference.recipeMetadata(), requiredText(recipe, "candidateKey", "BUSINESS_BINDING recipe")),
           snapshots.uniqueCurrent(candidate.taskRef()),
           snapshots.uniqueCurrent(owner.taskRef()));
     }
     if ("GENERAL_LINK".equals(variant)) {
       GeneralLinkPair pair =
-          generalLinkPair(reference, reference.recipe(), snapshots, materials);
+          generalLinkPair(reference, reference.recipeMetadata(), snapshots, materials);
       requireMatchingGeneralLinkBinding(task, recipe, pair, snapshots);
       return new BindingFixedOwners(
           pair.pairKey(),
@@ -1567,6 +1643,46 @@ public final class OntologyUseRequestAssembler {
         true);
   }
 
+  /** Finite root-membership proof only; callers still authenticate source, material and manifest. */
+  public static boolean isAuthenticAmbiguousSourceOwnerReference(
+      UseTaskManifest manifest, UseTaskManifest.Task task) {
+    if (manifest == null || task == null || task.kind() != OntologyUseKind.REFERENCE
+        || task.entryIds().size() != 1) return false;
+    try {
+      UseTaskManifest.Task declared = manifest.task(task.taskRef());
+      if (declared != task && (declared.kind() != task.kind()
+          || !declared.entryIds().equals(task.entryIds()) || !declared.useRefs().equals(task.useRefs())
+          || !declared.dependencyTaskRefs().equals(task.dependencyTaskRefs())
+          || !declared.recipe().equals(task.recipe()))) return false;
+      ObjectNode recipe = task.recipeMetadata();
+      JsonNode owners = recipe.path("currentOwnerUseRefs");
+      if (!"SOURCE_SELECTION".equals(recipe.path("kindVariant").asText())
+          || !owners.isArray() || owners.size() < 2 || !recipe.path("candidates").isArray()) return false;
+      String previous = null;
+      for (JsonNode value : owners) {
+        if (!value.isTextual() || value.textValue().isBlank()
+            || previous != null && previous.compareTo(value.textValue()) >= 0
+            || !task.useRefs().contains(value.textValue())) return false;
+        String owner = value.textValue();
+        int matches = 0;
+        for (String dependency : task.dependencyTaskRefs()) {
+          UseTaskManifest.Task local = manifest.task(dependency);
+          JsonNode use = local.recipeMetadata().path("currentUseRef");
+          if (local.kind() != OntologyUseKind.LOCAL || !use.isTextual()
+              || !owner.equals(use.textValue())) continue;
+          if (!local.entryIds().equals(task.entryIds())
+              || !local.useRefs().equals(List.of(owner))) return false;
+          matches++;
+        }
+        if (matches != 1) return false;
+        previous = owner;
+      }
+      return true;
+    } catch (IllegalArgumentException invalid) {
+      return false;
+    }
+  }
+
   /**
    * Verifies the saved-manifest portion of a single-sided GENERAL_LINK residual without reopening
    * source material. Callers that have material must use the overload below.
@@ -1576,7 +1692,7 @@ public final class OntologyUseRequestAssembler {
     if (manifest == null || task == null) return false;
     try {
       ResidualGeneralLinkMembership membership =
-          residualGeneralLinkMembership(manifest, task, task.recipe());
+          residualGeneralLinkMembership(manifest, task, task.recipeMetadata());
       return membership != null && membership.singleSided();
     } catch (IllegalArgumentException invalid) {
       return false;
@@ -1595,7 +1711,7 @@ public final class OntologyUseRequestAssembler {
           || !manifest.materialFingerprint().equals(OntologyUseTaskPlanner.materialFingerprint(materials))) {
         return false;
       }
-      ResidualGeneralLink residual = residualGeneralLink(manifest, task, task.recipe(), materials);
+      ResidualGeneralLink residual = residualGeneralLink(manifest, task, task.recipeMetadata(), materials);
       return residual != null && residual.singleSided();
     } catch (IllegalArgumentException invalid) {
       return false;
@@ -1698,7 +1814,7 @@ public final class OntologyUseRequestAssembler {
       } catch (IllegalArgumentException exception) {
         throw residualMembershipInvalid("residual LOCAL dependency is absent from the manifest");
       }
-      String useRef = dependency.recipe().path("currentUseRef").asText();
+      String useRef = dependency.recipeMetadata().path("currentUseRef").asText();
       if (dependency.kind() != OntologyUseKind.LOCAL
           || useRef.isBlank()
           || locals.put(useRef, dependency) != null) {
@@ -1715,15 +1831,15 @@ public final class OntologyUseRequestAssembler {
     List<ResidualEndpoint> result = new ArrayList<>();
     for (String useRef : useRefs) {
       UseTaskManifest.Task local = locals.get(useRef);
-      String role = local == null ? "" : local.recipe().path("rootRole").asText();
+      String role = local == null ? "" : local.recipeMetadata().path("rootRole").asText();
       if (!"PAGE_OPERATION".equals(role) && !"BACKEND_OPERATION".equals(role)) {
         throw residualMembershipInvalid("residual use has an unsupported role: " + useRef);
       }
       if (local == null
           || local.entryIds().size() != 1
           || !expectedEntryId.equals(local.entryIds().get(0))
-          || !useRef.equals(local.recipe().path("currentUseRef").asText())
-          || !role.equals(local.recipe().path("rootRole").asText())) {
+          || !useRef.equals(local.recipeMetadata().path("currentUseRef").asText())
+          || !role.equals(local.recipeMetadata().path("rootRole").asText())) {
         throw residualMembershipInvalid("residual use does not match its frozen LOCAL endpoint: " + useRef);
       }
       result.add(new ResidualEndpoint(useRef, local));
@@ -1748,7 +1864,7 @@ public final class OntologyUseRequestAssembler {
       }
       if ((!"PAGE_OPERATION".equals(role) && !"BACKEND_OPERATION".equals(role))
           || !expectedEntryId.equals(actualEntryId)
-          || !role.equals(endpoint.local().recipe().path("rootRole").asText())) {
+          || !role.equals(endpoint.local().recipeMetadata().path("rootRole").asText())) {
         throw residualMembershipInvalid(
             "residual use does not match its frozen LOCAL endpoint: " + endpoint.useRef());
       }
@@ -1865,8 +1981,8 @@ public final class OntologyUseRequestAssembler {
     if (local.kind() != OntologyUseKind.LOCAL
         || local.entryIds().size() != 1
         || !entryId.equals(local.entryIds().get(0))
-        || !useRef.equals(requiredText(local.recipe(), "currentUseRef", "LOCAL recipe"))
-        || !"PAGE_OPERATION".equals(local.recipe().path("rootRole").asText())) {
+        || !useRef.equals(requiredText(local.recipeMetadata(), "currentUseRef", "LOCAL recipe"))
+        || !"PAGE_OPERATION".equals(local.recipeMetadata().path("rootRole").asText())) {
       throw new IllegalArgumentException(
           "GENERAL_LINK_FIXED_ENDPOINT_INVALID: LOCAL prerequisite does not own the frozen page use");
     }
@@ -1959,7 +2075,7 @@ public final class OntologyUseRequestAssembler {
   private static List<UseTaskManifest.Task> technicalLocalTasks(
       List<UseTaskManifest.Task> candidates) {
     return candidates.stream()
-        .filter(task -> "BACKEND_OPERATION".equals(task.recipe().path("rootRole").asText()))
+        .filter(task -> "BACKEND_OPERATION".equals(task.recipeMetadata().path("rootRole").asText()))
         .toList();
   }
 
@@ -2145,7 +2261,7 @@ public final class OntologyUseRequestAssembler {
       for (String taskRef : byTaskRef.keySet()) {
         UseTaskManifest.Task task = manifest.task(taskRef);
         if (task.kind() != OntologyUseKind.LOCAL) continue;
-        String useRef = task.recipe().path("currentUseRef").asText();
+        String useRef = task.recipeMetadata().path("currentUseRef").asText();
         if (!useRef.isBlank() && result.put(useRef, task) != null) {
           throw new IllegalArgumentException("DUPLICATE_LOCAL_USE: " + useRef);
         }

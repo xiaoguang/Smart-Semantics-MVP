@@ -175,25 +175,71 @@ public final class PersistenceMaterialReader {
       ReopenedAnalysisStepPublication persistence = steps.reopen(reference);
       requireTechnicalPredecessors(reference, expectedPersistenceRun, source, expectedSourceReference, discovery,
           expectedDiscoveryReference, navigation, expectedNavigationReference, persistence, collectionControls, persistenceControls);
-      if (persistence.semanticPayloads().size() != 1) throw invalid();
-      String schema = persistence.semanticPayloads().get(0).descriptor().schemaVersion();
-      Set<String> producers;
-      if (PersistenceMaterialPublisher.SCHEMA_VERSION.equals(schema)) {
-        producers = Set.of("persistence-analysis-v2");
-      } else if (PersistenceMaterialPublisher.TECHNICAL_SCHEMA_VERSION.equals(schema)) {
-        producers = TECHNICAL_V3_PRODUCERS;
-      } else {
-        throw invalid();
-      }
-      PersistenceMaterialIndex index = reopen(reference, persistence, schema, producers);
-      if (!Objects.equals(expectedSnapshotId, index.header().sourceSnapshotId())
-          || !expectedNavigationReference.equals(index.header().navigationPublication())) throw invalid();
-      return index;
+      return reopenOntologyIndex(reference, expectedNavigationReference, persistence, expectedSnapshotId);
     } catch (RuntimeException failure) {
       if (failure instanceof IllegalArgumentException
           && "PERSISTENCE_MATERIAL_INDEX_INVALID".equals(failure.getMessage())) throw failure;
       throw invalid(failure);
     }
+  }
+
+  /** The Store-owned publications used together for one ontology support assembly. */
+  public record OntologyTechnicalSupport(
+      ReopenedAnalysisStepPublication navigation,
+      ApplicationDiscoveryReference discovery,
+      PersistenceMaterialIndex persistence) {}
+
+  /**
+   * Reopens navigation and persistence once for ontology hydration, derives discovery and controls
+   * from their receipts, and validates the same exact predecessor chain as the independent reader.
+   * No caller-supplied reopened publication is accepted.
+   */
+  public OntologyTechnicalSupport reopenOntologyTechnicalSupport(
+      AnalysisStepPublicationReference reference,
+      VerifiedSourceInventoryReference expectedSourceReference,
+      ProgramGraphsReference expectedNavigationReference,
+      String expectedSnapshotId) {
+    try {
+      ReopenedAnalysisStepPublication navigation = steps.reopen(expectedNavigationReference.publication());
+      List<AnalysisStepPublicationReference> upstream = navigation.receipt().upstreamAnalysisStepReferences();
+      if (upstream.size() < 2) throw invalid();
+      ApplicationDiscoveryReference expectedDiscoveryReference = new ApplicationDiscoveryReference(upstream.get(1));
+      ReopenedAnalysisStepPublication source = sourceSteps.reopen(expectedSourceReference.publication());
+      ReopenedAnalysisStepPublication discovery = steps.reopen(expectedDiscoveryReference.publication());
+      ReopenedAnalysisStepPublication persistence = steps.reopen(reference);
+      requireTechnicalPredecessors(
+          reference, reference.address().runId(), source, expectedSourceReference, discovery,
+          expectedDiscoveryReference, navigation, expectedNavigationReference, persistence,
+          navigation.receipt().controls(), persistence.receipt().controls());
+      PersistenceMaterialIndex index =
+          reopenOntologyIndex(reference, expectedNavigationReference, persistence, expectedSnapshotId);
+      return new OntologyTechnicalSupport(navigation, expectedDiscoveryReference, index);
+    } catch (RuntimeException failure) {
+      if (failure instanceof IllegalArgumentException
+          && "PERSISTENCE_MATERIAL_INDEX_INVALID".equals(failure.getMessage())) throw failure;
+      throw invalid(failure);
+    }
+  }
+
+  private PersistenceMaterialIndex reopenOntologyIndex(
+      AnalysisStepPublicationReference reference,
+      ProgramGraphsReference expectedNavigationReference,
+      ReopenedAnalysisStepPublication persistence,
+      String expectedSnapshotId) {
+    if (persistence.semanticPayloads().size() != 1) throw invalid();
+    String schema = persistence.semanticPayloads().get(0).descriptor().schemaVersion();
+    Set<String> producers;
+    if (PersistenceMaterialPublisher.SCHEMA_VERSION.equals(schema)) {
+      producers = Set.of("persistence-analysis-v2");
+    } else if (PersistenceMaterialPublisher.TECHNICAL_SCHEMA_VERSION.equals(schema)) {
+      producers = TECHNICAL_V3_PRODUCERS;
+    } else {
+      throw invalid();
+    }
+    PersistenceMaterialIndex index = reopen(reference, persistence, schema, producers);
+    if (!Objects.equals(expectedSnapshotId, index.header().sourceSnapshotId())
+        || !expectedNavigationReference.equals(index.header().navigationPublication())) throw invalid();
+    return index;
   }
 
   /** Reopens only the v3 technical producer, whose persisted persistence index is schema v2. */

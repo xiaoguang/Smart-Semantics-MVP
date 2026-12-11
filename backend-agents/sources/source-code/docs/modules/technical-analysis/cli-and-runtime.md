@@ -12,6 +12,10 @@
 
 Skill按请求产品使用默认v2链或显式v3入口证据组装，均沿当前三个技术操作。当前技术成功返回JSON的runId／operation／resultStatus／continuationStatus／availableOutputs；输出组名不全是artifact文件键，必须按`TechnicalArtifactQueryKey`准确查询。当前主要退出0／2／3、前端特定异常4；Store错误可折叠2，**下文目标退出5尚非当前实现**。当前inspect未列完整problems／覆盖，不能承诺每阶段已具同样的解释能力。全链CLI／Skill及语义命名待审设计由[阶段交接合同](../source-analysis-stage-orchestration.md)拥有；本页继续拥有四操作目标，不顺带实施。
 
+当前合并链另有可选`java.frameworkDiscovery: admitted-module-classpath`，使用`technical-portability.example.yaml`及配套具名策略，向现有发现器传递已核readiness环境。旧配置省略该值即保留原规则；新值进入collect-code请求指纹。CAPABILITY_REPORT原查询键按准确新旧格式读取。发现诊断从入口header进入程序侧scope回执，覆盖未证不会删除正确任务，身份/归属错误仍拒绝。详见[有限修正合同](portability-remediation.md)。
+
+若该链最终输出`entry-evidence-v2`，从采集开始统一配置`technical-portability-entry-evidence-artifact-policy-set.json`，末步使用现有`technical-analysis-config-v3`、`entryEvidence`上限及`--product entry-evidence-v2`；早期portability策略只覆盖原阅读包，不能替代入口证据策略。旧策略保持原字节。两个中性真实工具项目和旧件只读回归见[生产验收](../../reviews/technical-analysis-portability-production-acceptance.md)，不表示四操作目标或全部业务语义已经完成。
+
 ## 1. 唯一程序与四个独立操作
 
 ```bash

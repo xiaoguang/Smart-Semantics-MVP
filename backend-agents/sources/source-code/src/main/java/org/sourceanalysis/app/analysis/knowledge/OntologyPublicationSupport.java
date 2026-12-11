@@ -85,6 +85,192 @@ public final class OntologyPublicationSupport {
 
   private OntologyPublicationSupport() {}
 
+  /** Keeps the decoded carrier local to encoding, before the Store independently parses it. */
+  static CanonicalModulePayload scopedUseManifestPayload(
+      CanonicalModuleArtifactStore store,
+      org.sourceanalysis.app.analysis.interpretation.ontology.UseTaskManifest manifest,
+      String schemaVersion) {
+    if (OntologyUsePublicationContract.isSharedManifestSchema(manifest.storageSchemaVersion())) {
+      if (!manifest.storageSchemaVersion().equals(schemaVersion)) throw invalid();
+      ObjectNode header = JsonNodeFactory.instance.objectNode().put("schemaVersion", schemaVersion)
+          .put("nativeManifestSha256", manifest.canonicalSha256());
+      return sharedUsePayload(store, MANIFEST_FILE, MANIFEST_TYPE, schemaVersion, header, manifest);
+    }
+    if (OntologyUsePublicationContract.isSharedManifestSchema(schemaVersion)) throw invalid();
+    JsonNode decoded = JSON.parseStrictJson(manifest.canonicalJson());
+    if (!(decoded instanceof ObjectNode nativeManifest)) throw invalid();
+    ObjectNode carrier = JsonNodeFactory.instance.objectNode().put("schemaVersion", schemaVersion)
+        .put("nativeManifestSha256", manifest.canonicalSha256());
+    carrier.set("nativeManifestV1", nativeManifest);
+    return standalonePayload(store, MANIFEST_FILE, MANIFEST_TYPE, schemaVersion, carrier);
+  }
+
+  /** Writes the shared field directly from its owner; the business/header view stays bounded. */
+  static CanonicalModulePayload sharedUseCatalogPayload(CanonicalModuleArtifactStore store,
+      ObjectNode header, UseTaskManifest manifest) {
+    return sharedUsePayload(store, "ontology-catalog.json", "REPOSITORY_KNOWLEDGE_ONTOLOGY_CATALOG",
+        OntologyUsePublicationContract.sharedCatalogSchemaForManifest(manifest.storageSchemaVersion()), header, manifest);
+  }
+
+  private static CanonicalModulePayload sharedUsePayload(CanonicalModuleArtifactStore store,
+      String file, String type, String schema, ObjectNode header, UseTaskManifest manifest) {
+    if (!schema.equals(requiredText(header, "schemaVersion")) || header.has("artifactId")
+        || header.has("artifactType") || header.has("sharedTaskManifest") || header.has("nativeManifestV1")
+        || !OntologyUsePublicationContract.isSharedManifestSchema(manifest.storageSchemaVersion())
+        || !(schema.equals(manifest.storageSchemaVersion())
+            || schema.equals(OntologyUsePublicationContract.sharedCatalogSchemaForManifest(manifest.storageSchemaVersion()))))
+      throw invalid();
+    CanonicalArtifactPolicy policy = standalonePolicy(store, type, schema);
+    CountingOutputStream counted = new CountingOutputStream();
+    writeSharedUseEnvelope(counted, header, manifest, type, null);
+    MessageDigest digest = sha256Digest();
+    try {
+      OutputStream hashed = new DigestOutputStream(OutputStream.nullOutputStream(), digest);
+      writeFrame(hashed, "canonical-standalone-json-artifact-id-v1".getBytes(StandardCharsets.UTF_8));
+      writeFrame(hashed, schema.getBytes(StandardCharsets.UTF_8));
+      writeFrame(hashed, type.getBytes(StandardCharsets.UTF_8));
+      writeLength(hashed, counted.size());
+      writeSharedUseEnvelope(hashed, header, manifest, type, null);
+    } catch (IOException impossible) { throw new IllegalStateException(impossible); }
+    String id = policy.artifactIdPrefix() + ":" + java.util.HexFormat.of().formatHex(digest.digest());
+    long finalSize = counted.size()
+        + JSON.encodeCanonical(JsonNodeFactory.instance.textNode("artifactId")).size()
+        + JSON.encodeCanonical(JsonNodeFactory.instance.textNode(id)).size() + 2L;
+    if (finalSize > Integer.MAX_VALUE - 8L) throw invalid();
+    ExactOutputStream output = new ExactOutputStream((int) finalSize);
+    writeSharedUseEnvelope(output, header, manifest, type, id);
+    return new CanonicalModulePayload(file, type, schema, ArtifactId.parse(id),
+        CanonicalMediaType.APPLICATION_JSON, output.immutableBytes());
+  }
+
+  static String sharedUseCatalogSha256(ObjectNode header, UseTaskManifest manifest) {
+    MessageDigest digest = sha256Digest();
+    writeSharedUseEnvelope(new DigestOutputStream(OutputStream.nullOutputStream(), digest),
+        header, manifest, null, null);
+    return java.util.HexFormat.of().formatHex(digest.digest());
+  }
+
+  private static void writeSharedUseEnvelope(OutputStream output, ObjectNode header,
+      UseTaskManifest manifest, String artifactType, String artifactId) {
+    writeUseCarrierEnvelope(output, header, manifest, artifactType, artifactId, "sharedTaskManifest");
+  }
+
+  private static void writeUseCarrierEnvelope(OutputStream output, ObjectNode header,
+      UseTaskManifest manifest, String artifactType, String artifactId, String manifestField) {
+    if (header.has("sharedTaskManifest") || header.has("nativeManifestV1")) throw invalid();
+    List<EnvelopeField> fields = envelopeFields(header);
+    fields.add(envelopeField(manifestField, JsonNodeFactory.instance.nullNode()));
+    if (artifactType != null) fields.add(envelopeField("artifactType", JsonNodeFactory.instance.textNode(artifactType)));
+    if (artifactId != null) fields.add(envelopeField("artifactId", JsonNodeFactory.instance.textNode(artifactId)));
+    fields.sort(Comparator.comparing(EnvelopeField::utf8Name, OntologyPublicationSupport::compareUnsigned));
+    try {
+      output.write('{');
+      for (int index = 0; index < fields.size(); index++) {
+        if (index > 0) output.write(',');
+        EnvelopeField field = fields.get(index);
+        output.write(field.canonicalName().copyToByteArray()); output.write(':');
+        if (manifestField.equals(field.name())) {
+          if (output instanceof CountingOutputStream counted) counted.add(manifest.storageJsonSize());
+          else manifest.writeStorageCanonical(output);
+        } else JSON.writeCanonical(field.value(), output);
+      }
+      output.write('}');
+    } catch (IOException failure) { throw new IllegalStateException("cannot write shared use envelope", failure); }
+  }
+
+  /** Parsed shared ownership plus a business/header projection, without a second manifest tree. */
+  record SharedUseCarrier(ObjectNode header, UseTaskManifest manifest) {}
+
+  static SharedUseCarrier readSharedUseCarrier(InputStream input) throws IOException {
+    return readSharedUseCarrier(input, OntologyUsePublicationContract.SHARED_MANIFEST_SCHEMA);
+  }
+
+  static SharedUseCarrier readSharedUseCarrier(InputStream input, String schema) throws IOException {
+    if (!OntologyUsePublicationContract.isSharedManifestSchema(schema)
+        && !OntologyUsePublicationContract.isSharedCatalogSchema(schema)) throw invalid();
+    String innerSchema = OntologyUsePublicationContract.isSharedManifestSchema(schema) ? schema
+        : OntologyUsePublicationContract.sharedManifestSchemaForCatalog(schema);
+    Set<String> allowed = OntologyUsePublicationContract.isSharedManifestSchema(schema)
+        ? Set.of("artifactId", "artifactType", "schemaVersion", "nativeManifestSha256", "sharedTaskManifest")
+        : Set.of("artifactId", "artifactType", "schemaVersion", "sourceKey", "manifestSha256", "sharedTaskManifest",
+            "firstCheckpoint", "prerequisiteRuns", "operation", "readingKind", "scopeReceiptSha256",
+            "selectedScopeSha256", "publicationState", "candidateRecords", "programMetrics", "proposalRefs",
+            "isolatedFailures", "stageProfile", "stageKinds");
+    return readUseCarrier(input, schema, innerSchema, allowed, "sharedTaskManifest");
+  }
+
+  private static SharedUseCarrier readUseCarrier(InputStream input, String schema, String innerSchema,
+      Set<String> allowed, String manifestField) throws IOException {
+    var factory = com.fasterxml.jackson.core.JsonFactory.builder()
+        .enable(com.fasterxml.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
+    var mapper = new ObjectMapper(factory);
+    ObjectNode header = JsonNodeFactory.instance.objectNode();
+    UseTaskManifest manifest = null;
+    try (var parser = factory.createParser(input)) {
+      parser.disable(com.fasterxml.jackson.core.JsonParser.Feature.AUTO_CLOSE_SOURCE);
+      if (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.START_OBJECT) throw invalid();
+      while (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.END_OBJECT) {
+        String field = parser.currentName();
+        if (!allowed.contains(field)) throw invalid();
+        parser.nextToken();
+        if (manifestField.equals(field)) manifest = UseTaskManifest.reopen(parser);
+        else header.set(field, mapper.readTree(parser));
+      }
+      if (parser.nextToken() != null || manifest == null
+          || (innerSchema != null && !innerSchema.equals(manifest.storageSchemaVersion()))
+          || !schema.equals(header.path("schemaVersion").asText())) throw invalid();
+    }
+    return new SharedUseCarrier(header, manifest);
+  }
+
+  static SharedUseCarrier sharedUseCatalog(VerifiedCanonicalPayload payload) {
+    String schema = payload.descriptor().schemaVersion();
+    if (!OntologyUsePublicationContract.isSharedCatalogSchema(schema)) throw invalid();
+    return verifiedSharedUseCarrier(payload, "ontology-catalog.json", "REPOSITORY_KNOWLEDGE_ONTOLOGY_CATALOG", schema);
+  }
+
+  private static SharedUseCarrier verifiedSharedUseCarrier(VerifiedCanonicalPayload payload,
+      String file, String type, String schema) {
+    return verifiedUseCarrier(payload, file, type, schema, false);
+  }
+
+  private static SharedUseCarrier verifiedUseCarrier(VerifiedCanonicalPayload payload,
+      String file, String type, String schema, boolean legacy) {
+    if (!file.equals(payload.descriptor().fileName()) || !type.equals(payload.descriptor().artifactType())
+        || !schema.equals(payload.descriptor().schemaVersion())) throw invalid();
+    try (InputStream input = payload.canonicalUtf8().openStream()) {
+      SharedUseCarrier parsed = legacy
+          ? readUseCarrier(input, schema, null, Set.of("artifactId", "artifactType", "schemaVersion",
+              "nativeManifestSha256", "nativeManifestV1"), "nativeManifestV1")
+          : readSharedUseCarrier(input, schema);
+      ObjectNode header = parsed.header();
+      if (!schema.equals(requiredText(header, "schemaVersion")) || !type.equals(requiredText(header, "artifactType"))
+          || !payload.descriptor().artifactId().value().equals(requiredText(header, "artifactId"))) throw invalid();
+      try (InputStream original = payload.canonicalUtf8().openStream()) {
+        OutputStream compared = new OutputStream() {
+          @Override public void write(int value) throws IOException {
+            if (original.read() != (value & 0xff)) throw invalid();
+          }
+          @Override public void write(byte[] bytes, int offset, int length) throws IOException {
+            byte[] buffer = new byte[Math.min(length, 16 * 1024)];
+            for (int position = offset; position < offset + length;) {
+              int amount = Math.min(buffer.length, offset + length - position);
+              if (original.readNBytes(buffer, 0, amount) != amount) throw invalid();
+              for (int index = 0; index < amount; index++)
+                if (buffer[index] != bytes[position + index]) throw invalid();
+              position += amount;
+            }
+          }
+        };
+        writeUseCarrierEnvelope(compared, header, parsed.manifest(), null, null,
+            legacy ? "nativeManifestV1" : "sharedTaskManifest");
+        if (original.read() != -1) throw invalid();
+      }
+      header.remove("artifactId"); header.remove("artifactType");
+      return parsed;
+    } catch (IOException failure) { throw new IllegalArgumentException("shared use envelope is invalid", failure); }
+  }
+
   public static CanonicalModulePayload standalonePayload(
       CanonicalModuleArtifactStore store,
       String fileName,
@@ -92,7 +278,7 @@ public final class OntologyPublicationSupport {
       String schemaVersion,
       ObjectNode content) {
     CanonicalArtifactPolicy policy = standalonePolicy(store, artifactType, schemaVersion);
-    if (isUseManifest(artifactType, schemaVersion)) {
+    if (usesNativeReadingEnvelope(artifactType, schemaVersion)) {
       return useManifestPayload(policy, fileName, artifactType, schemaVersion, content);
     }
     ObjectNode document = standaloneEnvelope(policy, artifactType, schemaVersion, content);
@@ -121,7 +307,7 @@ public final class OntologyPublicationSupport {
                     "canonical-jsonl-artifact-id-v1",
                     schemaVersion,
                     artifactType,
-                    bytes.copyToByteArray()));
+                    bytes));
     return new CanonicalModulePayload(
         fileName, artifactType, schemaVersion, id, CanonicalMediaType.APPLICATION_X_NDJSON, bytes);
   }
@@ -184,6 +370,22 @@ public final class OntologyPublicationSupport {
         ArtifactId.parse(artifactId),
         CanonicalMediaType.APPLICATION_JSON,
         bytes);
+  }
+
+  private static boolean usesNativeReadingEnvelope(String type, String schema) {
+    return isUseManifest(type, schema)
+        || ("REPOSITORY_KNOWLEDGE_ONTOLOGY_CATALOG".equals(type)
+            && OntologyUsePublicationContract.matchesSchema("ontology-use-catalog-v2", schema));
+  }
+
+  static String canonicalValueSha256(JsonNode value) {
+    MessageDigest digest = sha256Digest();
+    try {
+      JSON.writeCanonical(value, new DigestOutputStream(OutputStream.nullOutputStream(), digest));
+    } catch (IOException impossible) {
+      throw new IllegalStateException("cannot hash native reading value", impossible);
+    }
+    return java.util.HexFormat.of().formatHex(digest.digest());
   }
 
   private static boolean isUseManifest(String artifactType, String schemaVersion) {
@@ -319,15 +521,26 @@ public final class OntologyPublicationSupport {
 
   public static ImmutableBytes canonicalJsonl(List<ObjectNode> records) {
     Objects.requireNonNull(records, "records");
-    ByteArrayOutputStream output = new ByteArrayOutputStream();
-    for (ObjectNode record : records) {
-      if (record == null) {
-        throw invalid();
+    CountingOutputStream counted = new CountingOutputStream();
+    writeCanonicalJsonl(records, counted);
+    if (counted.size() > Integer.MAX_VALUE - 8L) throw invalid();
+    ExactOutputStream output = new ExactOutputStream((int) counted.size());
+    writeCanonicalJsonl(records, output);
+    return output.immutableBytes();
+  }
+
+  private static void writeCanonicalJsonl(List<ObjectNode> records, OutputStream output) {
+    try {
+      for (ObjectNode record : records) {
+        if (record == null) {
+          throw invalid();
+        }
+        JSON.writeCanonical(record, output);
+        output.write('\n');
       }
-      output.writeBytes(JSON.encodeCanonical(record).copyToByteArray());
-      output.write('\n');
+    } catch (IOException impossible) {
+      throw new IllegalStateException("cannot write canonical ontology JSONL", impossible);
     }
-    return ImmutableBytes.copyOf(output.toByteArray());
   }
 
   public static List<ObjectNode> parseCanonicalJsonl(ImmutableBytes bytes) {
@@ -563,14 +776,19 @@ public final class OntologyPublicationSupport {
   }
 
   static UseTaskManifest scopedUseManifest(VerifiedCanonicalPayload payload) {
-    ObjectNode document = validatedStandaloneDocument(
-        payload, MANIFEST_FILE, MANIFEST_TYPE, "ontology-use-task-manifest-v2");
-    if (!fieldNames(document).equals(Set.of("artifactId", "artifactType", "schemaVersion",
-        "nativeManifestSha256", "nativeManifestV1"))
-        || !(document.get("nativeManifestV1") instanceof ObjectNode nativeManifest)) throw invalid();
-    UseTaskManifest manifest = UseTaskManifest.reopen(nativeManifest);
-    if (!manifest.canonicalSha256().equals(requiredText(document, "nativeManifestSha256"))) throw invalid();
-    return manifest;
+    if (OntologyUsePublicationContract.isSharedManifestSchema(payload.descriptor().schemaVersion())) {
+      SharedUseCarrier parsed = verifiedSharedUseCarrier(payload, MANIFEST_FILE, MANIFEST_TYPE,
+          payload.descriptor().schemaVersion());
+      if (!fieldNames(parsed.header()).equals(Set.of("schemaVersion", "nativeManifestSha256"))
+          || !parsed.manifest().canonicalSha256().equals(requiredText(parsed.header(), "nativeManifestSha256"))) throw invalid();
+      return parsed.manifest();
+    }
+    String schema = payload.descriptor().schemaVersion();
+    if (!OntologyUsePublicationContract.matchesSchema("ontology-use-task-manifest-v2", schema)) throw invalid();
+    SharedUseCarrier parsed = verifiedUseCarrier(payload, MANIFEST_FILE, MANIFEST_TYPE, schema, true);
+    if (!fieldNames(parsed.header()).equals(Set.of("schemaVersion", "nativeManifestSha256"))
+        || !parsed.manifest().canonicalSha256().equals(requiredText(parsed.header(), "nativeManifestSha256"))) throw invalid();
+    return parsed.manifest();
   }
 
   private static ObjectNode validatedStandaloneDocument(
@@ -584,7 +802,7 @@ public final class OntologyPublicationSupport {
       throw invalid();
     }
     JsonNode parsed =
-        isUseManifest(artifactType, schemaVersion)
+        usesNativeReadingEnvelope(artifactType, schemaVersion)
             ? parseCanonicalUseManifest(payload.canonicalUtf8())
             : JSON.parseCanonical(payload.canonicalUtf8());
     if (!(parsed instanceof ObjectNode document)
@@ -707,6 +925,24 @@ public final class OntologyPublicationSupport {
     bytes.writeBytes(frame(type.getBytes(StandardCharsets.UTF_8)));
     bytes.writeBytes(frame(payload));
     return sha256Hex(bytes.toByteArray());
+  }
+
+  /** Same length-framed identity, without copying the already immutable complete payload. */
+  private static String framedSha256(String domain, String schema, String type, ImmutableBytes payload) {
+    MessageDigest digest = sha256Digest();
+    try {
+      OutputStream output = new DigestOutputStream(OutputStream.nullOutputStream(), digest);
+      writeFrame(output, domain.getBytes(StandardCharsets.UTF_8));
+      writeFrame(output, schema.getBytes(StandardCharsets.UTF_8));
+      writeFrame(output, type.getBytes(StandardCharsets.UTF_8));
+      writeLength(output, payload.size());
+      try (InputStream input = payload.openStream()) {
+        input.transferTo(output);
+      }
+    } catch (IOException impossible) {
+      throw new IllegalStateException("cannot calculate canonical ontology JSONL identity", impossible);
+    }
+    return java.util.HexFormat.of().formatHex(digest.digest());
   }
 
   private static byte[] frame(byte[] value) {

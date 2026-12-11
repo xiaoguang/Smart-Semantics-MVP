@@ -414,6 +414,7 @@ public final class OntologyUseJobOutcome {
     }
     ObjectNode validation = requiredObject(value, "validation");
     validateValidation(validation, status, structureValid, contractComplete);
+    OntologyUseValidationReport.recordDiagnosticOwners(validation, taskRef, response == null ? null : response.toJson());
     ObjectNode metadata = requiredObject(value, "completeMetadata");
     validateCompleteMetadata(metadata, kind, status);
     return new OntologyUseJobOutcome(
@@ -550,7 +551,9 @@ public final class OntologyUseJobOutcome {
   private static void validateValidation(
       ObjectNode validation, Status status, boolean structureValid, boolean contractComplete) {
     Set<String> fields = fieldNames(validation);
-    boolean validatedReport = fields.equals(VALIDATED_REPORT_FIELDS);
+    Set<String> ownedReportFields = new LinkedHashSet<>(VALIDATED_REPORT_FIELDS);
+    ownedReportFields.add(OntologyUseValidationReport.RECORD_DIAGNOSTIC_OWNERS);
+    boolean validatedReport = fields.equals(VALIDATED_REPORT_FIELDS) || fields.equals(ownedReportFields);
     boolean localFailure = fields.equals(LOCAL_VALIDATION_FIELDS);
     if (!validatedReport && !localFailure) {
       throw new IllegalArgumentException("ontology use validation fields are invalid");

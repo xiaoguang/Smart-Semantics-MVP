@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -36,6 +37,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 import org.sourceanalysis.app.analysis.material.publish.EntryEvidenceContract;
 import org.sourceanalysis.app.analysis.knowledge.OntologyCitationLifecycleContract;
+import org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff;
 import org.sourceanalysis.app.analysis.interpretation.BusinessReadingPublicationContract;
 
 import org.sourceanalysis.app.analysis.inventory.SourcePreparationPublisher;
@@ -94,7 +96,7 @@ final class AtomicCanonicalPublicationEngine {
       Path staging = Files.createTempDirectory(parent, moduleName + ".staging-");
       try {
         writePublication(staging, validated);
-        verifyStagedPublication(staging, validated.reference());
+        verifyPublicationAgainstValidatedInput(staging, validated);
         if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
           throw collision();
         }
@@ -314,6 +316,11 @@ final class AtomicCanonicalPublicationEngine {
   }
 
   private void verifyPayloadBytes(Path path, ArtifactDescriptor descriptor) throws IOException {
+    verifyPayloadBytes(path, descriptor, null);
+  }
+
+  private void verifyPayloadBytes(
+      Path path, ArtifactDescriptor descriptor, ImmutableBytes expectedBytes) throws IOException {
     BasicFileAttributes before =
         Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
     if (!before.isRegularFile()
@@ -329,15 +336,26 @@ final class AtomicCanonicalPublicationEngine {
     }
     long length = 0;
     try (InputStream input =
-        Files.newInputStream(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            Files.newInputStream(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+        InputStream expected =
+            expectedBytes == null ? InputStream.nullInputStream() : expectedBytes.openStream()) {
       byte[] buffer = new byte[8192];
+      byte[] comparison = expectedBytes == null ? null : new byte[buffer.length];
       int count;
       while ((count = input.read(buffer)) != -1) {
         length = Math.addExact(length, count);
         if (length > descriptor.sizeBytes()) {
           throw invalidPublication();
         }
+        if (comparison != null
+            && (expected.readNBytes(comparison, 0, count) != count
+                || !Arrays.equals(buffer, 0, count, comparison, 0, count))) {
+          throw invalidPublication();
+        }
         digest.update(buffer, 0, count);
+      }
+      if (expectedBytes != null && expected.read() != -1) {
+        throw invalidPublication();
       }
     }
     BasicFileAttributes after =
@@ -356,25 +374,13 @@ final class AtomicCanonicalPublicationEngine {
   private InstalledModulePublication reopenEquivalentOrRejectCollision(
       ValidatedModuleInstall validated) {
     try {
-      ReopenedModulePublication reopened = reopenModule(validated.reference());
-      if (!reopened.payloads().stream()
-              .map(VerifiedCanonicalPayload::descriptor)
-              .toList()
-              .equals(validated.descriptors())
-          || !reopened.payloads().stream()
-              .map(VerifiedCanonicalPayload::canonicalUtf8)
-              .toList()
-              .equals(
-                  validated.request().payloads().stream()
-                      .map(CanonicalModulePayload::canonicalUtf8)
-                      .toList())) {
-        throw collision();
-      }
+      verifyPublicationAgainstValidatedInput(
+          existingModuleDirectory(validated.reference().address()), validated);
       return new InstalledModulePublication(
           validated.reference(),
           ModuleInstallDisposition.ALREADY_INSTALLED,
           validated.descriptors());
-    } catch (ArtifactStoreException failure) {
+    } catch (ArtifactStoreException | IOException failure) {
       throw collision();
     }
   }
@@ -405,9 +411,10 @@ final class AtomicCanonicalPublicationEngine {
       requireStrictStrings(request.gapRefs());
       requireStrictPayloadFileOrder(request.payloads());
       List<ArtifactDescriptor> descriptors = new ArrayList<>();
+      EntryEvidenceValidation entryEvidence = new EntryEvidenceValidation();
       long totalBytes = 0L;
       for (CanonicalModulePayload payload : request.payloads()) {
-        ArtifactDescriptor descriptor = validatePayload(request, payload);
+        ArtifactDescriptor descriptor = validatePayload(request, payload, entryEvidence);
         totalBytes = Math.addExact(totalBytes, descriptor.sizeBytes());
         if (descriptor.sizeBytes() > limits.maxArtifactBytes()
             || totalBytes > limits.maxPublicationBytes()) {
@@ -418,7 +425,7 @@ final class AtomicCanonicalPublicationEngine {
       descriptors.sort(Comparator.comparing(ArtifactDescriptor::fileName, UTF8_ORDER));
       requireUniqueFileNamesAndArtifactIds(descriptors);
       requireExpectedPayloadSet(request.address(), request.moduleVersion(), descriptors, true);
-      requireEntryEvidencePayloadSet(request.address(), request.payloads());
+      requireEntryEvidencePayloadSet(request.address(), entryEvidence);
       if (descriptors.size() + 1 > limits.maxDirectoryEntries()) {
         throw invalidInstall();
       }
@@ -475,7 +482,8 @@ final class AtomicCanonicalPublicationEngine {
   }
 
   private ArtifactDescriptor validatePayload(
-      ModuleInstallRequest request, CanonicalModulePayload payload) {
+      ModuleInstallRequest request, CanonicalModulePayload payload,
+      EntryEvidenceValidation entryEvidence) {
     if (payload == null
         || payload.fileName() == null
         || payload.artifactType() == null
@@ -505,15 +513,20 @@ final class AtomicCanonicalPublicationEngine {
         || payload.canonicalUtf8().size() > limits.maxArtifactBytes()) {
       throw policyMismatch();
     }
+    JsonNode standaloneDocument = null;
     switch (policy.envelopeKind()) {
       case MODULE_ARTIFACT_JSON ->
           validateModuleArtifactEnvelope(request, payload, parseCanonicalPayload(payload), policy);
-      case STANDALONE_JSON -> validateStandaloneJsonPayload(payload, policy);
+      case STANDALONE_JSON -> standaloneDocument = validateStandaloneJsonPayload(payload, policy);
       case CANONICAL_JSONL -> validateCanonicalJsonlArtifact(payload, policy);
       case RAW_UTF8 -> validateRawUtf8Artifact(payload, policy);
     }
     if (isEntryEvidencePayload(payload)) {
-      requireEntryEvidenceFileIdentity(payload);
+      entryEvidence.entryIds.add(
+          requireEntryEvidenceFileIdentity(payload, entryEvidenceDocument(standaloneDocument)));
+    } else if (isEntryEvidenceAddress(request.address())
+        && ENTRY_EVIDENCE_INDEX_TYPE.equals(payload.artifactType())) {
+      captureEntryEvidenceIndex(entryEvidence, entryEvidenceDocument(standaloneDocument));
     }
     return new ArtifactDescriptor(
         payload.fileName(),
@@ -522,7 +535,7 @@ final class AtomicCanonicalPublicationEngine {
         payload.artifactId(),
         payload.mediaType(),
         payload.canonicalUtf8().size(),
-        new Sha256Digest(sha256Hex(payload.canonicalUtf8().copyToByteArray())));
+        new Sha256Digest(sha256Hex(payload.canonicalUtf8())));
   }
 
   private void validateModuleArtifactEnvelope(
@@ -603,24 +616,169 @@ final class AtomicCanonicalPublicationEngine {
     }
   }
 
-  private void validateStandaloneJsonPayload(
+  private JsonNode validateStandaloneJsonPayload(
       CanonicalModulePayload payload, CanonicalArtifactPolicy policy) {
-    if (!isOntologyUseTaskManifest(payload)) {
-      validateStandaloneJsonArtifact(payload, parseCanonicalPayload(payload), policy);
-      return;
+    if (OntologyUsePublicationContract.isSharedManifestSchema(payload.schemaVersion())
+        || OntologyUsePublicationContract.isSharedCatalogSchema(payload.schemaVersion())) {
+      validateSharedUseEnvelope(payload, policy, false);
+      return null;
+    }
+    if ("FLOW_INTERPRETATION_ONTOLOGY_TASK_MANIFEST".equals(payload.artifactType())
+        && OntologyUsePublicationContract.matchesSchema("ontology-use-task-manifest-v2", payload.schemaVersion())) {
+      validateSharedUseEnvelope(payload, policy, true);
+      return null;
+    }
+    if (!hasNativeUseReadingEnvelope(payload)) {
+      JsonNode document = parseCanonicalPayload(payload);
+      validateStandaloneJsonArtifact(payload, document, policy);
+      return document;
     }
     JsonNode strict = parseStrictPayload(payload);
     if (!(strict instanceof ObjectNode document)) {
-      validateStandaloneJsonArtifact(payload, parseCanonicalPayload(payload), policy);
-      return;
+      JsonNode parsed = parseCanonicalPayload(payload);
+      validateStandaloneJsonArtifact(payload, parsed, policy);
+      return parsed;
     }
     validateOntologyUseTaskManifest(payload, document, policy);
+    return document;
   }
 
-  private static boolean isOntologyUseTaskManifest(CanonicalModulePayload payload) {
-    return "FLOW_INTERPRETATION_ONTOLOGY_TASK_MANIFEST".equals(payload.artifactType())
+  /** Registered carriers are proved token by token; no global manifest tree is built. */
+  private void validateSharedUseEnvelope(CanonicalModulePayload payload, CanonicalArtifactPolicy policy,
+      boolean preserveLegacyNonObjectFailure) {
+    SharedEnvelopeProof proof;
+    try (InputStream input = payload.canonicalUtf8().openStream();
+        InputStream original = payload.canonicalUtf8().openStream()) {
+      var factory = com.fasterxml.jackson.core.JsonFactory.builder()
+          .enable(com.fasterxml.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
+      try (var parser = factory.createParser(input)) {
+        SharedEnvelopeMatcher matcher = new SharedEnvelopeMatcher(original);
+        if (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.START_OBJECT) {
+          if (!preserveLegacyNonObjectFailure) throw payloadNotCanonical();
+          consumeSharedCanonicalValue(parser, matcher);
+          if (parser.nextToken() != null || original.read() != -1) throw payloadNotCanonical();
+          proof = new SharedEnvelopeProof(-1, -1, -1, 0, null, null, null);
+        } else {
+        matcher.write('{');
+        String previous = null, artifactId = null, artifactType = null, schema = null;
+        long idStart = -1, idEnd = -1;
+        int fieldCount = 0, idIndex = -1;
+        while (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.END_OBJECT) {
+          if (parser.currentToken() != com.fasterxml.jackson.core.JsonToken.FIELD_NAME) throw payloadNotCanonical();
+          String name = parser.currentName();
+          if (previous != null && UTF8_ORDER.compare(previous, name) >= 0) throw payloadNotCanonical();
+          if (fieldCount > 0) matcher.write(',');
+          long start = matcher.count;
+          matcher.write(canonicalJson.encodeCanonical(JSON.getNodeFactory().textNode(name)).copyToByteArray());
+          matcher.write(':'); parser.nextToken();
+          if (Set.of("artifactId", "artifactType", "schemaVersion").contains(name)) {
+            if (parser.currentToken() == com.fasterxml.jackson.core.JsonToken.VALUE_STRING) {
+              String value = parser.getText();
+              if ("artifactId".equals(name)) artifactId = value;
+              else if ("artifactType".equals(name)) artifactType = value;
+              else schema = value;
+            } else if (!preserveLegacyNonObjectFailure) throw payloadNotCanonical();
+          }
+          consumeSharedCanonicalValue(parser, matcher);
+          if ("artifactId".equals(name)) { idStart = start; idEnd = matcher.count; idIndex = fieldCount; }
+          previous = name; fieldCount++;
+        }
+        matcher.write('}');
+        if (parser.nextToken() != null || original.read() != -1) throw payloadNotCanonical();
+        proof = new SharedEnvelopeProof(idStart, idEnd, idIndex, fieldCount, artifactId, artifactType, schema);
+        }
+      }
+    } catch (IOException | RuntimeException failure) { throw payloadNotCanonical(); }
+    if (proof.idIndex() < 0 || !payload.artifactId().value().equals(proof.artifactId())
+        || !payload.artifactType().equals(proof.artifactType()) || !payload.schemaVersion().equals(proof.schema()))
+      throw invalidInstall();
+    long removalStart = proof.idStart(), removalEnd = proof.idEnd();
+    if (proof.fieldCount() > 1) {
+      if (proof.idIndex() < proof.fieldCount() - 1) removalEnd++;
+      else removalStart--;
+    }
+    MessageDigest digest;
+    try { digest = MessageDigest.getInstance("SHA-256"); }
+    catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    digest.update(frame("canonical-standalone-json-artifact-id-v1"));
+    digest.update(frame(payload.schemaVersion())); digest.update(frame(payload.artifactType()));
+    digest.update(ByteBuffer.allocate(Long.BYTES)
+        .putLong(payload.canonicalUtf8().size() - (removalEnd - removalStart)).array());
+    try (InputStream input = payload.canonicalUtf8().openStream()) {
+      byte[] buffer = new byte[16 * 1024]; long position = 0; int read;
+      while ((read = input.read(buffer)) != -1) {
+        int before = (int) Math.max(0, Math.min(read, removalStart - position));
+        if (before > 0) digest.update(buffer, 0, before);
+        int after = (int) Math.max(0, Math.min(read, removalEnd - position));
+        if (after < read) digest.update(buffer, after, read - after);
+        position += read;
+      }
+    } catch (IOException failure) { throw payloadNotCanonical(); }
+    String expected = policy.artifactIdPrefix() + ":" + HexFormat.of().formatHex(digest.digest());
+    if (!expected.equals(payload.artifactId().value())) throw invalidInstall();
+  }
+
+  private void consumeSharedCanonicalValue(com.fasterxml.jackson.core.JsonParser parser,
+      SharedEnvelopeMatcher matcher) throws IOException {
+    var token = parser.currentToken();
+    if (token == com.fasterxml.jackson.core.JsonToken.START_OBJECT) {
+      matcher.write('{'); String previous = null; int fields = 0;
+      while (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.END_OBJECT) {
+        if (parser.currentToken() != com.fasterxml.jackson.core.JsonToken.FIELD_NAME) throw payloadNotCanonical();
+        String name = parser.currentName();
+        if (previous != null && UTF8_ORDER.compare(previous, name) >= 0) throw payloadNotCanonical();
+        if (fields++ > 0) matcher.write(',');
+        matcher.write(canonicalJson.encodeCanonical(JSON.getNodeFactory().textNode(name)).copyToByteArray());
+        matcher.write(':'); parser.nextToken(); consumeSharedCanonicalValue(parser, matcher); previous = name;
+      }
+      matcher.write('}');
+    } else if (token == com.fasterxml.jackson.core.JsonToken.START_ARRAY) {
+      matcher.write('['); int items = 0;
+      while (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.END_ARRAY) {
+        if (items++ > 0) matcher.write(','); consumeSharedCanonicalValue(parser, matcher);
+      }
+      matcher.write(']');
+    } else {
+      JsonNode scalar = switch (token) {
+        case VALUE_STRING -> JSON.getNodeFactory().textNode(parser.getText());
+        case VALUE_NUMBER_INT -> JSON.getNodeFactory().numberNode(parser.getBigIntegerValue());
+        case VALUE_TRUE -> JSON.getNodeFactory().booleanNode(true);
+        case VALUE_FALSE -> JSON.getNodeFactory().booleanNode(false);
+        case VALUE_NULL -> JSON.getNodeFactory().nullNode();
+        default -> throw payloadNotCanonical();
+      };
+      matcher.write(canonicalJson.encodeCanonical(scalar).copyToByteArray());
+    }
+  }
+
+  private static final class SharedEnvelopeMatcher extends java.io.OutputStream {
+    private final InputStream original;
+    private long count;
+    SharedEnvelopeMatcher(InputStream original) { this.original = original; }
+    @Override public void write(int value) throws IOException {
+      if (original.read() != (value & 0xff)) throw payloadNotCanonical(); count++;
+    }
+    @Override public void write(byte[] bytes, int offset, int length) throws IOException {
+      byte[] buffer = new byte[Math.min(length, 16 * 1024)];
+      for (int position = offset; position < offset + length;) {
+        int amount = Math.min(buffer.length, offset + length - position);
+        if (original.readNBytes(buffer, 0, amount) != amount) throw payloadNotCanonical();
+        for (int index = 0; index < amount; index++)
+          if (buffer[index] != bytes[position + index]) throw payloadNotCanonical();
+        position += amount; count += amount;
+      }
+    }
+  }
+
+  private record SharedEnvelopeProof(long idStart, long idEnd, int idIndex, int fieldCount,
+      String artifactId, String artifactType, String schema) {}
+
+  private static boolean hasNativeUseReadingEnvelope(CanonicalModulePayload payload) {
+    return ("FLOW_INTERPRETATION_ONTOLOGY_TASK_MANIFEST".equals(payload.artifactType())
         && ("ontology-use-task-manifest-v1".equals(payload.schemaVersion())
-            || OntologyUsePublicationContract.matchesSchema("ontology-use-task-manifest-v2", payload.schemaVersion()));
+            || OntologyUsePublicationContract.matchesSchema("ontology-use-task-manifest-v2", payload.schemaVersion())))
+        || ("REPOSITORY_KNOWLEDGE_ONTOLOGY_CATALOG".equals(payload.artifactType())
+            && OntologyUsePublicationContract.matchesSchema("ontology-use-catalog-v2", payload.schemaVersion()));
   }
 
   private JsonNode parseStrictPayload(CanonicalModulePayload payload) {
@@ -814,8 +972,8 @@ final class AtomicCanonicalPublicationEngine {
 
   private void validateCanonicalJsonlArtifact(
       CanonicalModulePayload payload, CanonicalArtifactPolicy policy) {
-    byte[] bytes = payload.canonicalUtf8().copyToByteArray();
-    if (bytes.length == 0) {
+    ImmutableBytes bytes = payload.canonicalUtf8();
+    if (bytes.size() == 0) {
       if (!policy.emptyJsonlAllowed()) {
         throw invalidInstall();
       }
@@ -825,15 +983,20 @@ final class AtomicCanonicalPublicationEngine {
     String expectedId =
         policy.artifactIdPrefix()
             + ":"
-            + sha256Hex(
-                concatenate(
-                    frame("canonical-jsonl-artifact-id-v1"),
-                    frame(payload.schemaVersion()),
-                    frame(payload.artifactType()),
-                    frame(bytes)));
+            + canonicalJsonlIdentityDigest(payload);
     if (!expectedId.equals(payload.artifactId().value())) {
       throw invalidInstall();
     }
+  }
+
+  private static String canonicalJsonlIdentityDigest(CanonicalModulePayload payload) {
+    MessageDigest digest = sha256Digest();
+    digest.update(frame("canonical-jsonl-artifact-id-v1"));
+    digest.update(frame(payload.schemaVersion()));
+    digest.update(frame(payload.artifactType()));
+    digest.update(u64(payload.canonicalUtf8().size()));
+    updateDigest(digest, payload.canonicalUtf8());
+    return HexFormat.of().formatHex(digest.digest());
   }
 
   private void validateRawUtf8Artifact(
@@ -886,19 +1049,43 @@ final class AtomicCanonicalPublicationEngine {
 
   private void writePublication(Path staging, ValidatedModuleInstall validated) throws IOException {
     for (CanonicalModulePayload payload : validated.request().payloads()) {
-      writeAndForce(staging.resolve(payload.fileName()), payload.canonicalUtf8().copyToByteArray());
+      writeAndForce(staging.resolve(payload.fileName()), payload.canonicalUtf8());
     }
-    writeAndForce(staging.resolve(RECEIPT_FILE_NAME), validated.receiptBytes().copyToByteArray());
+    writeAndForce(staging.resolve(RECEIPT_FILE_NAME), validated.receiptBytes());
     forceDirectory(staging);
   }
 
-  private void verifyStagedPublication(Path staging, ModulePublicationReference reference) {
+  private void verifyPublicationAgainstValidatedInput(
+      Path directory, ValidatedModuleInstall validated) {
     try {
-      ReopenedModulePublication reopened = reopenFromDirectory(staging, reference);
-      if (!reopened.reference().equals(reference)) {
+      // The private validated input already owns the canonical/identity/closure proof. Authenticate
+      // every physical byte against it; do not build a second payload collection just to discard it.
+      ReceiptBytes receiptBytes = readReceipt(directory);
+      validateReceiptIdentity(receiptBytes, validated.reference());
+      ModuleReceipt receipt = receiptBytes.receipt();
+      if (!artifactPolicies.reference().equals(receipt.controls().artifactPolicyRegistryRef())
+          || !receipt.payloadArtifacts().equals(validated.descriptors())) {
         throw invalidPublication();
       }
-    } catch (RuntimeException failure) {
+      validateDescriptorPolicies(receipt, receipt.payloadArtifacts());
+      requireExpectedPayloadSet(
+          receipt.address(), receipt.moduleVersion(), receipt.payloadArtifacts(), false);
+      if (!moduleArtifactRoot(receipt.payloadArtifacts()).equals(receipt.moduleArtifactRoot())) {
+        throw invalidPublication();
+      }
+      List<CanonicalModulePayload> originals = validated.request().payloads();
+      for (int index = 0; index < validated.descriptors().size(); index++) {
+        ArtifactDescriptor descriptor = validated.descriptors().get(index);
+        CanonicalModulePayload original = originals.get(index);
+        if (!descriptor.fileName().equals(original.fileName())
+            || descriptor.sizeBytes() != original.canonicalUtf8().size()) {
+          throw invalidPublication();
+        }
+        verifyPayloadBytes(
+            directory.resolve(descriptor.fileName()), descriptor, original.canonicalUtf8());
+      }
+      requireExactDirectoryContents(directory, receipt.payloadArtifacts());
+    } catch (IOException | RuntimeException failure) {
       throw invalidPublication();
     }
   }
@@ -912,23 +1099,12 @@ final class AtomicCanonicalPublicationEngine {
         throw policyMismatch();
       }
       validateReceiptIdentity(receiptBytes, reference);
-      List<VerifiedCanonicalPayload> payloads = readVerifiedPayloads(directory, receipt);
+      EntryEvidenceValidation entryEvidence = new EntryEvidenceValidation();
+      List<VerifiedCanonicalPayload> payloads = readVerifiedPayloads(directory, receipt, entryEvidence);
       List<ArtifactDescriptor> descriptors =
           payloads.stream().map(VerifiedCanonicalPayload::descriptor).toList();
       requireExpectedPayloadSet(receipt.address(), receipt.moduleVersion(), descriptors, false);
-      requireEntryEvidencePayloadSet(
-          receipt.address(),
-          payloads.stream()
-              .map(
-                  payload ->
-                      new CanonicalModulePayload(
-                          payload.descriptor().fileName(),
-                          payload.descriptor().artifactType(),
-                          payload.descriptor().schemaVersion(),
-                          payload.descriptor().artifactId(),
-                          payload.descriptor().mediaType(),
-                          payload.canonicalUtf8()))
-              .toList());
+      requireEntryEvidencePayloadSet(receipt.address(), entryEvidence);
       if (!moduleArtifactRoot(descriptors).equals(receipt.moduleArtifactRoot())) {
         throw invalidPublication();
       }
@@ -978,7 +1154,8 @@ final class AtomicCanonicalPublicationEngine {
     }
   }
 
-  private List<VerifiedCanonicalPayload> readVerifiedPayloads(Path directory, ModuleReceipt receipt)
+  private List<VerifiedCanonicalPayload> readVerifiedPayloads(
+      Path directory, ModuleReceipt receipt, EntryEvidenceValidation entryEvidence)
       throws IOException {
     List<VerifiedCanonicalPayload> result = new ArrayList<>();
     for (ArtifactDescriptor descriptor : receipt.payloadArtifacts()) {
@@ -988,14 +1165,15 @@ final class AtomicCanonicalPublicationEngine {
         throw invalidPublication();
       }
       ImmutableBytes bytes = readPayloadFile(payloadPath, descriptor);
-      ArtifactDescriptor actual = validatePersistedDescriptor(receipt, descriptor, bytes);
+      ArtifactDescriptor actual = validatePersistedDescriptor(receipt, descriptor, bytes, entryEvidence);
       result.add(new VerifiedCanonicalPayload(actual, bytes));
     }
     return List.copyOf(result);
   }
 
   private ArtifactDescriptor validatePersistedDescriptor(
-      ModuleReceipt receipt, ArtifactDescriptor expected, ImmutableBytes bytes) {
+      ModuleReceipt receipt, ArtifactDescriptor expected, ImmutableBytes bytes,
+      EntryEvidenceValidation entryEvidence) {
     ModuleInstallRequest request =
         new ModuleInstallRequest(
             receipt.address(),
@@ -1014,7 +1192,7 @@ final class AtomicCanonicalPublicationEngine {
                     bytes)));
     ArtifactDescriptor actual;
     try {
-      actual = validatePayload(request, request.payloads().get(0));
+      actual = validatePayload(request, request.payloads().get(0), entryEvidence);
     } catch (ArtifactStoreException failure) {
       throw invalidPublication();
     }
@@ -1024,32 +1202,47 @@ final class AtomicCanonicalPublicationEngine {
     return actual;
   }
 
-  private void requireCanonicalJsonlLines(CanonicalModulePayload payload, byte[] bytes) {
-    if (bytes[bytes.length - 1] != '\n') {
+  private void requireCanonicalJsonlLines(CanonicalModulePayload payload, ImmutableBytes bytes) {
+    // The complete immutable payload remains authenticated; only one physical row is parsed
+    // at a time. Do not retain parsed rows or make another whole-payload byte owner here.
+    ByteArrayOutputStream row = new ByteArrayOutputStream();
+    byte[] buffer = new byte[Math.min(16 * 1024, bytes.size())];
+    boolean finalByteWasLf = false;
+    try (InputStream input = bytes.openStream()) {
+      int read;
+      while ((read = input.read(buffer)) != -1) {
+        if (read == 0) {
+          continue;
+        }
+        int segmentStart = 0;
+        for (int index = 0; index < read; index++) {
+          if (buffer[index] != '\n') {
+            continue;
+          }
+          row.write(buffer, segmentStart, index - segmentStart);
+          if (row.size() == 0) {
+            throw payloadNotCanonical();
+          }
+          JsonNode line =
+              parseCanonicalPayload(
+                  new CanonicalModulePayload(
+                      payload.fileName(), payload.artifactType(), payload.schemaVersion(),
+                      payload.artifactId(), payload.mediaType(),
+                      ImmutableBytes.copyOf(row.toByteArray())));
+          if (!(line instanceof ObjectNode)) {
+            throw payloadNotCanonical();
+          }
+          row.reset();
+          segmentStart = index + 1;
+        }
+        row.write(buffer, segmentStart, read - segmentStart);
+        finalByteWasLf = buffer[read - 1] == '\n';
+      }
+    } catch (IOException impossible) {
       throw payloadNotCanonical();
     }
-    int lineStart = 0;
-    for (int index = 0; index < bytes.length; index++) {
-      if (bytes[index] != '\n') {
-        continue;
-      }
-      if (index == lineStart) {
-        throw payloadNotCanonical();
-      }
-      ImmutableBytes lineBytes = ImmutableBytes.copyOf(Arrays.copyOfRange(bytes, lineStart, index));
-      JsonNode line =
-          parseCanonicalPayload(
-              new CanonicalModulePayload(
-                  payload.fileName(),
-                  payload.artifactType(),
-                  payload.schemaVersion(),
-                  payload.artifactId(),
-                  payload.mediaType(),
-                  lineBytes));
-      if (!(line instanceof ObjectNode)) {
-        throw payloadNotCanonical();
-      }
-      lineStart = index + 1;
+    if (!finalByteWasLf || row.size() != 0) {
+      throw payloadNotCanonical();
     }
   }
 
@@ -1415,12 +1608,17 @@ final class AtomicCanonicalPublicationEngine {
     }
   }
 
-  private void writeAndForce(Path path, byte[] bytes) throws IOException {
+  private void writeAndForce(Path path, ImmutableBytes bytes) throws IOException {
     try (FileChannel channel =
-        FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-      ByteBuffer buffer = ByteBuffer.wrap(bytes);
-      while (buffer.hasRemaining()) {
-        channel.write(buffer);
+        FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        InputStream input = bytes.openStream()) {
+      byte[] scratch = new byte[Math.max(1, Math.min(16 * 1024, bytes.size()))];
+      int read;
+      while ((read = input.read(scratch)) != -1) {
+        ByteBuffer buffer = ByteBuffer.wrap(scratch, 0, read);
+        while (buffer.hasRemaining()) {
+          channel.write(buffer);
+        }
       }
       channel.force(true);
     }
@@ -1513,6 +1711,13 @@ final class AtomicCanonicalPublicationEngine {
       boolean installRequest) {
     if (!(address instanceof AnalysisStepModuleAddress analysisStepAddress)) {
       throw installRequest ? invalidInstall() : invalidPublication();
+    }
+    if (analysisStepAddress.analysisStepKey() == AnalysisStepKey.APPLICATION_DISCOVERY
+        && analysisStepAddress.moduleNumber() == 4 && "publish".equals(analysisStepAddress.moduleKey())) {
+      boolean newFormat = descriptors.stream().anyMatch(descriptor -> descriptor.fileName().equals("capability-report.json")
+          && descriptor.schemaVersion().equals("application-capabilities-from-admitted-classpath"));
+      if (newFormat != "admitted-classpath-framework-discovery".equals(moduleVersion))
+        throw installRequest ? invalidInstall() : invalidPublication();
     }
     List<String> expectedFileNames =
         switch (analysisStepAddress.analysisStepKey()) {
@@ -1758,7 +1963,7 @@ final class AtomicCanonicalPublicationEngine {
                       case "ontology-single-results.jsonl" ->
                           OntologyUsePublicationContract.schemaForProducer(moduleVersion, resultsSchema).equals(descriptor.schemaVersion());
                       case "ontology-task-manifest.json" ->
-                          OntologyUsePublicationContract.schemaForProducer(moduleVersion, manifestSchema).equals(descriptor.schemaVersion());
+                          OntologyUsePublicationContract.matchesProducerSchema(moduleVersion, manifestSchema, descriptor.schemaVersion());
                       default -> false;
                     })
         ? files
@@ -1767,7 +1972,7 @@ final class AtomicCanonicalPublicationEngine {
 
   private static List<String> ontologyCatalogFiles(
       String moduleVersion, List<ArtifactDescriptor> descriptors) {
-    if (Set.of("v28","v29","v30","v31","v32", OntologyCitationLifecycleContract.PRODUCER).contains(moduleVersion)) {
+    if (Set.of("v28","v29","v30","v31","v32", OntologyCitationLifecycleContract.PRODUCER, OntologyNativeReadingHandoff.PRODUCER, OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER).contains(moduleVersion)) {
       List<String> files = List.of("ontology-admission.json", "ontology-catalog.json",
           "ontology-coverage.json", "ontology-refinement.jsonl", "ontology-source-map.jsonl");
       if (!descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files)) return null;
@@ -1780,6 +1985,10 @@ final class AtomicCanonicalPublicationEngine {
           case "ontology-source-map.jsonl" -> "source-map";
           default -> "";
         };
+        if (OntologyNativeReadingHandoff.PRODUCER.equals(moduleVersion))
+          return OntologyNativeReadingHandoff.publicationSchema(part).equals(d.schemaVersion());
+        if (OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER.equals(moduleVersion))
+          return OntologyNativeReadingHandoff.publicationSchema(part, true).equals(d.schemaVersion());
         if (OntologyCitationLifecycleContract.PRODUCER.equals(moduleVersion))
           return OntologyCitationLifecycleContract.schema(part).equals(d.schemaVersion());
         return ("ontology-scoped-relation-" + part + ("v32".equals(moduleVersion)?"-v5":"v31".equals(moduleVersion)?"-v4":"v30".equals(moduleVersion)?"-v3":"v29".equals(moduleVersion)?"-v2":"-v1")).equals(d.schemaVersion());
@@ -2004,6 +2213,25 @@ final class AtomicCanonicalPublicationEngine {
     if (!List.of("v1", "v2", "v4", "v9", OntologyUsePublicationContract.PRODUCER).contains(moduleVersion)
         || !descriptors.stream().map(ArtifactDescriptor::fileName).toList().equals(files))
       return null;
+    boolean sourceSelectionCoverage = descriptors.stream().anyMatch(d ->
+        "ontology-coverage.json".equals(d.fileName())
+            && OntologyUsePublicationContract.SOURCE_SELECTION_COVERAGE_SCHEMA.equals(d.schemaVersion()));
+    if (sourceSelectionCoverage) {
+      if (!OntologyUsePublicationContract.PRODUCER.equals(moduleVersion)) return null;
+      return descriptors.stream().allMatch(d -> switch (d.fileName()) {
+        case "ontology-admission.json" -> OntologyUsePublicationContract
+            .semanticSchema("ontology-use-admission-v2").equals(d.schemaVersion());
+        case "ontology-catalog.json" -> OntologyUsePublicationContract
+            .SHARED_MATERIALS_CATALOG_SCHEMA.equals(d.schemaVersion());
+        case "ontology-coverage.json" -> OntologyUsePublicationContract
+            .SOURCE_SELECTION_COVERAGE_SCHEMA.equals(d.schemaVersion());
+        case "ontology-pair-results.jsonl" -> OntologyUsePublicationContract
+            .semanticSchema("ontology-use-round-result-v3").equals(d.schemaVersion());
+        case "ontology-source-map.jsonl" -> OntologyUsePublicationContract
+            .semanticSchema("ontology-use-source-map-v2").equals(d.schemaVersion());
+        default -> false;
+      }) ? files : null;
+    }
     String admissionSchema =
         "v1".equals(moduleVersion)
             ? "ontology-admission-v1"
@@ -2038,7 +2266,7 @@ final class AtomicCanonicalPublicationEngine {
                       case "ontology-admission.json" ->
                           OntologyUsePublicationContract.schemaForProducer(moduleVersion, admissionSchema).equals(descriptor.schemaVersion());
                       case "ontology-catalog.json" ->
-                          OntologyUsePublicationContract.schemaForProducer(moduleVersion, catalogSchema).equals(descriptor.schemaVersion());
+                          OntologyUsePublicationContract.matchesProducerSchema(moduleVersion, catalogSchema, descriptor.schemaVersion());
                       case "ontology-coverage.json" ->
                           OntologyUsePublicationContract.schemaForProducer(moduleVersion, coverageSchema).equals(descriptor.schemaVersion());
                       case "ontology-pair-results.jsonl" ->
@@ -2256,28 +2484,39 @@ final class AtomicCanonicalPublicationEngine {
   }
 
   private void requireEntryEvidencePayloadSet(
-      ModulePublicationAddress address, List<CanonicalModulePayload> payloads) {
+      ModulePublicationAddress address, EntryEvidenceValidation entryEvidence) {
     if (!isEntryEvidenceAddress(address)) {
       return;
     }
-    ObjectNode index = null;
-    List<String> entryIds = new ArrayList<>();
-    for (CanonicalModulePayload payload : payloads) {
-      if (ENTRY_EVIDENCE_TYPE.equals(payload.artifactType())) {
-        String entryId = entryEvidenceId(entryEvidenceDocument(payload));
-        if (!entryIds.add(entryId)) {
-          throw new IllegalArgumentException("entry-evidence IDs must be unique");
-        }
-      } else if (ENTRY_EVIDENCE_INDEX_TYPE.equals(payload.artifactType())) {
-        if (index != null) {
-          throw new IllegalArgumentException("entry-evidence index must be unique");
-        }
-        index = entryEvidenceDocument(payload);
-      }
+    if (entryEvidence.indexCount > 1) {
+      throw new IllegalArgumentException("entry-evidence index must be unique");
     }
-    if (index == null) {
+    if (entryEvidence.indexCount == 0) {
       throw new IllegalArgumentException("entry-evidence payload set is incomplete");
     }
+    if (entryEvidence.indexFailure != null) {
+      throw entryEvidence.indexFailure;
+    }
+    List<String> orderedEntryIds = entryEvidence.entryIds.stream().sorted(UTF8_ORDER).toList();
+    if (!entryEvidence.indexedEntryIds.equals(orderedEntryIds)) {
+      throw new IllegalArgumentException("entry-evidence index does not close entry files");
+    }
+  }
+
+  private void captureEntryEvidenceIndex(EntryEvidenceValidation entryEvidence, ObjectNode index) {
+    if (++entryEvidence.indexCount > 1) {
+      return;
+    }
+    // The old set-closing check followed all individual payload authentication. Keep that
+    // failure order while retaining only its small projection, never the parsed index/tree.
+    try {
+      entryEvidence.indexedEntryIds = entryEvidenceIndexIds(index);
+    } catch (IllegalArgumentException failure) {
+      entryEvidence.indexFailure = failure;
+    }
+  }
+
+  private static List<String> entryEvidenceIndexIds(ObjectNode index) {
     List<String> indexedEntryIds = new ArrayList<>();
     JsonNode entriesNode = index.get("entries");
     if (!(entriesNode instanceof ArrayNode entries)) {
@@ -2299,21 +2538,18 @@ final class AtomicCanonicalPublicationEngine {
       indexedEntryIds.add(entryId);
       previous = entryId;
     }
-    List<String> orderedEntryIds = entryIds.stream().sorted(UTF8_ORDER).toList();
-    if (!indexedEntryIds.equals(orderedEntryIds)) {
-      throw new IllegalArgumentException("entry-evidence index does not close entry files");
-    }
+    return List.copyOf(indexedEntryIds);
   }
 
-  private void requireEntryEvidenceFileIdentity(CanonicalModulePayload payload) {
-    String entryId = entryEvidenceId(entryEvidenceDocument(payload));
+  private String requireEntryEvidenceFileIdentity(CanonicalModulePayload payload, ObjectNode document) {
+    String entryId = entryEvidenceId(document);
     if (!entryEvidenceFileName(entryId).equals(payload.fileName())) {
       throw new IllegalArgumentException("entry-evidence file does not match its entry ID");
     }
+    return entryId;
   }
 
-  private ObjectNode entryEvidenceDocument(CanonicalModulePayload payload) {
-    JsonNode parsed = canonicalJson.parseCanonical(payload.canonicalUtf8());
+  private static ObjectNode entryEvidenceDocument(JsonNode parsed) {
     if (!(parsed instanceof ObjectNode document)) {
       throw new IllegalArgumentException("entry-evidence payload must be a JSON object");
     }
@@ -2346,6 +2582,14 @@ final class AtomicCanonicalPublicationEngine {
 
   private record EntryEvidenceSchemas(
       String entrySchema, String indexSchema, String coverageSchema) {}
+
+  /** One request or disk-verification pass; no parsed payload tree escapes validatePayload. */
+  private static final class EntryEvidenceValidation {
+    private final List<String> entryIds = new ArrayList<>();
+    private int indexCount;
+    private List<String> indexedEntryIds;
+    private IllegalArgumentException indexFailure;
+  }
 
   private static boolean isEntryEvidenceFileName(String fileName) {
     return fileName != null && fileName.matches("entry-[0-9a-f]{64}\\.json");
@@ -2515,6 +2759,32 @@ final class AtomicCanonicalPublicationEngine {
       return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     } catch (NoSuchAlgorithmException impossible) {
       throw new IllegalStateException("SHA-256 is unavailable", impossible);
+    }
+  }
+
+  private static String sha256Hex(ImmutableBytes bytes) {
+    MessageDigest digest = sha256Digest();
+    updateDigest(digest, bytes);
+    return HexFormat.of().formatHex(digest.digest());
+  }
+
+  private static MessageDigest sha256Digest() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 is unavailable", impossible);
+    }
+  }
+
+  private static void updateDigest(MessageDigest digest, ImmutableBytes bytes) {
+    byte[] buffer = new byte[Math.max(1, Math.min(16 * 1024, bytes.size()))];
+    try (InputStream input = bytes.openStream()) {
+      int read;
+      while ((read = input.read(buffer)) != -1) {
+        digest.update(buffer, 0, read);
+      }
+    } catch (IOException impossible) {
+      throw new IllegalStateException("cannot read immutable artifact bytes", impossible);
     }
   }
 
@@ -2774,6 +3044,8 @@ final class AtomicCanonicalPublicationEngine {
                 "ontology-scoped-relation-catalog-v4",
                 "ontology-scoped-relation-catalog-v5",
                 "ontology-catalog-with-citation-lifecycle",
+                "ontology-catalog-from-reviewed-native-readings",
+                "ontology-catalog-from-issue-guided-native-review",
                 "ontology-protected-by-target-catalog-v1" ->
                 new ModuleArtifactContract(
                     AnalysisStepKey.REPOSITORY_KNOWLEDGE,
@@ -2819,6 +3091,8 @@ final class AtomicCanonicalPublicationEngine {
                 "ontology-scoped-relation-coverage-v4",
                 "ontology-scoped-relation-coverage-v5",
                 "ontology-coverage-with-citation-lifecycle",
+                "ontology-coverage-from-reviewed-native-readings",
+                "ontology-coverage-from-issue-guided-native-review",
                 "ontology-protected-by-target-coverage-v1" ->
                 new ModuleArtifactContract(
                     AnalysisStepKey.REPOSITORY_KNOWLEDGE,
@@ -2849,6 +3123,8 @@ final class AtomicCanonicalPublicationEngine {
                 "ontology-scoped-relation-source-map-v4",
                 "ontology-scoped-relation-source-map-v5",
                 "ontology-source-map-with-citation-lifecycle",
+                "ontology-source-map-from-reviewed-native-readings",
+                "ontology-source-map-from-issue-guided-native-review",
                 "ontology-protected-by-target-source-map-v1" ->
                 new ModuleArtifactContract(
                     AnalysisStepKey.REPOSITORY_KNOWLEDGE,
@@ -2879,6 +3155,8 @@ final class AtomicCanonicalPublicationEngine {
                 "ontology-scoped-relation-admission-v4",
                 "ontology-scoped-relation-admission-v5",
                 "ontology-admission-with-citation-lifecycle",
+                "ontology-admission-from-reviewed-native-readings",
+                "ontology-admission-from-issue-guided-native-review",
                 "ontology-protected-by-target-admission-v1" ->
                 new ModuleArtifactContract(
                     AnalysisStepKey.REPOSITORY_KNOWLEDGE,
@@ -2904,6 +3182,8 @@ final class AtomicCanonicalPublicationEngine {
                   || "ontology-scoped-relation-log-v3".equals(schema)
                   || "ontology-scoped-relation-log-v4".equals(schema)
                   || "ontology-scoped-relation-log-v5".equals(schema)
+                  || "ontology-log-from-reviewed-native-readings".equals(schema)
+                  || "ontology-log-from-issue-guided-native-review".equals(schema)
                   || "ontology-refinement-log-with-citation-lifecycle".equals(schema)
                   || "ontology-protected-by-target-log-v1".equals(schema))
               ? new ModuleArtifactContract(
@@ -3004,7 +3284,8 @@ final class AtomicCanonicalPublicationEngine {
           CanonicalEnvelopeKind.STANDALONE_JSON);
     }
     if ("APPLICATION_DISCOVERY_CAPABILITY_REPORT".equals(payload.artifactType())
-        && "application-discovery-capability-report-v2".equals(payload.schemaVersion())) {
+        && ("application-discovery-capability-report-v2".equals(payload.schemaVersion())
+            || "application-capabilities-from-admitted-classpath".equals(payload.schemaVersion()))) {
       return new ModuleArtifactContract(
           AnalysisStepKey.APPLICATION_DISCOVERY,
           4,

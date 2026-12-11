@@ -44,7 +44,7 @@ public final class FrontendHttpDiscoverer {
     }
 
     Map<String, VerifiedSourceTextDocument> documents = documentsByPath(request);
-    List<FrontendSourceFileDisposition> files = validateFileDispositions(request, scan, documents);
+    List<FrontendSourceFileDisposition> files = new ArrayList<>(validateFileDispositions(request, scan, documents));
     List<FrontendRequestObservation> observations =
         scan.requestObservations().stream().sorted(OBSERVATION_ORDER).toList();
     List<FrontendHttpRequestRecord> requests = new ArrayList<>();
@@ -53,6 +53,18 @@ public final class FrontendHttpDiscoverer {
     for (FrontendDiagnosticRecord diagnostic : scan.diagnostics()) {
       validateSourceIdentity(documents, diagnostic.sourcePath(), diagnostic.sourceSha256());
       diagnostics.add(diagnostic);
+    }
+
+    // R0 still inventories known unsupported frontend kinds; they are not in the parsed-file denominator.
+    for (VerifiedSourceTextDocument document : documents.values()) {
+      String path = document.path();
+      boolean inScope = request.configuration().sourceRoots().stream().map(FrontendHttpDiscoverer::normalizedRoot)
+          .anyMatch(root -> root.isEmpty() || path.equals(root) || path.startsWith(root + "/"));
+      if (inScope && java.util.Set.of(".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".svelte")
+          .stream().anyMatch(path::endsWith)) {
+        files.add(new FrontendSourceFileDisposition(path, document.sha256().value(), FrontendSourceFileDisposition.Status.NOT_INSPECTED));
+        diagnostics.add(new FrontendDiagnosticRecord("FRONTEND_FILE_KIND_UNSUPPORTED", path, document.sha256().value(), null));
+      }
     }
 
     for (FrontendRequestObservation observation : observations) {
@@ -76,6 +88,7 @@ public final class FrontendHttpDiscoverer {
                 observation.requestId()));
       }
     }
+    files.sort(Comparator.comparing(FrontendSourceFileDisposition::path));
     return new FrontendHttpIndex(files, requests, entryLinks, diagnostics);
   }
 

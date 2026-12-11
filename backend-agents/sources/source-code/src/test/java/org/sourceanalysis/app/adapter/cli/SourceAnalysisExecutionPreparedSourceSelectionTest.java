@@ -481,7 +481,7 @@ class SourceAnalysisExecutionPreparedSourceSelectionTest {
     Method method;
     Class<?> stateType =
         state instanceof SavedCodeReadingMaterialRunStateCodec.SavedState
-            ? SavedCodeReadingMaterialRunStateCodec.SavedState.class
+            ? CodeReadingMaterialInput.class
             : LegacyFlowMaterialRunStateCodec.SavedState.class;
     try {
       method =

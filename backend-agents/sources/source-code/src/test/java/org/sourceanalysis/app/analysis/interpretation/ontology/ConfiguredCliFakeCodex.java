@@ -40,6 +40,8 @@ public final class ConfiguredCliFakeCodex {
       "P11_CONFIGURED_FAKE_R3_GENERAL_LINK_SECOND_LEFT_ENTITY_TASK_REF";
   private static final String R2_GENERAL_LINK_BINDING_TASK_ENV =
       "P11_CONFIGURED_FAKE_R2_GENERAL_LINK_BINDING_TASK_REF";
+  private static final String SINGLE_BINDING_QUANTITY_FIXTURE_ENV =
+      "P11_CONFIGURED_FAKE_SINGLE_BINDING_QUANTITY_FIXTURE";
 
   private ConfiguredCliFakeCodex() {}
 
@@ -51,6 +53,11 @@ public final class ConfiguredCliFakeCodex {
     Path outputFile = Path.of(arguments[1]);
     String prompt = Files.readString(Path.of(arguments[2]), StandardCharsets.UTF_8);
     JsonNode schema = CODEC.parseCanonical(ImmutableBytes.copyOf(Files.readAllBytes(schemaFile)));
+    if (java.util.Set.of("ontology-native-reading-review-response", "ontology-issue-guided-native-response", "ontology-existing-claim-response",
+        "ontology-existing-claim-with-program-material-menu-response")
+        .contains(schema.at("/properties/schemaVersion/const").asText())) {
+      ConfiguredNativeReviewFakeCodex.main(arguments); return;
+    }
     String declaredTaskKey = schema.path("properties").path("taskKey").path("const").asText();
     if (schema.path("properties").path("patch").isObject()
         && declaredTaskKey.equals(System.getenv(PROTECTED_V18_PATCH_TASK_ENV))) {
@@ -119,11 +126,14 @@ public final class ConfiguredCliFakeCodex {
     }
 
     OntologyUseKind kind = OntologyUseKind.valueOf(kindName);
-    UseTaskManifest.Task task = taskFromInput(inputObject, taskRef, kind);
+    ObjectNode responseInput = inputObject.deepCopy();
+    if ("ontology-model-reading-with-shared-navigation".equals(inputObject.path("schemaVersion").asText()))
+      decodeVisibleSourceUnits(responseInput);
+    UseTaskManifest.Task task = taskFromInput(responseInput, taskRef, kind);
     PreparedUse preparedUse =
         new PreparedUse(
             task,
-            inputObject,
+            responseInput,
             JsonNodeFactory.instance.objectNode(),
             JsonNodeFactory.instance.objectNode());
     StructuredModelRequest request =
@@ -148,7 +158,8 @@ public final class ConfiguredCliFakeCodex {
             .equals(schema.path("$id").asText())) {
       response = corroboratedReferenceV3Response(prepared);
     } else if (kind == OntologyUseKind.REFERENCE
-        && "urn:sourceanalysis:ontology-reference-response-v2".equals(schema.path("$id").asText())) {
+        && ("urn:sourceanalysis:ontology-reference-response-v2".equals(schema.path("$id").asText())
+            || ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol().equals(schema.path("$id").asText()))) {
       String kindVariant = inputObject.path("task").path("kindVariant").asText();
       response =
           switch (kindVariant) {
@@ -161,6 +172,16 @@ public final class ConfiguredCliFakeCodex {
                 throw new IllegalArgumentException(
                     "unsupported REFERENCE v2 fixture variant: " + kindVariant);
           };
+      if (ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol().equals(schema.path("$id").asText())) {
+        String root = "SOURCE_SELECTION".equals(kindVariant) ? "comparisons" : "linkResults";
+        for (JsonNode scene : response.path(root)) for (JsonNode binding : scene.path("bindings")) {
+          String key = binding.path("SOURCE_SELECTION".equals(kindVariant) ? "sourceEntityKey" : "leftEntityKey").asText();
+          ObjectNode relation = (ObjectNode) binding.path("relation");
+          boolean forward = relation.path("fromEntityRef").equals(inputObject.path("entityCatalog").path(key));
+          relation.remove(List.of("fromEntityRef", "toEntityRef"));
+          relation.put("direction", forward ? "FIRST_TO_SECOND" : "SECOND_TO_FIRST");
+        }
+      }
     } else if (kind == OntologyUseKind.BUSINESS_BINDING
         && "urn:sourceanalysis:ontology-business-binding-response-v2"
             .equals(schema.path("$id").asText())) {
@@ -682,7 +703,7 @@ public final class ConfiguredCliFakeCodex {
   private static ObjectNode businessV2ResponseFromVisibleInput(
       PreparedOntologyUseRequest prepared) {
     JsonNode available = prepared.packet().input().path("availableBindings");
-    if (supportsTwoBindingFixture(available)) {
+    if (supportsOwnedQuantityFixture(available)) {
       return OntologyScopedBindingValidationTest.businessV2Response(prepared);
     }
 
@@ -715,8 +736,11 @@ public final class ConfiguredCliFakeCodex {
     return result;
   }
 
-  private static boolean supportsTwoBindingFixture(JsonNode available) {
-    if (!available.isObject() || available.size() != 2) return false;
+  private static boolean supportsOwnedQuantityFixture(JsonNode available) {
+    boolean supportedCount = available.size() == 2
+        || (available.size() == 1
+            && "1".equals(System.getenv(SINGLE_BINDING_QUANTITY_FIXTURE_ENV)));
+    if (!available.isObject() || !supportedCount) return false;
     var entries = available.fields();
     while (entries.hasNext()) {
       JsonNode owners = entries.next().getValue().path("owners");
@@ -752,6 +776,56 @@ public final class ConfiguredCliFakeCodex {
       recipe.put("kindVariant", taskInput.path("kindVariant").asText());
     }
     return new UseTaskManifest.Task(taskRef, kind, entryIds, useRefs, List.of(), recipe);
+  }
+
+  /** The fake interprets only source columns visible in the captured model input. */
+  private static void decodeVisibleSourceUnits(ObjectNode input) {
+    JsonNode groups = input.path("sourceUnits");
+    JsonNode shapes = input.path("readingColumnShapes");
+    JsonNode facts = shapes.path("sourceFacts"), members = shapes.path("sourceMembers");
+    if (!groups.isArray() || !facts.isArray() || !members.isArray())
+      throw new IllegalArgumentException("compact visible source columns are missing");
+    var ordered = new java.util.TreeMap<Integer, ObjectNode>();
+    for (JsonNode group : groups) {
+      if (!group.isArray() || group.size() != 3 || !group.get(2).isArray())
+        throw new IllegalArgumentException("compact visible source group is invalid");
+      ObjectNode common = visibleColumns(facts, group.get(0), group.get(1));
+      for (JsonNode member : group.get(2)) {
+        if (!member.isArray() || member.size() != 3 || !member.get(2).isIntegralNumber()
+            || !member.get(2).canConvertToInt() || member.get(2).intValue() < 0)
+          throw new IllegalArgumentException("compact visible source member is invalid");
+        ObjectNode row = common.deepCopy();
+        ObjectNode extra = visibleColumns(members, member.get(0), member.get(1));
+        extra.fieldNames().forEachRemaining(key -> {
+          if (row.has(key)) throw new IllegalArgumentException("compact visible source column collision");
+        });
+        row.setAll(extra);
+        if (ordered.put(member.get(2).intValue(), row) != null)
+          throw new IllegalArgumentException("compact visible source ordinal duplicated");
+      }
+    }
+    ArrayNode rows = input.putArray("sourceUnits");
+    for (int ordinal = 0; ordinal < ordered.size(); ordinal++) {
+      ObjectNode row = ordered.get(ordinal);
+      if (row == null) throw new IllegalArgumentException("compact visible source ordinal missing");
+      rows.add(row);
+    }
+  }
+
+  private static ObjectNode visibleColumns(JsonNode shapes, JsonNode index, JsonNode values) {
+    if (!index.isIntegralNumber() || !index.canConvertToInt() || index.intValue() < 0
+        || index.intValue() >= shapes.size() || !values.isArray())
+      throw new IllegalArgumentException("compact visible source column index is invalid");
+    JsonNode names = shapes.get(index.intValue());
+    if (!names.isArray() || names.size() != values.size())
+      throw new IllegalArgumentException("compact visible source columns differ");
+    ObjectNode result = JsonNodeFactory.instance.objectNode();
+    for (int i = 0; i < names.size(); i++) {
+      if (!names.get(i).isTextual() || result.has(names.get(i).textValue()))
+        throw new IllegalArgumentException("compact visible source column name is invalid");
+      result.set(names.get(i).textValue(), values.get(i).deepCopy());
+    }
+    return result;
   }
 
   private static ObjectNode object(JsonNode value, String name) {

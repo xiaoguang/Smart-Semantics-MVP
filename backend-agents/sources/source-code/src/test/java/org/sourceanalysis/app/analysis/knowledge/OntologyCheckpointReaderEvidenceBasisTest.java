@@ -252,6 +252,31 @@ class OntologyCheckpointReaderEvidenceBasisTest {
     }
   }
 
+  @Test
+  void downstreamBasisCheckRecognizesAuthenticatedSemanticIndexShape() throws Exception {
+    Fixture source = installSourceFixture(temporaryDirectory.resolve("semantic-index-basis"));
+    var old = freshReopen(source.root(), source.reference());
+    // A downstream descriptor-routing fixture, not a substitute for Store authentication.
+    // Actual semantic Step05 Store/readback is checked by the real-source diagnostic.
+    var mapped = old.semanticPayloads().stream().map(payload -> {
+      var d = payload.descriptor();
+      if (!"ENTRY_EVIDENCE_INDEX".equals(d.artifactType())) return payload;
+      var descriptor = new org.sourceanalysis.app.artifact.ArtifactDescriptor(
+          d.fileName(), d.artifactType(),
+          org.sourceanalysis.app.analysis.material.publish.EntryEvidenceContract.FRONTEND_CONTEXT_INDEX_SCHEMA,
+          d.artifactId(), d.mediaType(), d.sizeBytes(), d.sha256());
+      return new VerifiedCanonicalPayload(descriptor, payload.canonicalUtf8());
+    }).toList();
+    var semantic = new ReopenedAnalysisStepPublication(old.reference(), old.receipt(), mapped,
+        old.archiveManifestPayload());
+    assertThatCode(() -> OntologyCheckpointReader.verifyEvidenceBasis(semantic, source.basis()))
+        .doesNotThrowAnyException();
+    var basis = source.basis();
+    var drift = new SelectedSourceBasis(basis.kind(), basis.preparedSource(), null,
+        basis.snapshotId(), new Sha256Digest("0".repeat(64)));
+    assertInvalid(semantic, drift);
+  }
+
   private static ReopenedAnalysisStepPublication installVariant(
       Path root, Fixture source, Consumer<ObjectNode> indexHeaderMutation) throws Exception {
     Files.createDirectory(root);

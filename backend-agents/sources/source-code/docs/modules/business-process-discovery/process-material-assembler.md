@@ -70,3 +70,34 @@ process-reading-packet-v2保存同入口关联和编码合同；完整Activity�
 ## 明确选择语义发布格式
 
 语义配置 `repository-run-with-reviewed-business-publications` 通过独立的输出策略选择已审活动与业务过程格式，输入策略显式提供。过程生产者使用 `reviewed-business-processes-with-source-index`，五件文件的地址、内容字段及阅读算法保持原合同。Reader 由已认证生产者决定准确格式，Markdown 仍使用带来源索引的同一渲染规则。旧配置、旧读取与旧公开 Java 构造方法保持。实际状态以语义命名执行记录为准。
+
+
+## 同批新 Step05 的 CLI 输入
+
+正式 Process 需要同源且完整的 Activity 输出。旧目录合并会把全部活动卡片连同分片结果组成同一个请求，容量只在分片调用后检查。用正式重开的 283 条活动经原编码复验，仅活动卡片及空分片占位已有 620,142 字节，超过配置的 256,000 字节。该下界尚未计入来源组和实际分片答案。 [实测与当前状态](../../plans/java17-default-and-full-e2e.md#activity-零调用恢复与剩余执行条件)
+
+新分片路径在提交首个任务前计算各片草稿、各片审核、合并草稿、合并审核和全局选材的容量。计算使用各阶段实际提示、Schema、输出限额、Provider 容量参数和 CLI 输入上限。预留合并输出时也计算审核收到的实际草稿和选材可能接收的两份目录答案。有界请求的回复还会在进入下一阶段前按规范 JSON 字节检查，读取已保存回复时使用相同检查。
+
+分片继续读取完整活动。全局合并用短活动编号、名称、用途及来源组位置收录所有活动，并读取已审分片目录。全局选材沿用同一编号，保留各活动准确来源选择、完整文件菜单及项目说明。编号关联已认证的原活动、原包、入口、切片和来源。只有已定义的活动引用字段被转换，原说明字符串不参与转换。恢复正式编号后沿用原解析、覆盖、取材和发布，历史目录读取仍走原合同。 [合并推演及验收](../../plans/java17-default-and-full-e2e.md#process-在首个分片前验证完整容量)
+
+正式 Java 17 构建用模拟 Provider 验证了两端。超限的合并在首片前拒绝。418 条夹具活动经 14 片合并和全局选材保留全部身份及来源组位置，包含同名不同活动。另一个三片夹具通过正式执行器和发布器，新 JVM 重开目录、活动处置和来源索引，与原未分片夹具逐值一致。验证使用现有 Publisher 和 Reader。
+
+Step05 的整份 Mapper 引用在最后一个 LF 后用结束游标计行。Process 确认引用类型为整份 Mapper、包内保存的原始 XML 等于同源冻结全文、且声明只比物理行尾多该游标时，以完整原字节建立引用并保留原地址及声明行范围。其他越界行区间继续拒绝。普通 `SOURCE_REF` 阅读复用已核正文。文件预览从原物理行数超过 120 的文件中回取最多 8 个片段起始行，因此不请求该空游标。
+
+用正式 Java 17 构建和独立认证的真实 Step05、冻结源码及 283 条已发布活动运行容量门。35 个来源包与 4,214 条原编号映射均可核对，1,723 条实际引用逐项重开并保持，当中包括 63 条 Mapper 结束游标。合并按最低回答预留需要 100,816 B（草稿）和 118,942 B（审核），分别低于 196,185 B 和 196,397 B 可用容量。全局选材固定输入已经达到 253,826 B，含 686 个文件与三份项目说明。配置预留输出及 Provider 开销后可用 123,203 B，固定正文仍超 130,623 B。Process 在首个分片前拒绝，Provider 派发为 0。完整 Activity 准入和全局选材容量仍是实际 Process 发布的前置。 [真实容量回执](../../../.workspace/java17-default-and-full-e2e.eRdtZW/activity-saved-resume/process-preflight-283-formal.json) [来源守恒回执](../../../.workspace/java17-default-and-full-e2e.eRdtZW/activity-saved-resume/process-283-source-link-audit.json)
+
+`execute-step --target repository-knowledge --material-run RUN --technical-config ABS_CONFIG
+--activity-model-batch ACTIVITY_RUN` 从相同的认证材料及准确 Activity checkpoint 进入原
+`ProcessDiscoveryRequest`。程序核 R0、材料完整引用和 Activity checkpoint 的实际拥有者；
+已认证的准备源码 reader 交接原冻结正文，不用 Git reader 解释 PREPARED_SOURCE。
+原构造器继续核实际 material packet/entry 集合、所需 slices 和 Activity 完整性；
+不完整结果拒绝进入流程发现，不把输出标志当成实际覆盖证明。
+多 run 技术认证由现有技术 Runtime/Reader 完成，历史材料保持原 codec。
+验证状态见 [B1–B3 进度](../../../progress/java17-b1-b3-engineering.md)。
+
+
+Process Publisher 的旧 Step05 descriptor 门仅接受 v1；当前真实 v2 材料须按已有 v2
+Reader/descriptor 读取。对该分支，用 Activity receipt 的准确 upstream material artifacts
+核对引用，保留各 run 自己的 controls；技术材料 controls 不能代替 Activity controls。
+旧 v1/M10 保留原 controls 相等门。实际 CLI 反例为
+`BUSINESS_PROCESS_STEP05_PUBLICATION_INVALID`，修后须在新进程查询正式 Process 产物。

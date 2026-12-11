@@ -136,6 +136,7 @@ class TechnicalAnalysisSourceAdmissionTest {
       Path.of("tools/repository-run/jdt-artifact-policy-set-v1.json").toAbsolutePath();
 
   private boolean semanticPreparedSource;
+  private boolean discoveryNoticeHandoff;
 
   private Path selectedSourcePreparationPolicySet() {
     return semanticPreparedSource
@@ -2477,6 +2478,15 @@ class TechnicalAnalysisSourceAdmissionTest {
 
   @Test
   void v2ReadyCollectCodeDerivesEnvironmentFromOfficialOutputsAndPersistsR1() throws Exception {
+    verifyReadyCollectCode(false);
+  }
+
+  @Test
+  void admittedClasspathDiscoveryFlowsThroughTheConfiguredCliAndArtifactQuery() throws Exception {
+    verifyReadyCollectCode(true);
+  }
+
+  private void verifyReadyCollectCode(boolean admittedClasspath) throws Exception {
     Path physicalRoot = temporaryDirectory.toRealPath();
     Path sourceRoot = Files.createDirectory(physicalRoot.resolve("v2-ready-source"));
     writeReadySource(sourceRoot, "V2Ready");
@@ -2498,6 +2508,8 @@ class TechnicalAnalysisSourceAdmissionTest {
         </project>
         """,
         StandardCharsets.UTF_8);
+    if (admittedClasspath) Files.writeString(sourceRoot.resolve("pom.xml"),
+        Files.readString(sourceRoot.resolve("pom.xml")).replace("org.springframework", "neutral.runtime").replace("spring-webmvc", "internal-platform"));
     Path preparationWorkspace =
         Files.createDirectory(physicalRoot.resolve("v2-ready-preparations"));
     Path runStore = Files.createDirectory(physicalRoot.resolve("v2-ready-store"));
@@ -2514,6 +2526,15 @@ class TechnicalAnalysisSourceAdmissionTest {
     V2OfficialCompilationOutputs official =
         writeV2OfficialCompilationOutputs(physicalRoot, sourceRoot);
     Path technicalPolicySet = writeTechnicalPolicySet();
+    if (admittedClasspath) {
+      try (var jar = new java.util.jar.JarOutputStream(Files.newOutputStream(official.dependencyJar()))) {
+        for (String entry : List.of("org/springframework/web/servlet/DispatcherServlet.class", "org/springframework/web/bind/annotation/RequestMapping.class")) {
+          jar.putNextEntry(new java.util.jar.JarEntry(entry)); jar.write(new byte[] {0}); jar.closeEntry();
+        }
+      }
+      Files.writeString(technicalPolicySet, Files.readString(Path.of("tools/repository-run/technical-portability-artifact-policy-set.json")));
+    }
+
     FakeToolchainIdentityFixture fakeToolchain =
         writeFakeToolchainIdentityFixture(physicalRoot.resolve("v2-ready-fake-toolchain"));
     Path technicalConfig =
@@ -2530,6 +2551,8 @@ class TechnicalAnalysisSourceAdmissionTest {
             technicalPolicySet,
             fakeToolchain.toolJavaHome());
 
+    if (admittedClasspath) Files.writeString(technicalConfig,
+        Files.readString(technicalConfig).replace("java:\n", "java:\n  frameworkDiscovery: admitted-module-classpath\n"));
     AnalysisRunRequest queuedRequest = collectRequestFromConfiguredRuntime(technicalConfig);
     JavaReadinessPreparation.Result readiness =
         new JavaReadinessPreparation()
@@ -2589,6 +2612,13 @@ class TechnicalAnalysisSourceAdmissionTest {
       assertThat(saved.technicalOutput().applicationDiscovery()).isNotNull();
       assertThat(saved.technicalOutput().navigation()).isNotNull();
     }
+    if (admittedClasspath) {
+      CliResult report = execute(technicalConfig, "artifact", "--run", queuedRun.runId().value(),
+          "--key", "CAPABILITY_REPORT", "--max-bytes", "100000");
+      assertThat(report.exitCode()).withFailMessage(report.stderr()).isZero();
+      assertThat(report.stdout()).contains("application-capabilities-from-admitted-classpath", "AVAILABLE");
+    }
+
   }
 
   @Test
@@ -2822,6 +2852,20 @@ class TechnicalAnalysisSourceAdmissionTest {
     assertThat(frontendToolRequests).hasValue(0);
   }
 
+  private String businessReadingServiceTier;
+
+  @Test
+  void freshTechnicalReadingMaterialsDriveBusinessCliWithSharedFastBudget() throws Exception {
+    businessReadingServiceTier = "fast";
+    assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools(false);
+  }
+
+  @Test
+  void freshTechnicalReadingMaterialsDriveBusinessCliWithSharedNormalBudget() throws Exception {
+    businessReadingServiceTier = "default";
+    assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools(false);
+  }
+
   @Test
   void assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools() throws Exception {
     assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools(false);
@@ -2830,6 +2874,12 @@ class TechnicalAnalysisSourceAdmissionTest {
   @Test
   void semanticPreparedSourceFlowsThroughActualTechnicalAndOntologyConsumersWithoutTools() throws Exception {
     semanticPreparedSource = true;
+    assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools(false);
+  }
+
+  @Test
+  void actualNodeDiagnosticsReachSavedEntryEvidenceAndOntologyScope() throws Exception {
+    discoveryNoticeHandoff = true;
     assembleMaterialsPublishesR3FromExactR0R1R2WithoutTools(false);
   }
 
@@ -2932,6 +2982,12 @@ class TechnicalAnalysisSourceAdmissionTest {
         </project>
         """,
         StandardCharsets.UTF_8);
+    if (discoveryNoticeHandoff) {
+      Files.createDirectories(sourceRoot.resolve("web/src/unresolved"));
+      Files.writeString(sourceRoot.resolve("web/src/unresolved/DynamicPage.vue"),
+          "<script>export default { methods: { load() { return fetch(`/dynamic/${this.id}`) } } }</script>");
+      Files.writeString(sourceRoot.resolve("web/src/unresolved/TypedPage.ts"), "export const value: number = 1;");
+    }
     Path preparationWorkspace = Files.createDirectory(physicalRoot.resolve("r3-preparations"));
     Path runStore = Files.createDirectory(physicalRoot.resolve("r3-analysis-store"));
     Path preparationConfig =
@@ -3004,7 +3060,16 @@ class TechnicalAnalysisSourceAdmissionTest {
             },
             () -> {
               frontendToolRequests.incrementAndGet();
-              return controllerServiceFrontendTool(r0FrontendPage);
+              FrontendSyntaxTool knownChain = controllerServiceFrontendTool(r0FrontendPage);
+              if (!discoveryNoticeHandoff) return knownChain;
+              return (input, config) -> {
+                var saved = knownChain.scan(input, config);
+                var actual = new org.sourceanalysis.app.analysis.discovery.frontend.NodeFrontendSyntaxTool(
+                    Path.of("node"), Path.of("tools/frontend-syntax-helper/main.cjs").toAbsolutePath(),
+                    java.time.Duration.ofSeconds(10), 2 * 1024 * 1024).scan(input, config);
+                return new org.sourceanalysis.app.analysis.discovery.frontend.FrontendSyntaxScan(
+                    actual.parsedSourcePaths(), saved.requestObservations(), actual.diagnostics(), actual.fileDispositions());
+              };
             });
     assertThat(collectExit).withFailMessage("stdout=%s stderr=%s", collectOut, collectErr).isZero();
     assertThat(javaSessionOpens).hasValue(1);
@@ -3242,6 +3307,35 @@ class TechnicalAnalysisSourceAdmissionTest {
       assertThat(r3Output.sourceRunId()).isEqualTo(r0RunId);
       assertThat(r3Output.selectedSourceBasis()).isEqualTo(sourceBasis);
 
+      if (businessReadingServiceTier != null) {
+      // B1 consumes the actual assembled output through the saved production authentication.
+      var consumer = TechnicalAnalysisConfiguredRuntime.class.getDeclaredMethod(
+          "reopenBusinessReadingMaterials", Path.class, Path.class, RunStoreHandle.class,
+          AnalysisRunId.class, SelectedSourceBasis.class);
+      consumer.setAccessible(true);
+      Object authenticated = consumer.invoke(null, readingMaterialsConfig, runStore, store, r3RunId, sourceBasis);
+      var materialAccessor = authenticated.getClass().getDeclaredMethod("materials");
+      materialAccessor.setAccessible(true);
+      CodeReadingMaterialSet businessMaterials = (CodeReadingMaterialSet) materialAccessor.invoke(authenticated);
+      assertThat(businessMaterials.header().sourceInventory().publication().address().runId()).isEqualTo(r0RunId);
+      assertThat(businessMaterials.header().navigationPublication().publication().address().runId()).isEqualTo(r1.runId());
+      assertThat(businessMaterials.header().persistencePublication().address().runId()).isEqualTo(r2RunId);
+      assertThat(businessMaterials.packets()).isNotEmpty();
+      assertThatThrownBy(() -> consumer.invoke(null, readingMaterialsConfig, runStore, store, r2RunId, sourceBasis))
+          .isInstanceOf(InvocationTargetException.class);
+
+        Path wrongProductConfiguration = writeEntryEvidenceV2TechnicalConfig(preparationRunId,
+            runStore, preparationWorkspace.resolve("prepared-source-archive"), technicalPolicySet);
+        CliResult wrongProductAssembly = execute(wrongProductConfiguration, "assemble-materials",
+            "--persistence-run", r2RunId.value(), "--product", "entry-evidence-v2", "--format", "json");
+        assertThat(wrongProductAssembly.exitCode()).as(wrongProductAssembly.stderr()).isZero();
+        AnalysisRunId wrongProductRun = AnalysisRunId.parse(JSON.readTree(wrongProductAssembly.stdout()).path("runId").asText());
+        FreshTechnicalBusinessCliFixture.verify(physicalRoot, runStore, preparationWorkspace,
+            readingMaterialsConfig, technicalPolicySet, r3RunId, sourceBasis, businessMaterials,
+            wrongProductRun, businessReadingServiceTier);
+        return;
+      }
+
       TechnicalRunOutput r3Technical = r3Output.technicalOutput();
       assertThat(r3Technical).isNotNull();
       assertThat(r3Technical.operation())
@@ -3299,6 +3393,33 @@ class TechnicalAnalysisSourceAdmissionTest {
                   r2Controls,
                   sourceBasis.snapshotId().value());
       assertThat(hydratedPersistence).isEqualTo(r2PersistenceIndex);
+      ArtifactControls wrongCollectionControls =
+          new ArtifactControls(digest('a'), r1Controls.profileSha256(),
+              r1Controls.schemaBundleSha256(), r1Controls.promptBundleSha256(),
+              r1Controls.artifactPolicyRegistryRef());
+      assertThat(wrongCollectionControls).isNotEqualTo(r1Controls);
+      assertThatThrownBy(
+              () -> new PersistenceMaterialReader(steps, sourceSteps)
+                  .reopenOntologyTechnicalSupport(
+                      r2Technical.persistence(), r2RunId,
+                      new org.sourceanalysis.app.analysis.inventory.VerifiedSourceInventoryReference(
+                          sourceBasis.preparedSource().publication()),
+                      new ApplicationDiscoveryReference(r1Technical.applicationDiscovery()),
+                      new ProgramGraphsReference(r1Technical.navigation()), wrongCollectionControls,
+                      r2Controls, sourceBasis.snapshotId().value()))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("PERSISTENCE_MATERIAL_INDEX_INVALID");
+      assertThatThrownBy(
+              () -> new PersistenceMaterialReader(steps, sourceSteps)
+                  .reopenOntologyTechnicalSupport(
+                      r2Technical.persistence(), r2RunId,
+                      new org.sourceanalysis.app.analysis.inventory.VerifiedSourceInventoryReference(
+                          r1Technical.applicationDiscovery()),
+                      new ApplicationDiscoveryReference(r1Technical.applicationDiscovery()),
+                      new ProgramGraphsReference(r1Technical.navigation()), r1Controls, r2Controls,
+                      sourceBasis.snapshotId().value()))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("PERSISTENCE_MATERIAL_INDEX_INVALID");
       for (String variant : List.of("unknown-descriptor", "mixed-producer", "wrong-header-source")) {
         CanonicalAnalysisStepArtifactStore projected =
             persistencePayloadVariant(steps, r2Technical.persistence(), variant);
@@ -3943,6 +4064,7 @@ class TechnicalAnalysisSourceAdmissionTest {
       assertThat(corpus.entryIds()).containsExactly(entryId);
       assertThat(corpus.entry(entryId)).isEqualTo(entryDocument);
 
+
       CanonicalArtifactPolicyRegistry sourcePolicies =
           SourceAnalysisTestPolicyRegistry.load(selectedSourcePreparationPolicySet(), json);
       CanonicalAnalysisStepArtifactStore sourceSteps =
@@ -3956,9 +4078,39 @@ class TechnicalAnalysisSourceAdmissionTest {
       Class<?> storesType = Class.forName(OntologyConfiguredRuntime.class.getName() + "$OpenedStores");
       var storesConstructor = storesType.getDeclaredConstructors()[0];
       storesConstructor.setAccessible(true);
+      AtomicInteger navigationReopens = new AtomicInteger();
+      AtomicInteger persistenceReopens = new AtomicInteger();
+      AtomicInteger discoveryReopens = new AtomicInteger();
+      AtomicInteger sourceReopens = new AtomicInteger();
+      CanonicalAnalysisStepArtifactStore countedSteps = new CanonicalAnalysisStepArtifactStore() {
+        @Override
+        public InstalledAnalysisStepPublication install(AnalysisStepInstallRequest request) {
+          throw new AssertionError("hydration must not install publications");
+        }
+
+        @Override
+        public ReopenedAnalysisStepPublication reopen(AnalysisStepPublicationReference reference) {
+          if (reference.equals(r1Technical.navigation())) navigationReopens.incrementAndGet();
+          if (reference.equals(r2Technical.persistence())) persistenceReopens.incrementAndGet();
+          if (reference.equals(r1Technical.applicationDiscovery())) discoveryReopens.incrementAndGet();
+          return steps.reopen(reference);
+        }
+      };
+      CanonicalAnalysisStepArtifactStore countedSourceSteps = new CanonicalAnalysisStepArtifactStore() {
+        @Override
+        public InstalledAnalysisStepPublication install(AnalysisStepInstallRequest request) {
+          throw new AssertionError("hydration must not install publications");
+        }
+
+        @Override
+        public ReopenedAnalysisStepPublication reopen(AnalysisStepPublicationReference reference) {
+          sourceReopens.incrementAndGet();
+          return sourceSteps.reopen(reference);
+        }
+      };
       Object ontologyStores = storesConstructor.newInstance(
           store, preparedArchive, policies, policies, sourcePolicies, policies,
-          modules, steps, steps, sourceModules, sourceSteps, modules);
+          modules, countedSteps, countedSteps, sourceModules, countedSourceSteps, modules, new LinkedHashMap<>());
       Method hydrate = OntologyConfiguredRuntime.class.getDeclaredMethod(
           "hydrateTechnicalSupport", ProgramGraphsReference.class,
           AnalysisStepPublicationReference.class, SelectedSourceBasis.class,
@@ -3973,6 +4125,62 @@ class TechnicalAnalysisSourceAdmissionTest {
       assertThat(hydrated.sourceSupport()).isPresent();
       assertThat(hydrated.sourceSupport().orElseThrow().persistence())
           .contains(r2PersistenceIndex);
+      assertThat(navigationReopens).hasValue(1);
+      assertThat(persistenceReopens).hasValue(1);
+      assertThat(discoveryReopens).hasValue(1);
+      assertThat(sourceReopens).hasValue(1);
+
+      navigationReopens.set(0);
+      persistenceReopens.set(0);
+      discoveryReopens.set(0);
+      sourceReopens.set(0);
+      var independentIndex = new PersistenceMaterialReader(countedSteps, countedSourceSteps)
+          .reopenOntologyTechnicalSupport(
+              r2Technical.persistence(), r2RunId,
+              new org.sourceanalysis.app.analysis.inventory.VerifiedSourceInventoryReference(
+                  sourceBasis.preparedSource().publication()),
+              new ApplicationDiscoveryReference(r1Technical.applicationDiscovery()),
+              new ProgramGraphsReference(r1Technical.navigation()),
+              steps.reopen(r1Technical.navigation()).receipt().controls(),
+              steps.reopen(r2Technical.persistence()).receipt().controls(), sourceBasis.snapshotId().value());
+      assertThat(independentIndex).isEqualTo(r2PersistenceIndex);
+      assertThat(navigationReopens).hasValue(1);
+      assertThat(persistenceReopens).hasValue(1);
+      assertThat(discoveryReopens).hasValue(1);
+      assertThat(sourceReopens).hasValue(1);
+      AnalysisStepPublicationReference alternatePersistence =
+          RunStoreBootstrap.reopenAnalysisRunOutput(store, alternateR2RunId).orElseThrow()
+              .technicalOutput().persistence();
+      for (String variant : List.of("wrong-navigation", "wrong-source", "wrong-controls", "wrong-run")) {
+        CanonicalAnalysisStepArtifactStore mismatchedSteps = technicalPredecessorVariant(
+            steps, r1Technical.applicationDiscovery(), r2Technical.persistence(), alternatePersistence, variant);
+        Object mismatchedStores = storesConstructor.newInstance(
+            store, preparedArchive, policies, policies, sourcePolicies, policies,
+            modules, mismatchedSteps, mismatchedSteps, sourceModules, sourceSteps, modules, new LinkedHashMap<>());
+        assertThatThrownBy(() -> invokePrivate(hydrate, null,
+            new ProgramGraphsReference(r1Technical.navigation()), r2Technical.persistence(),
+            sourceBasis, sourceBasis.preparedSource().publication(), sourceReader,
+            mismatchedStores, corpus))
+            .as(variant)
+            .isInstanceOf(IllegalArgumentException.class);
+      }
+      if (discoveryNoticeHandoff) {
+        var profile = new org.sourceanalysis.app.analysis.interpretation.ontology.OntologyProfile(
+            java.util.Set.of(), true, java.util.Set.of(), 1, 20, 10, 10, 1_000_000, 1_000_000);
+        var preparedUses = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseExecutionPreparation.prepareSourceAlignedV2(
+            hydrated, profile, new org.sourceanalysis.app.analysis.discovery.frontend.NodeFrontendSyntaxTool(
+                Path.of("node"), Path.of("tools/frontend-syntax-helper/main.cjs").toAbsolutePath(), java.time.Duration.ofSeconds(10), 2 * 1024 * 1024));
+        var material = preparedUses.materials();
+        var manifest = preparedUses.manifest();
+        var scope = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyTaskPlanner.selectFrontendUses(material, manifest, java.util.Set.of());
+        assertThat(scope.gaps()).anySatisfy(gap -> {
+          assertThat(gap.code()).isEqualTo("TECHNICAL_DISCOVERY_UNCONFIRMED");
+          assertThat(gap.detail()).contains("UNSUPPORTED_NETWORK_CALL", "web/src/unresolved/DynamicPage.vue");
+        });
+        assertThat(scope.gaps()).anySatisfy(gap -> assertThat(gap.detail()).contains("FRONTEND_FILE_KIND_UNSUPPORTED", "TypedPage.ts"));
+        assertThat(material.input().toString()).doesNotContain("UNSUPPORTED_NETWORK_CALL", "technicalDiscoveryNotices");
+      }
+
       assertThatThrownBy(() -> invokePrivate(hydrate, null,
           new ProgramGraphsReference(r1Technical.navigation()), null, sourceBasis,
           sourceBasis.preparedSource().publication(), sourceReader, ontologyStores, corpus))
@@ -3980,9 +4188,6 @@ class TechnicalAnalysisSourceAdmissionTest {
       assertThatThrownBy(() -> invokePrivate(hydrate, null,
           null, r2Technical.persistence(), sourceBasis, sourceBasis.preparedSource().publication(),
           sourceReader, ontologyStores, corpus)).isInstanceOf(IllegalArgumentException.class);
-      AnalysisStepPublicationReference alternatePersistence =
-          RunStoreBootstrap.reopenAnalysisRunOutput(store, alternateR2RunId).orElseThrow()
-              .technicalOutput().persistence();
       assertThat(alternatePersistence).isNotEqualTo(r2Technical.persistence());
       assertThatThrownBy(() -> invokePrivate(hydrate, null,
           new ProgramGraphsReference(r1Technical.navigation()), alternatePersistence, sourceBasis,
@@ -7999,6 +8204,53 @@ class TechnicalAnalysisSourceAdmissionTest {
           .orElseThrow()
           .selectedSourceBasis();
     }
+  }
+
+  private static CanonicalAnalysisStepArtifactStore technicalPredecessorVariant(
+      CanonicalAnalysisStepArtifactStore verifiedStore,
+      AnalysisStepPublicationReference discovery,
+      AnalysisStepPublicationReference persistence,
+      AnalysisStepPublicationReference alternatePersistence,
+      String variant) {
+    return new CanonicalAnalysisStepArtifactStore() {
+      @Override
+      public InstalledAnalysisStepPublication install(AnalysisStepInstallRequest request) {
+        throw new AssertionError("hydration must not install publications");
+      }
+
+      @Override
+      public ReopenedAnalysisStepPublication reopen(AnalysisStepPublicationReference reference) {
+        if ("wrong-run".equals(variant) && reference.equals(persistence)) {
+          return verifiedStore.reopen(alternatePersistence);
+        }
+        var reopened = verifiedStore.reopen(reference);
+        boolean controlsVariant = "wrong-controls".equals(variant) && reference.equals(discovery);
+        boolean upstreamVariant = !"wrong-controls".equals(variant) && reference.equals(persistence);
+        if (!controlsVariant && !upstreamVariant) return reopened;
+        var receipt = reopened.receipt();
+        var upstream = new ArrayList<>(receipt.upstreamAnalysisStepReferences());
+        var controls = receipt.controls();
+        if (controlsVariant) {
+          var changedDigest = controls.toolchainSha256().equals(digest('a')) ? digest('b') : digest('a');
+          controls = new ArtifactControls(changedDigest, controls.profileSha256(),
+              controls.schemaBundleSha256(), controls.promptBundleSha256(), controls.artifactPolicyRegistryRef());
+        } else if ("wrong-source".equals(variant)) {
+          upstream.set(0, discovery);
+        } else {
+          var navigation = upstream.get(2);
+          var changedDigest = navigation.analysisStepReceiptSha256().equals(digest('a')) ? digest('b') : digest('a');
+          upstream.set(2, new AnalysisStepPublicationReference(navigation.address(),
+              navigation.analysisStepArtifactRoot(), navigation.analysisStepReceiptId(), changedDigest));
+        }
+        var changedReceipt = new org.sourceanalysis.app.artifact.AnalysisStepReceipt(
+            receipt.schemaVersion(), receipt.analysisStepReceiptId(), receipt.address(),
+            receipt.publicationProvenance(), upstream, controls, receipt.status(),
+            receipt.semanticArtifacts(), receipt.archiveManifest(), receipt.analysisStepArtifactRoot(),
+            receipt.gapRefs());
+        return new ReopenedAnalysisStepPublication(reopened.reference(), changedReceipt,
+            reopened.semanticPayloads(), reopened.archiveManifestPayload());
+      }
+    };
   }
 
   private static CanonicalAnalysisStepArtifactStore persistencePayloadVariant(

@@ -23,6 +23,98 @@ class OntologyScopedLiveLoopTest {
   static final CanonicalJsonCodec JSON = new CanonicalJsonCodec();
   @TempDir Path journal;
 
+  @Test void existingClaimBlindCheckExcludesReadBeforeAndAfterRestore() throws Exception {
+    runClaimBlindCheck(false);
+  }
+
+  @Test void programMaterialMenuBlindCheckExcludesReadBeforeAndAfterRestore() throws Exception {
+    runClaimBlindCheck(true);
+  }
+
+  private void runClaimBlindCheck(boolean programMaterialMenu) throws Exception {
+    var run = new AnalysisRunId("analysis-run:" + "4".repeat(64));
+    var store = new PrivateModelJobResultStore(journal, run, "ontology-refinement");
+    var prior = store.bindOntologyReadingBudget("a".repeat(64), List.of("b".repeat(64)), 4, 1);
+    var grant = N.objectNode().put("schemaVersion", "ontology-authorized-reading-campaign").put("authorizationId", "c".repeat(64))
+        .put("journalRootSha256", OntologyPublicationSupport.sha256Hex(journal.toRealPath().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+        .put("sourceBasisSha256", prior.sourceBasisSha256()).put("priorCohortId", prior.cohortId())
+        .put("priorSnapshotSha256", OntologyPublicationSupport.sha256Hex(JSON.encodeCanonical(store.ontologyReadingBudget(prior)).copyToByteArray()))
+        .put("maxNewStarts", 4).put("maxConcurrency", 1);
+    grant.putArray("entryIds").add("b".repeat(64));
+    var shared = store.bindAuthorizedReadingCampaign(prior, grant);
+    var calls = new AtomicInteger();
+    var sent = new java.util.ArrayList<ObjectNode>();
+    var kinds = new java.util.ArrayList<String>();
+    StructuredModelProvider provider = new StructuredModelProvider() {
+      public StructuredModelResponse generate(StructuredModelRequest request) { throw new AssertionError("raw observer required"); }
+      public StructuredModelResponse generate(StructuredModelRequest request, Consumer<StructuredModelRawCapture> observer) {
+        ObjectNode input = (ObjectNode) JSON.parseStrictJson(request.untrustedInputJson());
+        sent.add(input); kinds.add(request.taskKind()); int n = calls.incrementAndGet();
+        assertThat(input.has("actualProposal")).isFalse(); assertThat(input.has("atoms")).isFalse();
+        assertThat(input.toString()).doesNotContain("READ_ONLY_SECRET");
+        ObjectNode answer = N.objectNode().put("schemaVersion", programMaterialMenu
+            ? "ontology-existing-claim-with-program-material-menu-response" : "ontology-existing-claim-response")
+            .put("taskRef", request.taskId());
+        ObjectNode claimAnswer = answer.putObject("questionAnswers").putObject("question:one")
+            .put("conclusion", n == 1 ? "SUPPORTED" : "CONTRADICTED")
+            .put("reason", n == 1 ? "READ_ONLY_SECRET" : "Independent contradictory judgment");
+        if (programMaterialMenu) {
+          claimAnswer.putArray("materialRequests"); claimAnswer.putArray("businessUnknowns");
+        } else claimAnswer.putArray("limitations");
+        var raw = JSON.encodeCanonical(answer); observer.accept(StructuredModelRawCapture.fromActual(raw));
+        return new StructuredModelResponse(raw, new ModelRuntimeIdentityV1("scripted", "luna", "low", "read-only"));
+      }
+    };
+    var refiner = new OntologyBusinessRefiner(provider, new BoundedModelJobExecutor(1, Map.of("ontology-refinement", 1)), store);
+    var goal = programMaterialMenu
+        ? OntologyProgramLocatedEvidenceTest.programMaterialMenuGoal() : OntologyProgramLocatedEvidenceTest.goal();
+    var goals = N.arrayNode().add(goal);
+    var result = new OntologyRecordCorrectionLoop(store).executeScopedLive(run,
+        new OntologyRefinementInput.Scope("selected", List.of("task:one")), new OntologyRefinementInput.Budget("bounded", 4, 1, 0), shared, refiner, goals, 4);
+    assertThat(calls).hasValue(2); assertThat(result.at("/sessions/0/readings")).hasSize(2);
+    assertThat(kinds).containsExactly("ONTOLOGY_SCOPED_READ", "ONTOLOGY_SCOPED_CHECK");
+    var left = sent.get(0).deepCopy(); var right = sent.get(1).deepCopy(); left.remove("taskRef"); right.remove("taskRef");
+    assertThat(left).isEqualTo(right);
+    assertThat(OntologyRecordCorrectionLoop.reopenScopedLiveSessions(store, run, goals, result, shared, 4)).isEqualTo(result.path("sessions"));
+    var restored = new OntologyRecordCorrectionLoop(store).restoreCompletedNativeReviewBatch(run,
+        new OntologyRefinementInput.Scope("selected", List.of("task:one")), new OntologyRefinementInput.Budget("bounded", 4, 1, 0), shared, goals, 4);
+    assertThat(restored.path("newModelStarts").asInt()).isZero(); assertThat(calls).hasValue(2);
+    ArrayNode observations = OntologyRecordCorrectionLoop.reopenScopedLiveObservations(store, run, goals, result, shared, 4);
+    assertThat(observations.at("/0/questions/0/questionRef").asText()).isEqualTo("question:one");
+    assertThat(observations.at("/0/taskWitnesses")).hasSize(2);
+    String checkTask = result.path("tasks").get(1).asText();
+    Path savedFile = journal.resolve("model-jobs").resolve("4".repeat(64)).resolve("ontology-refinement").resolve(checkTask).resolve("ontology-outcome.json");
+    byte[] before = Files.readAllBytes(savedFile);
+    ObjectNode changed = (ObjectNode) JSON.parseCanonical(ImmutableBytes.copyOf(before));
+    ((ObjectNode) changed.at("/metadata/sourceMap")).put("forgedPrivateWitness", true);
+    try {
+      Files.write(savedFile, JSON.encodeCanonical(changed).copyToByteArray());
+      assertThatThrownBy(() -> OntologyRecordCorrectionLoop.reopenScopedLiveSessions(store, run, goals, result, shared, 4))
+          .isInstanceOf(IllegalArgumentException.class);
+    } finally { Files.write(savedFile, before); }
+    Path rawFile = savedFile.resolveSibling("ontology-raw.json"), unavailable = rawFile.resolveSibling("held-raw-for-test.json");
+    Files.move(rawFile, unavailable);
+    try {
+      assertThatThrownBy(() -> OntologyRecordCorrectionLoop.reopenScopedLiveSessions(store, run, goals, result, shared, 4))
+          .isInstanceOf(IllegalArgumentException.class);
+    } finally { Files.move(unavailable, rawFile); }
+    for (String changedField : List.of("sourceBasis", "current-value", "contract")) {
+      ArrayNode drift = goals.deepCopy(); ObjectNode changedGoal = (ObjectNode) drift.get(0);
+      if (changedField.equals("sourceBasis")) ((ObjectNode) changedGoal.path("input")).put("sourceBasis", "another-basis");
+      else if (changedField.equals("current-value")) ((ObjectNode) changedGoal.at("/input/records/0/value")).put("meaning", "another current value");
+      else ((ObjectNode) changedGoal.path("sourceMap")).remove("nativeMemberReviewContract");
+      assertThatThrownBy(() -> OntologyRecordCorrectionLoop.reopenScopedLiveSessions(store, run, drift, result, shared, 4))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    var wrongStore = new PrivateModelJobResultStore(Files.createDirectory(journal.resolve("wrong-store")), run, "ontology-refinement");
+    assertThatThrownBy(() -> OntologyRecordCorrectionLoop.reopenScopedLiveSessions(wrongStore, run, goals, result, shared, 4))
+        .isInstanceOf(IllegalStateException.class).hasMessage("ONTOLOGY_READING_BUDGET_ROOT_MISMATCH");
+    var wrongOwner = new PrivateModelJobResultStore(journal, new AnalysisRunId("analysis-run:" + "5".repeat(64)), "ontology-refinement");
+    assertThatThrownBy(() -> OntologyRecordCorrectionLoop.reopenScopedLiveSessions(wrongOwner, run, goals, result, shared, 4))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(calls).hasValue(2);
+  }
+
   @Test void originIdentityUsesTheExistingPolicyAlgorithm() throws Exception {
     ObjectNode original = N.objectNode().put("key", "old-record").put("meaning", "old claim");
     String expected = OntologyRecordCorrectionPolicy.identity("basis", "old-task", "properties", null,

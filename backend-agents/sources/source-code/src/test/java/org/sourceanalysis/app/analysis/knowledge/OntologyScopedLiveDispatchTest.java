@@ -69,6 +69,25 @@ class OntologyScopedLiveDispatchTest {
     assertThat(store.ontologyReadingBudget(shared).path("observedStarts").asInt()).isEqualTo(1);
   }
 
+  @Test void normalSpeedScopedReadRetainsActualIdentityAndRejectsMixedFlags() throws Exception {
+    var calls=new AtomicInteger();
+    var store=new PrivateModelJobResultStore(journal,new AnalysisRunId("analysis-run:"+"f".repeat(64)),"ontology-refinement");
+    var shared=store.bindOntologyReadingBudget("b".repeat(64),List.of("c".repeat(64)),10,1);
+    var before=prepared();var map=before.sourceMap();
+    ((ObjectNode)map.at("/scopedReadingTask/modelConfiguration")).put("serviceTier","default").put("fastMode",false);
+    var read=new OntologyRefinementInput.PreparedRead(before.request(),before.input(),before.schema(),map,before.presentedUtf8Bytes());
+    var refiner=new OntologyBusinessRefiner(provider(calls,false),new BoundedModelJobExecutor(1,Map.of("ontology-refinement",1)),store);
+    var result=invoke(refiner,read,shared).get(0).toJson();
+    assertThat(calls).hasValue(1);
+    assertThat(result.at("/metadata/modelConfiguration/serviceTier").asText()).isEqualTo("default");
+    assertThat(result.at("/metadata/modelConfiguration/fastMode").asBoolean()).isFalse();
+    var mixed=read.sourceMap();
+    ((ObjectNode)mixed.at("/scopedReadingTask/modelConfiguration")).put("serviceTier","fast");
+    var bad=new OntologyRefinementInput.PreparedRead(read.request(),read.input(),read.schema(),mixed,read.presentedUtf8Bytes());
+    assertThatThrownBy(()->invoke(refiner,bad,shared)).isInstanceOf(Exception.class);
+    assertThat(calls).hasValue(1);
+  }
+
   private static StructuredModelProvider provider(AtomicInteger calls, boolean malformed) {
     return new StructuredModelProvider() {
       public StructuredModelResponse generate(StructuredModelRequest r) { throw new AssertionError("raw capture required"); }
@@ -80,6 +99,39 @@ class OntologyScopedLiveDispatchTest {
         return new StructuredModelResponse(raw, new ModelRuntimeIdentityV1("scripted", "luna", "low", "read-only"));
       }
     };
+  }
+
+  @Test void knownCapacityRejectionKeepsSpentSlotButReleasesConcurrency() throws Exception {
+    var store = new PrivateModelJobResultStore(journal,
+        new AnalysisRunId("analysis-run:" + "8".repeat(64)), "ontology-refinement");
+    var shared = store.bindOntologyReadingBudget("b".repeat(64), List.of("c".repeat(64)), 10, 1);
+    StructuredModelProvider provider = request -> {
+      throw new StructuredModelProviderFailure("INPUT_CAPACITY_EXCEEDED", false, false);
+    };
+    var refiner = new OntologyBusinessRefiner(provider,
+        new BoundedModelJobExecutor(1, Map.of("ontology-refinement", 1)), store);
+    var result = invoke(refiner, prepared(), shared).get(0).toJson();
+    assertThat(result.at("/metadata/requestStarted").asBoolean()).isFalse();
+    assertThat(result.at("/metadata/requestEnded").asBoolean()).isFalse();
+    assertThat(store.ontologyReadingBudget(shared).path("reservedStarts").asInt()).isEqualTo(1);
+    assertThat(store.ontologyReadingBudget(shared).path("observedStarts").asInt()).isZero();
+    assertThat(store.ontologyReadingBudget(shared).path("inFlight").asInt()).isZero();
+    // Capacity is also checked by the real Store rather than inferred from the displayed count.
+    store.reserveOntologyReadingStart(shared, "d".repeat(64), "e".repeat(64));
+    assertThat(store.ontologyReadingBudget(shared).path("reservedStarts").asInt()).isEqualTo(2);
+  }
+
+  @Test void genericUnknownWithoutAStartObservationDoesNotReleaseConcurrency() throws Exception {
+    var store = new PrivateModelJobResultStore(journal,
+        new AnalysisRunId("analysis-run:" + "9".repeat(64)), "ontology-refinement");
+    var shared = store.bindOntologyReadingBudget("b".repeat(64), List.of("c".repeat(64)), 10, 1);
+    StructuredModelProvider provider = request -> { throw new StructuredModelProviderFailure("UNKNOWN", false, false); };
+    var refiner = new OntologyBusinessRefiner(provider,
+        new BoundedModelJobExecutor(1, Map.of("ontology-refinement", 1)), store);
+    invoke(refiner, prepared(), shared);
+    assertThat(store.ontologyReadingBudget(shared).path("inFlight").asInt()).isEqualTo(1);
+    assertThatThrownBy(() -> store.reserveOntologyReadingStart(shared, "d".repeat(64), "e".repeat(64)))
+        .hasMessageContaining("ONTOLOGY_READING_CONCURRENCY_EXHAUSTED");
   }
 
   private static OntologyRefinementInput.PreparedRead prepared() {

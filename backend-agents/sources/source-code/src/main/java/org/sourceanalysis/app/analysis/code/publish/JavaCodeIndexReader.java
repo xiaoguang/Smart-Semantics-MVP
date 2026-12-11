@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -91,173 +94,151 @@ public final class JavaCodeIndexReader {
   }
 
   private JavaCodeIndex parse(ImmutableBytes bytes, String schemaVersion) {
-    List<Line> lines = lines(bytes, schemaVersion);
-    Line engineLine = only(lines, "ENGINE");
-    ObjectNode engine = engineLine.payload();
-    requireFields(
-        engine,
-        Set.of(
-            "descriptor",
-            "snapshotId",
-            "snapshotRef",
-            "files",
-            "annotations",
-            "fields",
-            "technicalEnhancements"));
-    EngineDescriptor descriptor = convert(engine.get("descriptor"), EngineDescriptor.class);
-    String snapshotId = text(engine, "snapshotId");
-    ArtifactReference snapshotRef = convert(engine.get("snapshotRef"), ArtifactReference.class);
-    List<String> files = strings(engine.get("files"));
-    List<JavaDeclarationCatalog.AnnotationView> annotations =
-        convertList(engine.get("annotations"), JavaDeclarationCatalog.AnnotationView.class);
-    List<JavaDeclarationCatalog.FieldDeclarationView> fields =
-        convertList(engine.get("fields"), JavaDeclarationCatalog.FieldDeclarationView.class);
-    EntryCodeContext.TechnicalEnhancements enhancements =
-        convert(engine.get("technicalEnhancements"), EntryCodeContext.TechnicalEnhancements.class);
-
-    List<JavaDeclarationCatalog.TypeDeclaration> types =
-        lines.stream()
-            .filter(value -> "TYPE".equals(value.type()))
-            .map(value -> convert(value.payload(), JavaDeclarationCatalog.TypeDeclaration.class))
-            .toList();
+    List<JavaDeclarationCatalog.TypeDeclaration> types = new ArrayList<>();
     Map<String, MethodRecord> methods = new LinkedHashMap<>();
-    for (Line line : lines) {
-      if (!"METHOD".equals(line.type())) continue;
-      requireFields(line.payload(), Set.of("declaration", "code"));
-      JavaDeclarationCatalog.MethodDeclarationView declaration =
-          line.payload().get("declaration").isNull()
-              ? null
-              : convert(
-                  line.payload().get("declaration"),
-                  JavaDeclarationCatalog.MethodDeclarationView.class);
-      EntryCodeContext.MethodCode code =
-          line.payload().get("code").isNull()
-              ? null
-              : convert(line.payload().get("code"), EntryCodeContext.MethodCode.class);
-      if ((declaration == null && code == null)
-          || (declaration != null && !line.key().equals(declaration.methodKey()))
-          || (code != null && !line.key().equals(code.methodKey()))
-          || methods.put(line.key(), new MethodRecord(declaration, code)) != null) {
-        throw invalid();
+    Map<EntryCallKey, EntryCodeContext.CallSite> calls = new HashMap<>();
+    Map<EntryCodeContext.CallSite, EntryCodeContext.CallSite> sharedCalls = new HashMap<>();
+    Map<String, CallSourceSyntax> syntaxByPhysicalCallKey = new HashMap<>();
+    Map<String, String> diagnostics = new LinkedHashMap<>();
+    List<Membership> memberships = new ArrayList<>();
+    Set<String> identities = new HashSet<>();
+    EngineRecord engine = null;
+
+    try (var stream = new BufferedInputStream(bytes.openStream())) {
+      ByteArrayOutputStream row = new ByteArrayOutputStream();
+      boolean sawRow = false;
+      byte[] chunk = new byte[8192];
+      int count;
+      while ((count = stream.read(chunk)) != -1) {
+        int start = 0;
+        for (int position = 0; position < count; position++) {
+          if (chunk[position] != '\n') continue;
+          row.write(chunk, start, position - start);
+          start = position + 1;
+          sawRow = true;
+          // Match the previous UTF-8 String decoding and canonical line check, including its
+          // treatment of malformed UTF-8, without retaining the complete file or its line trees.
+          String text = new String(row.toByteArray(), StandardCharsets.UTF_8);
+          row.reset();
+          if (text.isBlank()) throw invalid();
+          JsonNode parsed = json.parseCanonical(ImmutableBytes.copyOf(text.getBytes(StandardCharsets.UTF_8)));
+          if (!(parsed instanceof ObjectNode line)) throw invalid();
+          requireFields(line, Set.of("schemaVersion", "recordType", "key", "payload"));
+          String type = text(line, "recordType");
+          String key = text(line, "key");
+          if (!schemaVersion.equals(text(line, "schemaVersion"))
+              || !RECORD_TYPES.contains(type)
+              || !(line.get("payload") instanceof ObjectNode payload)
+              || !identities.add(type + "\u0000" + key)) {
+            throw invalid();
+          }
+          switch (type) {
+            case "ENGINE" -> {
+              if (engine != null) throw invalid();
+              requireFields(payload, Set.of("descriptor", "snapshotId", "snapshotRef", "files",
+                  "annotations", "fields", "technicalEnhancements"));
+              engine = new EngineRecord(
+                  convert(payload.get("descriptor"), EngineDescriptor.class),
+                  text(payload, "snapshotId"),
+                  convert(payload.get("snapshotRef"), ArtifactReference.class),
+                  strings(payload.get("files")),
+                  convertList(payload.get("annotations"), JavaDeclarationCatalog.AnnotationView.class),
+                  convertList(payload.get("fields"), JavaDeclarationCatalog.FieldDeclarationView.class),
+                  convert(payload.get("technicalEnhancements"), EntryCodeContext.TechnicalEnhancements.class));
+            }
+            case "TYPE" -> types.add(convert(payload, JavaDeclarationCatalog.TypeDeclaration.class));
+            case "METHOD" -> {
+              requireFields(payload, Set.of("declaration", "code"));
+              JavaDeclarationCatalog.MethodDeclarationView declaration =
+                  payload.get("declaration").isNull() ? null
+                      : convert(payload.get("declaration"), JavaDeclarationCatalog.MethodDeclarationView.class);
+              EntryCodeContext.MethodCode code = payload.get("code").isNull() ? null
+                  : convert(payload.get("code"), EntryCodeContext.MethodCode.class);
+              if ((declaration == null && code == null)
+                  || (declaration != null && !key.equals(declaration.methodKey()))
+                  || (code != null && !key.equals(code.methodKey()))
+                  || methods.put(key, new MethodRecord(declaration, code)) != null) throw invalid();
+            }
+            case "CALL" -> {
+              requireFields(payload, Set.of("entryId", "call"));
+              String entryId = text(payload, "entryId");
+              if (!(payload.get("call") instanceof ObjectNode callWire)
+                  || !validCallWireForSchema(callWire, schemaVersion)) throw invalid();
+              EntryCodeContext.CallSite call = convert(callWire, EntryCodeContext.CallSite.class);
+              EntryCallKey owner = new EntryCallKey(entryId, call.callKey());
+              if (!key.equals(entryCallKey(entryId, call.callKey()))
+                  || !validCallForSchema(call, schemaVersion)
+                  || calls.containsKey(owner)
+                  || !samePhysicalCall(syntaxByPhysicalCallKey, call.callKey(), CallSourceSyntax.from(call))) {
+                throw invalid();
+              }
+              EntryCodeContext.CallSite prior = sharedCalls.putIfAbsent(call, call);
+              calls.put(owner, prior == null ? call : prior);
+            }
+            case "DIAGNOSTIC" -> {
+              requireFields(payload, Set.of("path", "detail"));
+              String path = text(payload, "path");
+              if (!key.equals(path) || diagnostics.put(path, text(payload, "detail")) != null) throw invalid();
+            }
+            case "ENTRY_MEMBERSHIP" -> {
+              requireFields(payload, Set.of("seed", "collectionStatus", "reason", "methodKeys",
+                  "callKeys", "supportingSources", "limitations"));
+              EntrySeed seed = convert(payload.get("seed"), EntrySeed.class);
+              if (!key.equals(seed.entryId())) throw invalid();
+              String status = text(payload, "collectionStatus");
+              List<String> methodKeys = strings(payload.get("methodKeys"));
+              List<String> callKeys = strings(payload.get("callKeys"));
+              if ("NOT_COLLECTED".equals(status)) {
+                if (!methodKeys.isEmpty() || !callKeys.isEmpty()
+                    || !array(payload.get("supportingSources")).isEmpty()
+                    || !array(payload.get("limitations")).isEmpty()) throw invalid();
+                memberships.add(new Membership(seed, text(payload, "reason"), methodKeys, callKeys,
+                    List.of(), List.of()));
+              } else if ("COLLECTED".equals(status) && payload.get("reason").isNull()) {
+                if (new HashSet<>(callKeys).size() != callKeys.size()) throw invalid();
+                memberships.add(new Membership(seed, null, methodKeys, callKeys,
+                    convertList(payload.get("supportingSources"), EntryCodeContext.SupportingSource.class),
+                    convertList(payload.get("limitations"), EntryCodeContext.Limitation.class)));
+              } else throw invalid();
+            }
+            default -> throw invalid();
+          }
+        }
+        row.write(chunk, start, count - start);
       }
+      if (!sawRow || row.size() != 0) throw invalid();
+    } catch (IOException failure) {
+      throw invalid();
     }
+
+    if (engine == null) throw invalid();
     List<JavaDeclarationCatalog.MethodDeclarationView> declarations =
         methods.values().stream().map(MethodRecord::declaration).filter(Objects::nonNull).toList();
-    Map<EntryCallKey, EntryCodeContext.CallSite> calls = new HashMap<>();
-    Map<String, CallSourceSyntax> syntaxByPhysicalCallKey = new HashMap<>();
-    for (Line line : lines) {
-      if (!"CALL".equals(line.type())) continue;
-      requireFields(line.payload(), Set.of("entryId", "call"));
-      String entryId = text(line.payload(), "entryId");
-      JsonNode callNode = line.payload().get("call");
-      if (!(callNode instanceof ObjectNode callWire)
-          || !validCallWireForSchema(callWire, schemaVersion)) {
-        throw invalid();
-      }
-      EntryCodeContext.CallSite call = convert(callWire, EntryCodeContext.CallSite.class);
-      EntryCallKey owner = new EntryCallKey(entryId, call.callKey());
-      CallSourceSyntax syntax = CallSourceSyntax.from(call);
-      if (!line.key().equals(entryCallKey(entryId, call.callKey()))
-          || !validCallForSchema(call, schemaVersion)
-          || calls.put(owner, call) != null
-          || !samePhysicalCall(syntaxByPhysicalCallKey, call.callKey(), syntax)) {
-        throw invalid();
-      }
-    }
-    Map<String, String> diagnostics = new LinkedHashMap<>();
-    for (Line line : lines) {
-      if (!"DIAGNOSTIC".equals(line.type())) continue;
-      requireFields(line.payload(), Set.of("path", "detail"));
-      String path = text(line.payload(), "path");
-      if (!line.key().equals(path)
-          || diagnostics.put(path, text(line.payload(), "detail")) != null) {
-        throw invalid();
-      }
-    }
-    JavaDeclarationCatalog catalog =
-        new JavaDeclarationCatalog(
-            snapshotId, files, types, declarations, annotations, fields, diagnostics);
+    JavaDeclarationCatalog catalog = new JavaDeclarationCatalog(
+        engine.snapshotId(), engine.files(), types, declarations, engine.annotations(), engine.fields(), diagnostics);
     List<JavaCodeIndex.EntryCollection> entries = new ArrayList<>();
     Set<EntryCallKey> referencedCalls = new HashSet<>();
-    for (Line line : lines) {
-      if (!"ENTRY_MEMBERSHIP".equals(line.type())) continue;
-      ObjectNode membership = line.payload();
-      requireFields(
-          membership,
-          Set.of(
-              "seed",
-              "collectionStatus",
-              "reason",
-              "methodKeys",
-              "callKeys",
-              "supportingSources",
-              "limitations"));
-      EntrySeed seed = convert(membership.get("seed"), EntrySeed.class);
-      if (!line.key().equals(seed.entryId())) throw invalid();
-      String status = text(membership, "collectionStatus");
-      if ("NOT_COLLECTED".equals(status)) {
-        if (!strings(membership.get("methodKeys")).isEmpty()
-            || !strings(membership.get("callKeys")).isEmpty()
-            || !array(membership.get("supportingSources")).isEmpty()
-            || !array(membership.get("limitations")).isEmpty()) {
-          throw invalid();
-        }
-        entries.add(JavaCodeIndex.EntryCollection.notCollected(seed, text(membership, "reason")));
-      } else if ("COLLECTED".equals(status) && membership.get("reason").isNull()) {
-        List<EntryCodeContext.MethodCode> entryMethods =
-            strings(membership.get("methodKeys")).stream()
-                .map(key -> requiredCode(methods, key))
-                .toList();
-        List<String> callKeys = strings(membership.get("callKeys"));
-        if (new HashSet<>(callKeys).size() != callKeys.size()) throw invalid();
-        List<EntryCodeContext.CallSite> entryCalls =
-            callKeys.stream().map(key -> requiredCall(calls, seed.entryId(), key)).toList();
-        callKeys.forEach(
-            key -> {
-              if (!referencedCalls.add(new EntryCallKey(seed.entryId(), key))) throw invalid();
-            });
-        EntryCodeContext context =
-            new EntryCodeContext(
-                EntryCodeContext.SCHEMA_VERSION,
-                seed.entryId(),
-                seed.methodKey(),
-                entryMethods,
-                entryCalls,
-                convertList(
-                    membership.get("supportingSources"), EntryCodeContext.SupportingSource.class),
-                convertList(membership.get("limitations"), EntryCodeContext.Limitation.class),
-                enhancements);
-        entries.add(JavaCodeIndex.EntryCollection.collected(seed, context));
+    for (Membership membership : memberships) {
+      EntrySeed seed = membership.seed();
+      if (membership.reason() != null) {
+        entries.add(JavaCodeIndex.EntryCollection.notCollected(seed, membership.reason()));
       } else {
-        throw invalid();
+        List<EntryCodeContext.MethodCode> entryMethods = membership.methodKeys().stream()
+            .map(key -> requiredCode(methods, key)).toList();
+        List<EntryCodeContext.CallSite> entryCalls = membership.callKeys().stream()
+            .map(key -> requiredCall(calls, seed.entryId(), key)).toList();
+        membership.callKeys().forEach(key -> {
+          if (!referencedCalls.add(new EntryCallKey(seed.entryId(), key))) throw invalid();
+        });
+        EntryCodeContext context = new EntryCodeContext(
+            EntryCodeContext.SCHEMA_VERSION, seed.entryId(), seed.methodKey(), entryMethods, entryCalls,
+            membership.supportingSources(), membership.limitations(), engine.enhancements());
+        entries.add(JavaCodeIndex.EntryCollection.collected(seed, context));
       }
     }
     if (!calls.keySet().equals(referencedCalls)) throw invalid();
-    return new JavaCodeIndex(descriptor, snapshotId, snapshotRef, catalog, entries, enhancements);
-  }
-
-  private List<Line> lines(ImmutableBytes bytes, String schemaVersion) {
-    String content = new String(bytes.copyToByteArray(), StandardCharsets.UTF_8);
-    if (content.isEmpty() || !content.endsWith("\n")) throw invalid();
-    List<Line> result = new ArrayList<>();
-    Set<String> identities = new HashSet<>();
-    for (String text : content.substring(0, content.length() - 1).split("\\n", -1)) {
-      if (text.isBlank()) throw invalid();
-      JsonNode parsed =
-          json.parseCanonical(ImmutableBytes.copyOf(text.getBytes(StandardCharsets.UTF_8)));
-      if (!(parsed instanceof ObjectNode line)) throw invalid();
-      requireFields(line, Set.of("schemaVersion", "recordType", "key", "payload"));
-      String type = text(line, "recordType");
-      String key = text(line, "key");
-      if (!schemaVersion.equals(text(line, "schemaVersion"))
-          || !RECORD_TYPES.contains(type)
-          || !(line.get("payload") instanceof ObjectNode payload)
-          || !identities.add(type + "\u0000" + key)) {
-        throw invalid();
-      }
-      result.add(new Line(type, key, payload));
-    }
-    return List.copyOf(result);
+    return new JavaCodeIndex(engine.descriptor(), engine.snapshotId(), engine.snapshotRef(),
+        catalog, entries, engine.enhancements());
   }
 
   private static EntryCodeContext.MethodCode requiredCode(
@@ -354,12 +335,6 @@ public final class JavaCodeIndexReader {
     return result.array();
   }
 
-  private static Line only(List<Line> lines, String type) {
-    List<Line> matches = lines.stream().filter(value -> type.equals(value.type())).toList();
-    if (matches.size() != 1) throw invalid();
-    return matches.get(0);
-  }
-
   private static void requireFields(ObjectNode node, Set<String> expected) {
     Set<String> actual = new HashSet<>();
     node.fieldNames().forEachRemaining(actual::add);
@@ -404,7 +379,16 @@ public final class JavaCodeIndexReader {
     return new IllegalArgumentException("JAVA_CODE_INDEX_INVALID");
   }
 
-  private record Line(String type, String key, ObjectNode payload) {}
+  private record EngineRecord(
+      EngineDescriptor descriptor, String snapshotId, ArtifactReference snapshotRef, List<String> files,
+      List<JavaDeclarationCatalog.AnnotationView> annotations,
+      List<JavaDeclarationCatalog.FieldDeclarationView> fields,
+      EntryCodeContext.TechnicalEnhancements enhancements) {}
+
+  private record Membership(
+      EntrySeed seed, String reason, List<String> methodKeys, List<String> callKeys,
+      List<EntryCodeContext.SupportingSource> supportingSources,
+      List<EntryCodeContext.Limitation> limitations) {}
 
   private record EntryCallKey(String entryId, String physicalCallKey) {}
 

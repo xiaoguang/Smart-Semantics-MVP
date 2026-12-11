@@ -1,20 +1,18 @@
 # 逐用途本体识别：正式响应与消费者合同
 
-状态：四kind合同、校验、保存及有限正式消费者已接入；后继第二层及显式记录纠正另按准确版本消费。Schema精简、uniqueItems/not形状与B分支等价整理已有直接检查及四kind/R变体实际运输证据，旧失败仍保留。运输、有限语义和全395准入分别判断，不据合法Schema或完整回答称语义全通过。历史147KB、离线48—51KB和各批次计数各归其收据，不作当前系统上限。本页替代旧source-first response-v3/v4/v5活跃职责；字段及版本由主设计§5和补读合同拥有。
+当前目标：程序组织真实证据、驱动有界阅读，检查JSON与字段基本类型、实际引用、准确来源、权限和预算；模型识别本体、关系及条件、指标、维度、规则及其作用范围。结果可以为空、未知、矛盾或错误，按原样保存。程序不预先规定业务对象、公式、角色或数量，也不以第二轮同意保证正确。
 
-当前新scoped R/B已支持逐关系多具体端点；旧唯一CURRENT分支严格按旧合同读取。第二层合同由[业务视图推导](business-view-derivation.md)拥有：新增独立的refinement material／response-v2及refinement-v2提示资源，允许单据／明细分类、可空父引用、独立引用／推进方向、有序字段连接及操作范围条件。已有12项直接检查覆盖Java装配后的真实scripted Provider请求、私有保存、固定槽及typed引用；CLI非零阅读仍选择v1，新的v13／plan-v5仅接零阅读派生，不冒称v2新回答的CLI贯通。这也不表示旧v1原答已升级或新模型语义已通过。无效的明细父引用／关系对象引用只隔离相应结构记录；根JSON或根Schema失败仍保原答并拒绝结构成功。只屏蔽错误meaning、保原formula与状态由另外的已审派生决定承担，不任意改写模型回答。实际H/E正式回放状态见迁移计划，不以旧fixture或内部Schema测试代替。
+本轮仅清理设计，未修改生产代码、提示资源、Schema、原答、冻结摘要或运行状态。四kind及其历次版本的真实执行、保存、读取事实仍按下文各自收据保留；旧语义门尚在代码中的部分列为“旧实现待移除”。旧合同只用于原产物的只读认证，新生成在获准实施后使用简化合同，不运行旧语义规则。
 
 ## 1. 共同规则、证据和身份
 
 ### 1.1 模型回答与程序结果分开
 
-当前有限续跑R使用`task.correctionPolicy=REPORT_ONLY`，旧结果只提交有精确目标和证据的问题报告；B使用仅限本kind的`DEFERRED_TO_DIAGNOSTICS`，纠错提案数组为空，五量族、指标、条件和状态职责保留，历史诊断不改；`suggestedAction=REPORT_ONLY`且`replacement=null`，不生成替换／撤回提案。未声明策略的旧输入继续FULL_REVISION，未知策略拒绝；旧Schema严格读取不变。这是为解除已实证的修订合同发送阻断而收敛任务义务，不是无损压缩；完整替换能力不据此验收通过，P10不把报告自动升级替换。准确对照和范围见[阅读补充](nonfatal-reading-continuation.md#当前续跑的修订职责收敛)。
+响应保留本任务身份、实际识别记录、模型说明和未知。通用本体、关系、指标、维度、规则字段可以保留，数组可空；关系可有多条、各有不同角色和条件。程序只核字段类型及声明引用是否确实存在于获准材料/回答中，不要求必须识别为某类实体、填满十类、完成固定业务阶段或给出规定公式。模型的分类、归属、口径、完整性和支持性判断是意见，不能成为保证正确的自动业务门。
 
-用户已明确：引文、计算和局部引用错误不应停止其他本体识别。[非致命阅读补充](nonfatal-reading-continuation.md)的有限装配、Schema及验证消费者已接通；R/B读取明确登记的真实候选不改变原LOCAL，不提高`validReferenceCatalog`，P06引用隔离和P10准入继续生效。原答与诊断可查看。旧v1唯一CURRENT门继续严格保留；新R/B v2的多主体准备、校验和有限目录消费已过直接检查。R-only真实L前置→R派发→v4发布→fresh Reader、真实容量阻断发布及逐R可用LOCAL前置核验均通过直接检查，原两项Important的有限独审已关闭；B的scoped Runtime、R任务级公开查询及实际四kind执行现已接通并有有限保存／fresh Reader检查；本轮93 LOCAL和302 CATALOG也已真实执行，不能将这些工程事实等同于关系和指标已正确。不能因正式图为空否认已有候选，也不能把候选阅读当语义接受。
+程序结果保存准确请求/回答身份、raw、最简单结构检查、实际引用和来源定位结果，以及模型阅读/第二轮意见；不让模型填写程序PASS。JSON或引用失败按真实范围报告，原答和独立可读内容仍保留。业务错答不自动引发补文、重写或更多调用。
 
-模型响应共同包含 taskRef（const）、kind（const）、本kind记录、unknowns、scopeAssessment。scopeAssessment只声明本次阅读范围及缺口，没有“自报COMPLETE即可准入”的含义。extra keys拒绝，所有输入固定键恰一回应；未决必须有原因，不用GENERAL补缺项。
-
-程序结果额外包含 responseSchema、requestFingerprint、rawCapture、schemaValidation、recordDiagnostics、validReferenceCatalog、isolatedRecords、completeness、derivedOntology、semanticReview、admission。这些由消费者产生，不让模型填写PASS或自创源身份。
+**历史只读认证。** 已有R的`REPORT_ONLY`、B的`DEFERRED_TO_DIAGNOSTICS`、旧`FULL_REVISION`及四kind固定字段按原冻结读取。旧93 LOCAL、302 CATALOG及有限R/B发布/fresh Reader是已有工程事实，不表示业务识别正确，也不使旧回答升级为新合同。旧有效目录、候选、隔离及准入状态保留其原含义；它们不再作为新一轮可读材料的业务资格门。
 
 ### 1.2 一份必要证据结构
 
@@ -35,7 +33,7 @@
 | MeasureRef、MetricRef及其他RecordRef | 程序，实际结果的task/category/path | 目录连接及修订，不用中文名作键 |
 | PriorRef | 程序，原task/category/path与原答摘要 | 原记录核对；不同任务同localId仍不同 |
 
-Schema的允许引用目录只来自实际前置中的有效记录。原答全文和无效项仍可见诊断，不能因全文中有这个编号就进入可选目录。引用类型不能互填。
+当前引用目录按真实存在、任务范围、来源与权限登记；未核或曾被旧语义门隔离的实际记录可供阅读，并保留原状态。不存在的地址和错类型引用仍报告。历史`validReferenceCatalog`的旧准入范围只用于认证旧产物，不以它排除新阅读中的真实原答。
 
 ## 2. LOCAL：独立业务用途与具体实体
 
@@ -43,68 +41,35 @@ Schema的允许引用目录只来自实际前置中的有效记录。原答全�
 
 输入一个真实用途，完整相关页面／事件／请求／后端原文、类型参数、来源选择位置和原连接状态。无历史目标实体。响应 ontology 含十类数组：entities、identities、properties、relations、actions、rules、processes、dimensions、measures、metrics；另有 sourceObservations、categoryDisposition、unknowns。
 
-每类categoryDisposition固定回应 PROVIDED／NOT_FOUND／UNRESOLVED，说明原因；空不是“代码中不存在”。业务实体记录：
+当前只记录模型实际识别出的实体及其说明、条件、来源和声明的联系。身份、属性、动作等可以关联实际实体，也可以明确未知；程序检查这些引用存在，不以某个标签决定实体是否足够“具体”。没有对象、多个主体、通用解释或未识别均保存，不按名称挑一个作为正确答案。
 
-| 字段 | 解释 |
-| --- | --- |
-| businessName、meaning、responsibility | 是什么、处理什么业务；不是仅“某页面对应一张表” |
-| role | CURRENT／DETAIL／PARTICIPANT／GENERAL；CURRENT须具体业务含义，不能以通用技术记录替代 |
-| modelingKind | BUSINESS_ENTITY／SUBTYPE／BUSINESS_ROLE／GENERAL_SUPPORT；业务角色需独立依据，位置角色不是新实体 |
-| discriminator | 原文类型值、页面条件、实际职责及适用范围；不凭状态变化拆实体 |
-| instanceLocator | 内部ID／业务编号／组合条件及已知范围；唯一性未知允许 |
-| behavior、evidence、limitations | 实例如何被查询、引用、处理；连续原文及边界 |
+**历史只读认证／旧实现待移除。** 原LOCAL包含十类数组、`categoryDisposition`、逐`selectionKey`的`sourceObservations`及`role/modelingKind`等字段；旧`CURRENT`、`BUSINESS_ENTITY/SUBTYPE`限制及GENERAL排除曾控制R/B端点。旧v1唯一CURRENT分派与新v2多主体准备/有限消费事实保持，但两者的分类资格门都不再是新生成目标。旧字段由原Schema读取，新模型不为取得资格强填这些标签。
 
-sourceObservations按本用途输入selectionKey恰一回应：选择的业务类型线索、真实查询参数／条件、回填字段及作用位置、UNKNOWN理由。SOURCE观察不自动新造“某对象来源”实体。
+### 2.2 原答与后续阅读权限
 
-业务可以有多个主体；每条关系/属性/规则/量须有明确归属。当前第一层旧装配在主实体0个或多个时仍保留全部原结果和诊断、阻断要求唯一CURRENT的后续任务；该唯一限制仅保留于旧v1严格分派；新R/B v2已接逐关系多主体端点，不能继续把旧门解释为新合同尚未实现，也不能选名最像的实体。第二层已有逐记录/固定关系的有限路径，详见§15。GENERAL可以作为父类或辅助，但不能成为具体主交接端点。外部引用者看到具体业务名称还须看到其含义和用途，不把仅命名成功当完整识别成功。
+程序为实际记录建立准确引用，完整定义保留原作者、任务、回答和来源。后续阅读可补充、质疑或提出新的识别意见；意见不覆盖旧原答，也不自动改写已保存记录。具体更新权限仍由已有任务授权决定，不能因模型认为“应改实体”而扩大范围。
 
-### 2.2 冻结实体与后续权限
-
-L实体经结构／原文基础检查后生成冻结EntityRef和完整定义目录。R/B只能确认、否定或提出correctionRequest；不得覆盖定义、改名、改成父类或换一个实体。明确需要新实体／改主定义时，形成带证据的修改请求，交新冻结计划处理，不自动补问。
-
-同一业务类型可在不同任务同时是CURRENT、SOURCE。角色不影响类型身份；显式同型对应可连接两份定义，但不同状态、共表、共代码都不自动触发合并。
+同名、共表、共代码或不同用途角色均不自动合并对象。第二轮可以提出相同、不同或未知意见，保存其依据和范围；程序只保存和准确交接，不推导业务同一性。
 
 ## 3. REFERENCE：先比对来源，再解释引用和交接
 
-### 3.1 固定比较双方
+### 3.1 真实上下文与关系意见
 
-输入fixedComparisons[comparisonKey]包含：selectedSource（本来源位置的原文、实参和条件）、candidateCurrent（另一LOCAL完整具体实体）、currentContext（本用途具体实体，仅作上下文）。
+程序提供本次实际比较/阅读的定义、来源位置、必要调用、实参、条件和原答，各地址准确对应其原值。模型识别它们有无联系、涉及哪些本体、方向/角色及各自条件；可以有多条联系、无联系或未知。程序不预置SOURCE→CURRENT、唯一主交接、固定六类细节或完整保存阶段作为正确答案。
 
-模型 comparison 只答 matchesSelectedSource＝YES／NO／UNRESOLVED、reason、evidence、limitations。**比较的是“选择位置所指类型”与“候选具体类型”，不是比较来源实体与当前实体是否相同。**双方身份由输入键拥有，模型不回声填两端ID。
+### 3.2 证据定位与历史关系合同
 
-NO或UNRESOLVED隔离依赖该匹配的关系及量，原观察保留。YES仍需原文语义审阅；枚举YES本身不证明同型。
+精细取证、调用/实参组织、去重复、连续原文及程序精确定位保留。已登记writeBinding的真实列、参数、Mapper和条件可以作为技术证据交给模型；它们不独自证明模型所述业务关系。模型意见按原范围保存，不用“所有阶段齐全”作结构门。
 
-### 3.2 引用、推进与保存分段
-
-每个comparisonKey拥有一个reference、一个handoff、currentDetails、sourceEffects、correctionRequests。关系由reference／handoff专块生成，不另设可自由追加的relations数组。禁止自由追加另一个主交接。
-
-| 输出块 | 主要字段／含义 |
-| --- | --- |
-| reference | holderSide=CURRENT或SOURCE、fieldPath、targetIdentity、optional、guard、selection、assignment、request、javaBinding、writeBindingKey、state、evidence、gaps |
-| handoff | 来源提供什么、本业务怎样利用、业务结果、可选／条件、sourceEvidence；程序由固定SOURCE→CURRENT生成业务推进方向 |
-| currentDetails | 固定六键identities／properties／actions／rules／processes／dimensions（身份、属性、动作、规则、局部过程、维度），均必填可空；拥有者始终本任务CURRENT，不允许任意ownerEntityRef |
-| sourceEffects | 仅针对SOURCE的明确更新／状态影响，单独槽位；不能把CURRENT动作放进来 |
-| correctionRequests | 原task/category/path、问题、证据、建议与受影响范围；不改原答 |
-
-reference箭头由holder→target产生；handoff箭头由SOURCE→CURRENT产生。两者可以相反，不能复用一个direction字段。字段linkId等明细载体与主表业务编号分开，不能互证。
-
-R-v3的私有`issuedEvidenceUnits`在读取保存产物时，必须从重开的任务recipe重新签发，并继续对照准确的冻结物理UTF-16范围。source-map与manifest会经过canonical JSON持久化重开；JSON整数值不携带Java `Integer`／`Long`节点宽度，因此跨这条边界重现登记结构时比较`CanonicalJsonCodec.encodeCanonical`的准确字节，不能用Jackson节点类身份判断漂移。偏移仍保持JSON整数、验证可转换到受支持的范围，并按原值切片；不能改成字符串、浮点数或有损窄化转换来绕过登记核对。canonical相等只证明保存登记重现，不替代后续冻结源码字节验证。
-
-每个保存阶段为 SUPPORTED／UNRESOLVED／NOT_APPLICABLE，附本阶段依据与缺口。选择、赋值、请求、Java绑定、XML写入分别核对；“能选择”不独自证明已保存。
-
-程序从选定writeBindingKey附上完整列／参数／Mapper证明及动态条件；模型不必再抄同一机械证据。模型仍需给页面至请求、当前字段至Java对象的语义及条件依据，不能因XML存在就默认整链通过。技术HTTP候选状态与静态保存机制状态另存，运行实例未知不阻断类型关系。
-
-CURRENT归属通过输入上下文确定；后台规则无需重复引用前端。规则仍须独立的后端实现证据及适用类型／路径条件，不能把公共方法全部规则复制为本业务规则。
-
-一般技术包对调查无SOURCE_SELECTION时，采用同一REFERENCE类别下的GENERAL_LINK变体：固定两个已识别用途，显式报告SUPPORTED／NO_LINK／UNRESOLVED及机制，不允许填写selection回填链。该变体是全量扩展的待验证设计，不继承两个采购来源实验通过。
+**历史只读认证／旧实现待移除。** 旧REFERENCE有`fixedComparisons`、`reference/handoff`、固定owner详情、`entityChecks`及GENERAL_LINK变体；旧SOURCE/CURRENT方向、逐阶段SUPPORTED和来源YES曾控制关系/量的准入。原Schema与保存值仍按原版本认证，不移植为新生成义务。当前R-v3 `issuedEvidenceUnits`从重开recipe重新签发并核冻结物理UTF-16范围；canonical JSON的整数值按规范字节比较，不能以内存Integer/Long宽度判漂移。该登记认证与物理字节核对继续保留，不作为业务支持性证明。
 
 ## 4. COMPUTATION：拆开查询、调用、变换与路径
 
-输入不预置哪个是“采购原量”。按实际候选键分别回应queryResults、methodResults；methodResults内部的calls、transforms、branches分别独立定位。
+输入不预置哪个是“采购原量”。模型可记录实际读出的查询、调用、变换、分支及未知。旧queryResults/methodResults固定键按原Schema读取，不要求新模型逐子项补齐业务解释。
 
 ### 4.1 记录字段
 
-| 记录 | 必填重要信息 |
+| 旧记录 | 历史字段与可用技术信息（不作新必填形状） |
 | --- | --- |
 | QueryResult | queryKey、原表达式、聚合／distinct、来源及join、过滤条件及可选guard、groupBy粒度、字段单位未知、null／后处理、动态分支、evidence、gaps |
 | CallResult | 所属methodKey、实际调用expression、调用种类DIRECT_MAPPER／INDIRECT_SERVICE／UNRESOLVED、callee候选、实际有序参数与形参对应、返回接收变量、guard、evidence |
@@ -115,66 +80,35 @@ CURRENT归属通过输入上下文确定；后台规则无需重复引用前端�
 
 methodKey→queryKey的词法候选仅导航，不等于CallRef已确认。两个独立SQL调用的有效性与同方法另一个else引文分别核对。正确QueryResult可独立引用为SQL定义，不能无调用证据声称某业务执行了它。
 
-### 4.2 逐子记录隔离
+### 4.2 局部问题与算法意见
 
-    QUERY有效 + 同一CALL有效 + 真实有序参数匹配有效
-      + 精确callee→Mapper→statement绑定 → 可审CallPair
-    一个BRANCH引文失败 → 仅该BRANCH无效
-    其他CALL仍有效；完整算法完整性＝未通过（无独立覆盖依据则NOT_VERIFIED）
-    变换失败 → 依赖该变换的量隔离；不影响无依赖的另一SQL
+调用、查询、实参、变换、分支各自保留原值和准确证据位置。一处错引或未知不抹掉另一独立调用；实际引用不存在时报告对应位置，不猜补目标。技术候选和工具已确认连接分别如实标记。
 
-parent method不是原子有效单元。程序不得因一个子项失败从目录删除全部CallPair。与此同时，**保留两条调用不能把完整状态算法判通过**：必要分支清单含失败／缺失项，默认、空集合、零量、缺项、不足、充分、异常等按实际完整方法检查。目录合法pathRef仍可能挂错方法，须检查owner与原证据，不能改用另一方法的path代替。
+模型可以解释初值、默认、循环、异常、提前退出和条件路径，也可以报告没有解释完整。程序不建立必须覆盖全部语义分支、完整算法先通过S才可继续阅读的门；无全集时如实说明未证明完整，不为此新增CFG、数据流或业务校验器。已有真实调用顺序、实参数量与来源定位属于证据事实；模型公式的元数、阶段和业务角色不属于这类程序事实。
 
-条件只记录已给源码的局部偏序：SEQUENCE、BRANCH_ALTERNATIVE、ASYNC_SCHEDULES、LOOP_CARRIED、UNKNOWN。可选分支不是汇合后必经前置；异步安排不是完成先后；跨迭代不塞入同次DAG。不新建通用CFG验证器，不用“无环”证明算法正确。
+旧CallPair等级、AlgorithmCoverage、子记录隔离及其已实施范围在§9/§10保留只读说明，不用于新生成的业务资格。
 
-## 5. BUSINESS_BINDING：量、指标和状态回到具体业务
+## 5. BUSINESS_BINDING：模型解释业务含义与计算
 
-### 5.1 分族后再比较
+### 5.1 记录实际识别，不强填量族和角色
 
-输出quantityFamilies必须分别说明：
+程序提供本范围真实原答、计算与关系材料。模型识别指标、量、维度、规则和适用本体/关系，给出实际来源、表达式、条件及未知。页面、校验、保存后汇总等差异可以说明；不要求五族齐填，不要求任何量成为baseline、cumulativeHandled、currentHandling或detailHandled，也不以量种枚举作为资格。
 
-| family | 观察对象与阶段 | 禁止混用 |
-| --- | --- | --- |
-| UI_CURRENT | 页面当前展示／录入、局部变量／表单字段 | 页面本次输入不冒充累计数据库量 |
-| VALIDATION_NEW | 新增路径的比较量／上限／默认 | 不能引用EDIT SQL证明NEW调用 |
-| VALIDATION_EDIT | 修改路径，含排除当前记录等过滤 | 不能直接当保存后汇总 |
-| POST_SAVE_AGGREGATE | 既有后台聚合及保存后的状态／进度计算 | 不要求等于页面preNumber／finishNumber |
-| ANALYSIS_PROPOSAL | 基于可追溯SQL口径定义的分析量／指标 | 不伪装系统已有报表／校验规则，不能绕过未证业务前提 |
+### 5.2 公式、可比性与边界交给模型
 
-每族可空并说明NOT_FOUND／UNRESOLVED。有比较场景时分别给baseline、cumulativeHandled、currentHandling、detailHandled角色；无场景不强造。角色键不代表模型说了就正确。
+公式只保存模型实际给出的内容和引用，不由程序生成差额/比例模板。程序核操作数引用存在及基本类型，不检查业务元数、量种兼容、固定角色顺序或是否符合预定公式。口径、单位、零分母、超量等由模型按证据解释；可未知或无结果，不能为通过结构而补业务答案。
 
-每个量：businessMeaning、ownerSlot（SOURCE_SELECTION固定场景内为SOURCE或CURRENT；GENERAL_LINK固定场景内为LEFT或RIGHT）、quantityKind、family、role、sourceQueryRef、callRef／callState、sourceBinding、expression、filters、joins、distinct、grain、timeScope、unit、conversions、nullPolicy、default、rounding、postProcessing、valueStages、valueSummary、observationExit、evidence、gaps、nature。LOCAL量以ownerEntityRef归属，不虚构来源场景；未知字段显式未知，不补币种或单位等同。精确叶类型见§10。
+### 5.3 阶段与状态不作完整性门
 
-quantityKind固定定义：PHYSICAL_QUANTITY＝商品／重量／长度等可度量数量；MONETARY_AMOUNT＝金额；RECORD_COUNT＝记录／事件个数；OTHER＝有明确其他含义；UNKNOWN＝不足判断。COUNT函数不直接决定业务量种，物料数量不填MONETARY_AMOUNT。
+模型可以解释变量、表单、覆盖、出口、状态和条件，也可留下局部结论与缺口。程序保留实际上下文及原值，不要求每个量有完整`valueStages/valueSummary`或完整状态算法；模型自报COMPLETE也不保证正确。
 
-### 5.2 可比性与公式
-
-comparison固定本场景baseline和cumulativeHandled，分别核对象范围、来源标识、过滤、粒度、时间、单位换算、量种及阶段。模型给兼容／不兼容／有条件／未决，并逐项说明；程序只核显式结构和依赖，不以非空说明冒充可比。
-
-difference与ratio分别为 EXISTING_IMPLEMENTATION／ANALYSIS_PROPOSAL／NOT_APPLICABLE／INSUFFICIENT_EVIDENCE。只有具备相应角色与可比性时，程序按固定有序模板生成候选：
-
-    差额 = baseline − cumulativeHandled
-    办理比例 = cumulativeHandled ÷ baseline
-
-currentHandling不进入以上累计公式；金额与实物量不相减。差额／比例可分别不成立，不能评不适用又另造同两量有效指标。已有公式须独立引用现有计算；通用模板产生的始终是ANALYSIS_PROPOSAL，直到业务语义和口径被接受仍不能改称源码已有。
-
-零分母、空值、负差额、超量、可能超过100%、舍入及不可比单位分别给源码约定／分析建议／未知。不得擅自截为0或100%。分析量不要求页面实际使用同一表达式；但业务来源关系或类型参数未证时，明确前提并隔离依赖它的正式场景指标。
-
-### 5.3 状态、阶段和不同值绑定
-
-stateEffects按固定目标槽位给状态字段、写入阶段、源码常量映射、完整算法引用、条件／默认及结果。不能用比例模板代替状态算法，不能把空集合默认审核当办理完成。
-
-ValueStage包含所绑定变量／对象字段、执行上下文、阶段、适用条件、赋值、后续覆盖、出口和独立证据。局部变量与表单值分别绑定；表单异步改为0不等于此前局部变量变0。配置值未知不免除识别源码静态if／else。
-
-每个实际业务量给一份valueSummary说明完整或PARTIAL及缺口；不要求全部技术变量和位置作答。源码原文完整不代表所有语义分支已读；完整性还需语义验收。
-
-**当前检查边界。** LOCAL与BUSINESS_BINDING共用阶段和汇总的机械检查，阶段先后按数值序号比较。相同绑定、上下文或guard只用于有限的结构核对。条件路径、控制支配、全部出口及算法完整性仍须单独证明。
+**历史只读认证／旧实现待移除。** 旧B Schema固定`UI_CURRENT/VALIDATION_NEW/VALIDATION_EDIT/POST_SAVE_AGGREGATE/ANALYSIS_PROPOSAL`五族、基准/累计角色、量种和阶段，并由Validator派生`SUBTRACT(baseline,cumulativeHandled)`与`DIVIDE(cumulativeHandled,baseline)`候选。旧报告、programId和目录原值保持；读取旧产物时按旧冻结核身份，不为新回答再派生这些指标。具体已有检查及消费者见§10.11、§11和§16。
 
 ## 6. 最终十类与互相连接
 
-| 类别／最终字段 | 必须说明／连接 |
+| 类别／最终字段 | 可记录的模型内容与实际引用 |
 | --- | --- |
-| 实体 objectTypes | 业务含义／职责、实例处理、具体范围及依据；来自L冻结定义，GENERAL不替具体端点 |
+| 实体 objectTypes | 业务含义／职责、实例处理、具体范围及依据；保留实际定义与未知，不设GENERAL资格门 |
 | 身份 identityCandidates | 属于哪个实体、内部ID／业务编号／查询条件、字段组合及已知唯一范围；查询键不直接当全局唯一 |
 | 属性 properties | owner、含义、数据类型、状态／分类／值域、默认和读写条件；字段不是自动实体 |
 | 关系 relations | 具体两端、关系种类／方向、承载字段／机制、条件、可选性、基数已知范围 |
@@ -182,26 +116,23 @@ ValueStage包含所绑定变量／对象字段、执行上下文、阶段、适�
 | 规则 rules | 作用对象／动作、完整谓词、成立／不成立处理、默认和适用路径；不丢数字／符号 |
 | 过程 processes | 业务目标、具体交接、动作、可选／分支／重复、状态和结果；软件保存步骤不是全业务主线 |
 | 维度 dimensions | 观察哪个对象、属性／关系来源、筛选／分组用途、粒度／层级及范围；定位一条记录不自动是维度 |
-| 基础量 measures | 含义、业务归属、family／role、来源过滤粒度单位、阶段／默认覆盖及出口 |
-| 指标 metrics | 业务问题、有序公式／量角色、同范围口径、时间维度及边界、已有或分析性质 |
+| 基础量 measures | 实际含义、声明归属、来源、表达式、条件及未知 |
+| 指标 metrics | 实际业务问题、模型给出的公式/引用、范围、条件及未知 |
 
-每条最终记录保留nature＝SOURCE_IMPLEMENTATION／BUSINESS_INTERPRETATION／ANALYSIS_PROPOSAL，以及task、use、条件、证据和语义准入。程序派生反向索引，不让模型维护同义多表。图文共享这套记录，不补本体事实。
+这些通用字段按实际内容保存，可空或未知，不要求每类非空或具备表中全部说明。程序可派生实际引用反向索引，图文共享原记录和阅读意见，不补业务事实。旧nature/语义准入字段按原合同读取，不成为新输出的强制业务判定。
 
 ## 7. 校验、修订与消费者
 
-校验按source、JSON/Schema、固定键覆盖、typed引用、连续原文、记录有效范围、显式依赖、算法／场景完整性、语义支持、准入分层；详见[验收合同](acceptance.md)。非法JSON/Schema阻断该响应结构消费；合法响应的局部失败逐记录隔离，记录依赖闭包准确传播，兄弟不受牵连。
+当前程序只检查基本JSON/字段类型、实际引用存在、准确来源、任务权限与预算。真实引文连续定位继续执行；程序不据字面命中判业务支持，不据标签或公式形状裁定正确。结构问题、来源问题、业务意见和未知分别保存；第二轮阅读可以提供意见，不能保证正确或强制ACCEPT。
 
-业务语义接受绑定准确原答、record及依赖。SOURCE未对应到已有具体实体、明明具体却贴GENERAL或伪ENTITY、关系挂错方向、量的同类合法编号指错语义，均不能因为程序通过而准入。程序不猜改，也不添加模型修复调用。
+`prepareUse→executeUses→OntologyResultValidator→publishUses`、outcome/checkpoint/source-map及ArtifactReader是已有读写链路；新简化合同的具体接线须在后续获准实施中覆盖这些消费者，不能只改Validator。旧冻结继续按原规则认证，不以新规则改写旧报告。
 
-汇总只做精确重复和经过接受的显式同型／修订。保留原始定义与修订来源；跨对冲突保留，不能用最后写入或文本相似度合并。修订处理所有真实入边，重新校验被影响关系、量、指标与条件。错误记录不能通过移入图或反向映射重新激活。
+**旧实现待移除。** 标准scoped config-v38已绑定`ontology-use-validation-v2`，对LOCAL公式、指标和C变换检查元数并传播隔离；另有distinct-record-issues及owner交接的已有工作事实。它们不是新生成的保留要求。新路径保留真实不同结构/引用/来源问题及准确owner，排除这些业务元数、角色、兼容性、完整阶段和程序模板门；本轮尚未修改代码。
 
-当前正式 use-first 执行／保存链已接入：prepareUse→executeUses→OntologyResultValidator→publishUses；现代任务按 LOCAL／COMPUTATION／REFERENCE／BUSINESS_BINDING 的准确 schemaVersion 派发，并保存 use outcome／published outcome，ArtifactReader 按该合同读取。旧 ontology-response-v1 消费链仍按旧合同保留，新旧不自动补字段升级。历史 P04 的 15 项直接测试只代表当时所列范围；上述接入不等于端到端业务语义已经验收。DTO、Schema、RequestFactory、Validator、目录、checkpoint／outcome、source-map、AdmissionDecision 与 Renderer 必须保持同一版本基础。
+<a id="8-发送schema与存储dto的固定根字段"></a>
+## 8. 历史只读认证：发送Schema与存储DTO的固定根字段
 
-标准 scoped config-v38 将 `ontology-use-validation-v2` 与材料投影共同绑定于程序侧准备身份和指纹。它对 LOCAL 的 measure expression、metric formula 及 COMPUTATION 的 transform expression 检查已有操作符元数，并沿实际类型化操作数传播隔离；原答及无关兄弟保留。旧冻结继续按其原校验规则重算，不能以新策略改写历史报告。机械元数检查不证明业务口径正确；正式保存和独立重开的验证状态见整改计划。
-
-## 8. 发送Schema与存储DTO的固定根字段
-
-这是字段注册依据；Schema按§10生成。当前22项聚焦检查、135项消费者检查最终通过，12组1562有限实例新旧判定一致；真实Provider兼容及业务语义仍须单独验收。禁止额外键，根字段均required；数组可空，按输入固定键的对象不得增删key。程序添加的diagnostics／身份／准入不进入模型响应形状。
+本节记录旧四kind字段注册；§10也是旧精确表示。新简化生成不要求这些固定业务槽，旧读取仍按其保存Schema认证。当前22项聚焦检查、135项消费者检查最终通过，12组1562有限实例新旧判定一致；真实Provider兼容及业务语义仍须单独验收。禁止额外键，根字段均required；数组可空，按输入固定键的对象不得增删key。程序添加的diagnostics／身份／准入不进入模型响应形状。
 
 | kind／schema | 模型根字段（共同taskRef、kind、unknowns、scopeAssessment外） |
 | --- | --- |
@@ -220,27 +151,27 @@ BUSINESS_BINDING任务键包含referenceTask＋kindVariant＋candidateKey，只�
 
 scopeAssessment形状固定为{readUseRefs,unresolvedScope,limitations}，不带验收PASS；unknowns每项为{scopeRef,kind,description,affectedRecords}。各业务记录的性质／条件／证据按本页前述合同，DTO生成时不得用“自由JSON”省去字段类型。跨已生成记录的反向目录由程序建立，模型不能维护另一份根facts、locationReviews或factIndices。
 
-## 9. 完整性、精确调用和同型／修订的闭合补充
+## 9. 技术证据与历史同型／修订合同
 
-### 9.1 子项清单有依据才检查缺失
+### 9.1 技术子项与阅读完整性
 
-C的query/method固定键不足以证明方法全部分支已解释。程序为已有JDT／前端／导航事实能确定的物理调用、实参、控制条件／出口，提供expectedChildren{owner,kind,anchorRef,support,state}。这些是技术子项，不要求模型重写逐变量／逐位置台账；对应实际业务计算的子项保留覆盖映射，普通无关位置不成为必答项。
+已有JDT/前端/导航事实能准确登记的调用、实参、条件和出口继续交给模型，目录不冒充完整语义全集。模型可补充观察、报告未读/未知；程序保存覆盖说明，不要求每个技术项形成业务回答，不用完整算法覆盖作新生成或下一轮阅读的门。
 
-原方法只作为补充正文、索引没有完整子项时，不新建CFG／全语言解析器来补保证。模型可报告额外计算分支，程序定位其连续原文；没有独立全集的coverageBasis＝PARTIAL_INDEX或NO_CHILD_INDEX，coverageVerified必须NOT_VERIFIED。模型宣称完整只是declaredCoverage；程序不得以“模型列出的分支全部合法”得出无遗漏。必要默认／空／零／缺项等是否齐全由对应完整方法的S审阅补证；未审不得完整算法准入。
+**历史只读认证／旧实现待移除。** 旧expectedChildren/coverageBasis/coverageVerified及S完整算法准入按旧产物保留；当前代码自动覆盖结果仍为NOT_VERIFIED的有限事实保持。新路径不为取得VERIFIED新增解析器或完整分支清单。
 
 ### 9.2 CallPair等级
 
 CallPair至少绑定CallRef、callerMethod、physicalCallEvidence、有序Arguments及其依据、resolvedCallee、statementRef、mapperBindingEvidence、resolutionLevel。DIRECT_MAPPER须是同一实际调用直接到该Mapper方法，且该方法到statement有EXACT_NAMESPACE_AND_METHOD_ID等已有精确绑定。INDIRECT_SERVICE须保留实际中间调用链，不能跳过它把最外层叫直接Mapper。只有词法方法名／候选边、断链或工具未确认时，resolutionLevel为CANDIDATE／UNRESOLVED，不进入“已确认代码依赖”目录。
 
-来源SQL可独立成为可审计算定义；要声称某方法实际用该SQL、或为某业务执行阶段建立量，仍需相应调用等级与参数支持。B读取这些等级，不把两个分别合法但无配对的method/query拼成确认依赖。未确定路径的分析建议须明示前提，不冒充源码既有业务调用。
+来源SQL可独立成为可审计算定义；程序已确认的方法→SQL技术连接须有真实调用与参数支持；模型对业务阶段/量的说明可以未决，不按CallPair等级发新阅读资格。B读取这些等级，不把两个分别合法但无配对的method/query拼成确认依赖。未确定路径的分析建议须明示前提，不冒充源码既有业务调用。
 
-### 9.3 同型判断的生产者
+### 9.3 历史只读认证：同型判断生产者
 
 R的typeCorrespondences按输入definitionPairs固定键回应，字段为decision（SAME_BUSINESS_TYPE／DIFFERENT_BUSINESS_TYPE／UNRESOLVED）、scope、conditions、reason、evidence、limitations；不能生成新实体或换比较两端。它与matchesSelectedSource分开：来源匹配YES只说明选择对应这个候选，不证明该候选与当前实体相同。
 
 程序仅在相同task/entity地址复用时直接复用同一定义。跨L定义合并需R明确同型决定通过D及相应语义准入；有条件同型保留条件，不无条件传递。无decision或未审时保留两份定义及待核状态，S不凭名称或共享代码造对应。
 
-### 9.4 纠正请求不是已应用修订
+### 9.4 历史只读认证：纠正提案与修订
 
 R/B的correctionRequest统一为targetPriorRef、problem、suggestedAction（REPORT_ONLY／REPLACE_RECORD／WITHDRAW_RECORD）、replacement（同category完整记录或null）、evidence、affectedScope。目标只能是当前完整前置目录中实际存在记录；替代必须遵守固定实体／owner及本类别合同，不得写任意JSON Patch。实体主定义变化只允许REPORT_ONLY并提出新L范围，R/B不能替换实体。
 
@@ -248,15 +179,16 @@ R/B的correctionRequest统一为targetPriorRef、problem、suggestedAction（REP
 
 接受REPLACE_RECORD时，程序从真实replacement生成新RecordRef；每条入边明确REDIRECT到仍满足类别／条件的替代，或QUARANTINE。无法闭合的依赖全部隔离，不猜重定向。WITHDRAW_RECORD同理隔离依赖；旧记录不覆盖。S只消费已接受的显式Correspondence／RevisionDecision，不从correctionRequest自然语言制造替代。当前用户接受设计不等于旧失败原答获得RevisionDecision。
 
-## 10. 封闭响应类型、引用与前置快照
+<a id="10-封闭响应类型引用与前置快照"></a>
+## 10. 历史只读认证：封闭响应类型、引用与前置快照
 
-本节补齐前述字段的表示，不增加四种任务、根字段、十类目录、模型调用或业务判断职责。P04早期以15项直接测试核对四kind的Schema、解析及typed前置，并纠正Entity多余自引用owner；当时尚未完成正式接线。当前`prepareUse → executeUses → validate → publishUses`及v8正式CLI已接通，旧15项仍只表示当时合同范围，不反推全业务语义通过。既有测试曾同样写错，旧结果不能替代本次合同核对。没有被本节注册的任意JSON、业务自创ID、全局fact数组或全位置台账。
+本节保留旧四kind字段/DTO、读取接口与实现收据，属于历史只读认证。下列旧封闭类型只解释原Schema，不能用于要求新回答补齐角色、公式、阶段或特定业务形状。P04早期以15项直接测试核对四kind的Schema、解析及typed前置，并纠正Entity多余自引用owner；当时尚未完成正式接线。当前`prepareUse → executeUses → validate → publishUses`及v8正式CLI已接通，旧15项仍只表示当时合同范围，不反推全业务语义通过。既有测试曾同样写错，旧结果不能替代本次合同核对。没有被本节注册的任意JSON、业务自创ID、全局fact数组或全位置台账。
 
 ### 10.1 真实依据与消费者边界
 
 已核`OntologyWireContract/SchemaFactory/Response/RequestFactory/FirstRoundInputs/JobOutcome`及`PriorReferenceCatalog/ReferenceIndex/ResultValidator/ValidationReport`。现有Response会在Schema后访问v1的facts/evidenceSelections；FirstRoundInputs严格关闭旧根；PriorReferenceCatalog收集全部旧ID；ValidationReport以任意ERROR判整份不完整；JobOutcome只认旧schema及SINGLE_ENTRY/ENTRY_PAIR。它们不是下面叶合同的隐式实现。新版本明确分派，旧v1字段、字节、严格读取及公共API保留。
 
-已核保留LOCAL的[实际档案](experiments/frontend-use-role-bound-v3-20261018/manifest.json)和最新五份R/C/B的[实际档案](experiments/dependency-reading-v4-20261018/manifest.json)中的原答及实发Schema。保留的是LOCAL十类及类别处置、R固定实体/分阶段保存、C逐SQL过滤及有序调用实参、B角色比较/条件边界这些机制。旧实验自由owner、整方法隔离、AMOUNT/COUNT歧义及只给局部methodRef的状态引用不移植；原失败和WITHHELD原样保留。以下新叶形状不是对旧原答自动升级，也不宣称已由实答验证。
+旧文记录已核LOCAL及五份R/C/B原答/实发Schema，档案标识为`experiments/frontend-use-role-bound-v3-20261018/manifest.json`和`experiments/dependency-reading-v4-20261018/manifest.json`；当前工作树未发现这两个路径，本轮不能重新核实，不改路径或造来源。保留的是LOCAL十类及类别处置、R固定实体/分阶段保存、C逐SQL过滤及有序调用实参、B角色比较/条件边界这些机制。旧实验自由owner、整方法隔离、AMOUNT/COUNT歧义及只给局部methodRef的状态引用不移植；原失败和WITHHELD原样保留。以下新叶形状不是对旧原答自动升级，也不宣称已由实答验证。
 
 | 字段组 | 直接目标消费者与用途 |
 | --- | --- |
@@ -443,7 +375,7 @@ Operand = oneOf {kind:MEASURE,ref:MeasureRef} | {kind:QUERY,ref:QueryRef}
 Conversion = {fromUnit:Value<Text>,toUnit:Value<Text>,expression:Text,guard:Guard,evidence:Evidence[]}
 ```
 
-operands有序。SUBTRACT/DIVIDE恰二项，IDENTITY/ABS/NEGATE恰一项，ADD/MULTIPLY/SUM/MIN/MAX/COALESCE至少一项；COUNT/ROUND/CONVERT按原表达式保存其实际操作数，不猜补隐含参数。OTHER/UNKNOWN不用于程序模板派生。跨多个运算用实际TransformRef连接，不建立另一门可执行语言。C的MEASURE操作数禁用；L无C前置时QUERY/CALL/TRANSFORM引用禁用；B仅选实际可用计算目录。
+旧Formula曾按操作符限制元数和操作数类别；该程序语义门从新生成目标移除。原冻结Schema中的operator、Operand各分支及`LITERAL.expression`字面量继续准确读取，原公式不补写、不执行。新模型公式只存原值与实际引用，程序不按元数或预定公式判断业务正确。
 
 模型的AlgorithmCoverage恰为：
 
@@ -460,76 +392,13 @@ branchRefs只能指本method真实分支；READ/NOT_PRESENT是模型阅读声明
 
 程序CallPair恰为`{callRef:CallRef,callerMethod:输入MethodKey,physicalCallEvidence:Evidence[],arguments:ArgumentRef[],intermediates:IntermediateCall[],sourceQueryRef:RefSlot<QueryRef>,resolvedCallee:RefSlot<输入CalleeKey>,statementRef:RefSlot<输入StatementKey>,mapperBindingEvidence:Evidence[],resolutionLevel:CONFIRMED_DIRECT|CONFIRMED_INDIRECT|CANDIDATE|UNRESOLVED,gaps:Text[]}`。arguments按原Call顺序且限其真实有效Argument；intermediates保持真实原链。CONFIRMED两级需Query/Callee/Statement全部RESOLVED、物理调用及精确Mapper证明闭合，DIRECT不得带跳过的中间Service。CANDIDATE/UNRESOLVED可保留导航，不进入已确认依赖目录。该结构是Validator从原记录和已有机器绑定产生的结果，不要求模型复写Mapper证明。
 
-当前自动派生的实现边界：Validator只派生DIRECT_MAPPER的候选CallPair，resolutionLevel为CANDIDATE，statementRef仍为UNRESOLVED；algorithmCoverage自动结果为NOT_VERIFIED。上述CONFIRMED等级及完整算法证明仍是目标，不能用已给完整源码、合法CallRef或Mapper候选冒充已经达成。
+当前自动派生的实现边界：Validator只派生DIRECT_MAPPER的候选CallPair，resolutionLevel为CANDIDATE，statementRef仍为UNRESOLVED；algorithmCoverage自动结果为NOT_VERIFIED。上述CONFIRMED等级及完整算法证明是旧目标的未达部分，不能说已达成；当前不再将完整算法证明设为新生成业务门。
 
-### 10.7 BUSINESS_BINDING量、角色、比较和状态
+### 10.7 旧B量、比较和状态表示（历史只读认证／旧实现待移除）
 
-`Family=UI_CURRENT|VALIDATION_NEW|VALIDATION_EDIT|POST_SAVE_AGGREGATE|ANALYSIS_PROPOSAL`，固定顺序即此顺序。`QuantityRole=baseline|cumulativeHandled|currentHandling|detailHandled|OTHER`，未知role走Value.UNKNOWN。ownerSlot由B输入变体生成封闭enum：SOURCE_SELECTION只许SOURCE/CURRENT；GENERAL_LINK只许LEFT/RIGHT。LEFT/RIGHT按fixedLinkPair定义恢复已有EntityRef，不转换成SOURCE。L量不含ownerSlot，使用LocalOwned；它未知family时用Value.UNKNOWN，不能为凑族而丢掉有依据的局部量。
+旧`quantityFamilies`有§5列出的五个固定键；旧量含`quantityKind/family/role/sourceQueryRef/callRef/sourceBinding/expression/valueStages/valueSummary`等字段，比较含`baselineRole/cumulativeRole/compatibility/difference/ratio`，状态含`ownerSlot/algorithmRef/branchRefs/scope/outcomes`。这些字面字段和原typed路径由原Schema/DTO认证，不删改旧回答或重算摘要。
 
-```text
-MeasureBody = {businessMeaning:Text,
- quantityKind:PHYSICAL_QUANTITY|MONETARY_AMOUNT|RECORD_COUNT|OTHER|UNKNOWN,
- family:Value<Family>,role:Value<QuantityRole>,sourceQueryRef:RefSlot<QueryRef>,
- callRef:RefSlot<CallRef>,callState:CONFIRMED_DIRECT|CONFIRMED_INDIRECT|CANDIDATE|UNRESOLVED|NOT_APPLICABLE,
- sourceBinding:Value<ValueBinding>,expression:Formula,filters:QueryFilter[],joins:QueryJoin[],
- distinct:Value<boolean>,grain:Value<Text>,timeScope:Value<Text>,unit:Value<Text>,
- conversions:Conversion[],nullPolicy:Value<Text>,default:Value<Text>,rounding:Value<Text>,
- postProcessing:Value<Text>,valueStages:ValueStage[],valueSummary:ValueSummary,
- observationExit:Value<ValueBinding>,gaps:Text[]}
-BMeasure = Assertion + {ownerSlot:固定变体OwnerSlot} + MeasureBody
-ValueStage = {binding:ValueBinding,executionContext:ExecutionContext,
- stage:INITIALIZE|READ|INPUT|ASSIGN|DEFAULT|CONVERT|ROUND|ACCUMULATE|OVERRIDE|RETURN|OBSERVE|UNKNOWN,
- guard:Guard,assignment:Formula,overwrittenBy:ValueStageRef[],
- observationExit:Value<ValueBinding>,evidence:Evidence[],gaps:Text[]}
-ValueSummary = {state:COMPLETE|PARTIAL|UNRESOLVED,stageRefs:ValueStageRef[],
- summary:Text,gaps:Text[],runtimeUnknowns:Text[]}
-```
-
-每个B族内measure.family必须为KNOWN且value等于所在族；每份valueSummary属于其嵌套量，stageRefs只指该量真实valueStages，不另造量ID。至少一个必要阶段未解释/无效时summary不能COMPLETE，程序仍另存判定；模型COMPLETE不是语义准入。ValueStage.executionContext应与binding实际上下文一致，overwrittenBy限同一真实绑定；跨表单/局部变量的值流要有独立赋值依据，不按同expression自动合并。分析量可callState=NOT_APPLICABLE并引用SQL定义，明确其未证执行前提；已有调用的量需相应有效CallPair及参数，不用RESOLVED CallRef自证。
-
-```text
-FamilyResult = {state:PROVIDED|NOT_FOUND|UNRESOLVED,measures:BMeasure[],
- comparisons:QuantityComparison[],gaps:Text[]}
-QuantityComparison = {baselineRole:RefSlot<MeasureRef>,cumulativeRole:RefSlot<MeasureRef>,
- compatibility:Compatibility,difference:MetricDecision,ratio:MetricDecision,
- evidence:Evidence[],gaps:Text[]}
-Compatibility = {state:COMPATIBLE|INCOMPATIBLE|CONDITIONAL|UNRESOLVED,
- objectScope:CompatibilityAspect,sourceIdentity:CompatibilityAspect,filters:CompatibilityAspect,
- grain:CompatibilityAspect,timeScope:CompatibilityAspect,unit:CompatibilityAspect,
- quantityKind:CompatibilityAspect,valueStage:CompatibilityAspect,
- conditions:Condition[],evidence:Evidence[],gaps:Text[]}
-CompatibilityAspect = {state:SAME|DIFFERENT|CONDITIONAL|UNKNOWN,reason:Text,evidence:Evidence[]}
-MetricDecision = {state:EXISTING_IMPLEMENTATION|ANALYSIS_PROPOSAL|NOT_APPLICABLE|INSUFFICIENT_EVIDENCE,
- reason:Text,existingFormulaRef:RefSlot<QueryRef|TransformRef|MetricRef>,conditions:Condition[],
- boundaries:Boundaries,evidence:Evidence[],gaps:Text[]}
-Boundaries = {zeroDenominator:BoundaryRule,nullValue:BoundaryRule,
- negativeDifference:BoundaryRule,excessOverBaseline:BoundaryRule,
- rounding:BoundaryRule,incomparableUnits:BoundaryRule}
-BoundaryRule = oneOf
- {state:SOURCE_CONVENTION,handling:Text,reason:null,evidence:Evidence[1..]}
- {state:ANALYSIS_PROPOSAL,handling:Text,reason:null,evidence:Evidence[]}
- {state:UNKNOWN,handling:null,reason:Text,evidence:Evidence[]}
- {state:NOT_APPLICABLE,handling:null,reason:Text,evidence:Evidence[]}
-```
-
-PROVIDED需measures非空；NOT_FOUND两数组空且gaps非空；UNRESOLVED可有局部量并说明未闭合。无比较场景时comparisons为空，不强造四角色。比较两ref都属于本family实际量，role分别为已知baseline/cumulativeHandled，其他三类角色不能冒充；同族有多个不同粒度量时按每个比较显式选择，不靠名称找一个。
-
-根comparisons是ComparisonRef数组，恰一次引用五族内已有比较，保持Family固定顺序及各数组顺序；不重复完整定义、不跨family拼角色。缺角色用UNRESOLVED RefSlot并令相应指标为INSUFFICIENT_EVIDENCE或有依据的NOT_APPLICABLE。KNOWN不同量种阻断差额/比例的有效候选；UNKNOWN口径不由非空说明补成可比。CONDITIONAL需显式条件及其范围；正式指标的前提依赖继续隔离。
-
-EXISTING_IMPLEMENTATION的existingFormulaRef必须RESOLVED到真实有效实现/已有指标；其有序操作数与本比较角色相符。ANALYSIS_PROPOSAL的该ref为NOT_APPLICABLE，由程序分别产生SUBTRACT(baseline,cumulativeHandled)和DIVIDE(cumulativeHandled,baseline)候选。NOT_APPLICABLE/INSUFFICIENT_EVIDENCE不派生该指标；相同两量不能借另一字段绕过否决。boundaries逐项可不适用/未知，不要求源码有零分母方案，也不把分析边界伪装源实现。
-
-LOCAL可识别的MetricBody恰为`{businessQuestion:Text,definitionState:EXISTING_IMPLEMENTATION|ANALYSIS_PROPOSAL|INSUFFICIENT_EVIDENCE,formula:Formula,dimensionRefs:DimensionRef[],scope:Text,timeScope:Value<Text>,grain:Value<Text>,unit:Value<Text>,boundaries:Boundaries,gaps:Text[]}`。量依赖从formula的实际MEASURE操作数恢复，不要求模型再抄一份measureRefs。只有源码实际支持才给EXISTING_IMPLEMENTATION；不足记录可查看，不能当有效指标。
-
-```text
-StateEffect = Assertion + {ownerSlot:固定变体OwnerSlot,field:ValueBinding,
- writeStage:Value<Text>,algorithmRef:RefSlot<AlgorithmRef>,branchRefs:BranchRef[],
- scope:FULL_ALGORITHM|PARTIAL_RULE|UNRESOLVED,default:Value<Text>,
- outcomes:StateOutcome[],gaps:Text[]}
-StateOutcome = {sourceConstant:Value<Text>,businessMeaning:Value<Text>,
- branchRefs:BranchRef[],evidence:Evidence[]}
-```
-
-状态owner/field固定核对到实际端点；branchRefs须属于algorithmRef同一method的实际分支，不能用另一合法方法的path。FULL_ALGORITHM还依赖完整性与对应语义接受，未满足时程序不准入完整算法，原声明保存。PARTIAL_RULE可保留独立分支但不推完整状态机；无算法可核时scope为UNRESOLVED，algorithmRef不可伪造。常量含义未知用Value.UNKNOWN，不能用比例或空集合默认代替业务完成。
+旧合同曾要求同族角色配对、兼容性、完整阶段与状态算法，并由程序固定派生差额/比例。这些要求已从当前规范移除；后续实施只保存模型实际量、公式、条件、状态解释和引用，空、未知、不完整均可表达。旧`derivedOntology.metrics`及其programId属于原报告事实，不能移作新模型输出，也不能继续作为新生成业务门。
 
 ### 10.8 封闭纠正union及归属保持
 
@@ -584,21 +453,13 @@ validReferences是VALID_FOR_REVIEW地址目录，**不是已确认业务事实�
 
 当前实现事实（2026-10-18；P06 16项、P07 12项及旧合同30项已定向验证；业务S另验）：`validate(PreparedOntologyUseRequest, ImmutableBytes)`和独立报告已实现。对COMPUTATION的正式`CallResult`，`state`或`callKind`为`UNRESOLVED`时必须保留至少一个非空`gaps`项；缺口缺失只隔离该Call地址并沿已有实际依赖边传播，不撤销独立Query或Call，也不产生语义准入。带合规缺口的未决Call仍是`VALID_FOR_REVIEW`候选，报告仍保持`CANDIDATE_UNREVIEWED/WITHHELD`。
 
-### 10.11 量、公式与值阶段校验（设计与当前实现）
+### 10.11 量、公式与值阶段检查（历史只读认证／旧实现待移除）
 
-P07沿用§10.10重载和逐记录报告，不增加模型响应字段。程序检查显式family、role、typed引用、量种、公式元数、值绑定和实际依赖；不能从中文名称判断量义，也不重建数据流或CFG。合法但业务量选错的回答仍须S审阅，不能借结构通过准入。
+P07及后继规则的既有实现检查family/role、量种、公式元数、值绑定、阶段先后、算法覆盖及依赖，并产生`derivedOntology.metrics`。旧DIRECT候选CallPair、NOT_VERIFIED覆盖结果和2026-10-18的P06 16项/P07 12项/旧合同30项收据保持其当时有限含义，本轮未运行或重新证明它们。
 
-B的每份量family须等于所在族；比较的两条有效量属于同族，已知role分别为baseline和cumulativeHandled。根comparisons与五族内实际比较地址的有序全集一致。currentHandling、detailHandled或跨族引用不能顶替累计角色。已知量种不同、兼容性明确不成立、未知关键口径没有对应前提时不产生有效差额／比例候选；CONDITIONAL必须保留明确条件。相同源码和非空说明均不能把未证口径升级为相同。
+旧owner恢复使用`contextKey.kindVariant`及`entity-1/entity-2`；旧二元Transform曾核BINDING与量sourceBinding顺序，值阶段曾按路径末段数值序号比较。这些是现有代码事实，尚未因文档清理消失；它们只供旧冻结产物认证，不作为新生成目标。
 
-报告`toJson().derivedOntology.metrics`保存程序模板产生的候选，每项包含`comparisonRef`、`family`、实际参与量所归属的`ownerRefs`、`nature:ANALYSIS_PROPOSAL`、`operator:SUBTRACT|DIVIDE`、有序`measureRefs`、原比较的`boundaries`及`semanticReviewState:CANDIDATE_UNREVIEWED`。SUBTRACT顺序为baseline、cumulativeHandled；DIVIDE顺序为cumulativeHandled、baseline。仅对应MetricDecision=ANALYSIS_PROPOSAL且前提闭合时产生；NOT_APPLICABLE／INSUFFICIENT_EVIDENCE分别不派生对应项。模板不命名新业务、不夹取零值或100%、不把候选升级成源码报表。EXISTING_IMPLEMENTATION只核实际有效公式引用、元数及能明确核对的有序操作数，不由程序另造实现。
-
-已确认调用量须依赖实际CONFIRMED CallPair，合法CallRef不自证执行；分析量可引用独立SQL定义并声明未证执行前提。valueSummary只引用本量的实际阶段；executionContext与binding.context一致，overwrittenBy须指同一绑定和作用范围，局部变量与表单字段不能按同表达式合并。完整声明依赖失效或缺失阶段时不能计为完整；默认、赋值和后续覆盖仍保留原始各阶段。
-
-Validator从地址末段提取数值序号，在同量、同绑定和同上下文内检查覆盖先后。现有直接用例分别覆盖2指向10和10反指2。位置先后只说明记录的顺序，源码控制路径另行核验。
-
-StateEffect的branchRefs须属于algorithmRef的同一方法；FULL_ALGORITHM还需独立程序覆盖及S语义接受。没有完整技术子项索引时继续NOT_VERIFIED。保留有效PARTIAL_RULE，不用办理比例模板推导空集合默认完成，不从图无环判断条件路径正确。
-
-当前实现事实（2026-10-18；P06 16项、P07 12项及旧合同30项已定向验证；业务S另验）：程序仅从`contextKey.kindVariant`和固定`entityCatalog.entity-1/entity-2`恢复owner，不按对象迭代顺序或业务名称猜测。SOURCE_SELECTION中SOURCE是`entity-1`、CURRENT是`entity-2`（若同一实体被目录去重而没有`entity-2`，两槽均为`entity-1`）；GENERAL_LINK中LEFT是`entity-1`、RIGHT是`entity-2`（同样允许单一去重地址）。`EXISTING_IMPLEMENTATION`继续核对MEASURE的有序typed refs；对于真实C Transform，只在操作符和二元元数精确相符、两个`BINDING`操作数与有序B Measure的已知`sourceBinding.value`结构相等时通过。未知或不匹配不会派生指标，不建立通用数据流或字符串推测。
+新路径保留实际地址、来源、权限和预算保护，去掉固定量族/角色、量种兼容、元数、完整阶段及程序公式派生；模型说错可保存为错答，不启动专用补救。保存与读取消费者须按准确新旧身份选择规则，不能用null或当前默认把新请求落回旧规则。
 
 ### 10.12 Schema精简与Pro Provider兼容
 
@@ -638,7 +499,7 @@ StateEffect的branchRefs须属于algorithmRef的同一方法；FULL_ALGORITHM还
 
 **表示压缩的允许范围。** 删除从当前根无法引用的定义；共享字节相同的状态结构、叶类型及允许目录；只在本生成器已支持且能核对引用作用域的形状上处理。动态引用、嵌套标识、未知关键字或无法证明闭包时，保留并明确阻断／延期，不编新通用Schema优化器。不得遍历业务const值并把其中普通JSON误当Schema。
 
-**不可借压缩改变的内容。** 十类类别、固定输入键、来源观察、具体实体归属、typed引用及允许集合、必要证据和UNKNOWN理由、R固定比较、C子项隔离、B五量族、公式有序操作数、修订依赖及失败保存继续保留。字段29变10等属于职责变化，必须另列用途、消费者和语义验收，不能计入“无损压缩”。旧合同简洁不意味着旧错误可还原。
+**旧表示压缩的认证边界。** 当时B五量族、固定角色/公式等业务字段确实保持，因而那些收据只证明旧合同的等价整理。当前明确取消这些新生成义务，属于职责变化，不冒充无损压缩；旧字段、合法集合及原答仍按旧冻结认证。精确来源、实际引用、原件和失败保存继续保持。
 
 **兼容修正与压缩分开。** 同一Pro通道已明确拒绝`not:{}`；有限生成器现以内部不可能标记传播必需对象／定义／数组项，最终Schema不输出该标记、`not:{}`、空enum或未类型化常量。无法取值的数组只允许空数组（`maxItems:0`及不可达的类型化占位项）；其`minItems>0`父项保持不可能。UNKNOWN／UNRESOLVED、合法空数组／空映射及准确类型范围仍保留。已证明互斥的闭合对象state/kind/category/taskRef分支及已知锚定JSON Pointer路径以`anyOf`表示；不对任意正则或未来Schema作推断。不能简单删掉禁止条件、换成任意string、加虚假枚举值或把无候选假装有候选。
 
@@ -648,7 +509,8 @@ StateEffect的branchRefs须属于algorithmRef的同一方法；FULL_ALGORITHM还
 
 **完成门。** 先复现原字节／反例，再最小修改；核所有四kind、R两变体、空／非空目录及实际完整前置。除结构摘要外，加入非空实体、量、嵌套引用和非法跨task／category正反例；同原答的解析、逐记录隔离、有效前置、保存／新进程重开结果保持。最后核正式Provider捕获的完整请求与准确Schema，另以冻结小范围Pro诊断证明兼容。48—51KB是现有四份离线候选的参考，不是通用上限或免验收门槛；业务质量仍走原70项。
 
-## 11. 用途结果保存、重开和私有配置合同（当前工程已验证）
+<a id="11-用途结果保存重开和私有配置合同当前工程已验证"></a>
+## 11. 既有保存与历史只读认证：结果、重开和私有配置
 
 当前实现状态（2026-10-19）：v2保存／重开、v8冻结及精确v6/v8分派、单运行context和Step06/07接线已通过限定工程检查。Schema整改后重验storage 5项、metadata 9项、configured runtime 8项、configured entry 6项及Provider捕获2项均通过；原失败回执保留。先前JSON数值节点比较及CLI错误捕获问题已修正，不再作为当前待办。实际OntologyArtifactReader已接线；新Java进程从正式脚本发布结果重开5份L Schema、checkpoint和catalog，并读取Markdown／HTML成功，见schema-correction-20261019/fresh-store-command.json及fresh-store-fixture-v1/new-jvm-read-report.json。这是脚本工程验证，不含真实业务模型；旧v6实际续跑未重测，不能扩大结论。无literal candidate仅阻断本任务、coverage使用canonical wire等既有修正继续保持。
 
@@ -762,7 +624,8 @@ v4 coverage-v2 正文沿§11.1的来源、controls、计数、完整性和准入
 
 统一公共 output-v12 的目标形状、v11/v12 精确解码、registry 绑定与 scoped intent 前置校验以[输入合同§2.1.3](source-first-input-contract.md#213-scoped-kind-与真实前置的统一-v8v12-合同)为准：scoped SINGLE 仅指向真实 Step06，scoped CATALOG 仅指向真实 Step07 且 singleCheckpoint 为 null；旧输出仍为严格 v11。此处不增加 public request／config 版本；公共 v12／intent／LOCAL strict legacy 已由根 `verification/scoped-output-v12-seven-green` 通过 7/7，scoped C 的 fresh Reader 直接验证已通过，scoped C 四个 raw artifact 查询与 blocked fresh Reader 已由 `verification/scoped-computation-complete-query-and-legacy-controls` 限定验证。
 
-## 12. 目录、修订和展示的有限消费者设计
+<a id="12-目录修订和展示的有限消费者设计"></a>
+## 12. 历史只读认证：目录、修订和展示消费者
 
 本节是P10实施合同；当前22项直接检查通过，新Java进程脚本保存重开和图文读取通过，实际模型语义仍未通过。复用P09的五文件、紧凑原答、manifest及来源，不新增模型步骤、公共Agent方法、配置版本或独立运行框架。旧v1汇总、Codec及Renderer保持精确分派。
 
@@ -856,65 +719,34 @@ REPLACE_RECORD产生独立稳定的目录贡献，地址由提议地址、替代
 
 发布时每个已接受 raw artifact 原样、只在 `ontology-refinement.jsonl` 的一个 `RAW_ARTIFACT` 行中快照一次；`ontology-catalog.json` 不保存 raw。coverage 的 raw 数量与该日志一致。fresh reader 按日志中的实际顺序重建全部 raw，再核每行哈希、数量及 catalog/coverage 绑定。此存储边界不改变业务记录、准入或 v1/v2 producer。
 
-## 15. 实验知识合入：具体对象、关系与计算的语义边界
+<a id="15-实验知识合入具体对象关系与计算的语义边界"></a>
+## 15. 当前结果交接：原值、引用与阅读意见
 
-本节将[实验总设计K10–K17、K22–K23、K34](experiment-design-consolidated.md)作为生产目标和验收原则。现有四kind的实际字段仍由前述合同拥有；旧唯一CURRENT装配限制尚未全面多槽化，不能仅改本文便宣称新Schema/代码已支持。第二层的多实体、逐记录owner及固定关系绑定已有有限正式路径，二者分开验收。
+输入/输出只需准确说明实际识别出的本体、联系及各自约束、指标/维度/规则和它们声明的作用对象；可有多个主体、多条关系、未知和无结果。程序不规定具体实体类别、量种、公式、角色或数量，不强填完整算法或阶段。
 
-| 记录 | 必须交付的业务内容 | 消费与拒绝边界 |
-|---|---|---|
-| 具体对象与身份 | 独立业务含义、职责/实例范围、标识及属性/行为；内部ID、业务编号、查询条件分别记录 | L冻结具体定义；CURRENT/SOURCE只是角色。后续只能引用或具名提修订，不能改成通用单据、把具体类型只留在维度 |
-| 多主体归属 | 同一用途可识别多个对象；每条属性/规则/量有准确owner，关系有确定两端 | 不按名称或描述挑唯一主体；旧装配门只阻断依赖唯一端点的请求，不证明业务只有一个主体，不得丢其原答和独立C |
-| 来源匹配 | 来源位置所指静态类型对候选L定义，另记本用途上下文和路径 | 不比较来源与当前业务是否同型；运行时选中哪条实例未知不妨碍确认类型；GENERAL_LINK不冒充来源选择 |
-| 关系 | 引用持有者及被引标识、具体字段链、条件、动作、结果；业务推进方向另存 | 可选择不等于已保存；保存不等于状态/库存/现金已发生。固定比较/场景之外不自由追加上游业务 |
-| C记录 | Query过滤/聚合/分组、真实Call/实参、Transform、Branch、默认/覆盖/返回与支持范围 | 异常分支和有效调用分别隔离；有真实调用与实参/Mapper证明才认执行绑定。独立SQL定义可留，不能据其存在断言被执行 |
-| 量与状态 | 对象、角色、量种、粒度/单位、过滤/时间、页面/新增/修改/保存后阶段、初值与后续覆盖 | 本次不代累计、金额不代数量、整单不代来源行，局部变量不等同表单覆盖；缺全路径索引时完整算法继续NOT_VERIFIED |
-| 指标与维度 | 有序且可比的操作数、公式与边界；维度说明观察对象、来源、粒度/范围及实际/建议用途 | 一条公式合法不等于连接了正确量；源码已有计算与ANALYSIS候选分开，不从比例推断空分批默认完成 |
+交接保留实际原答、原始来源、引用及本轮意见。细粒度证据、单次端点选择、准确typed地址和来源映射可继续使用，但目录自洽、原文匹配或第二轮同意都不保证业务正确。后续阅读只组织必要范围，失败不自动增加纠正义务或模型调用。
 
-旧四kind须先通过整答JSON/Schema，才按记录隔离证据、typed引用和语义问题，保住正确独立兄弟；整答JSON/Schema失败仍阻断该响应结构消费，不能以本节绕过。第二层逐记录提案按其显式合同校验和隔离，不自动给旧坏答补成合法响应。对真实typed owner、端点、公式操作数及阶段依赖隔离；自由文本、快照或模型自列dependsOn不用于扩大闭包。记录结构合法、引用存在、引文连续、语义成立、正式准入五层分别保存。
+原四kind整答Schema、validReferenceCatalog、pending候选与P06/P10准入的既有保存事实只按历史冻结认证；新阅读不能被旧语义有效性筛掉可读原答。原记录状态不重写，图文展示明确原答/意见/未知，不补事实。第二层具体更新权限及实际前像/作者/来源由所属合同处理，不从本页新增业务门。
 
-已实施的有限续读不得遗漏：结构合法L中，仅被局部检查隔离的唯一具体CURRENT及准确selectionKey来源观察，可由现有Assembler/Wire以`pendingReadingCandidates(state=UNVERIFIED_PRIOR_CANDIDATE)`供固定R/B阅读；不能加入`validReferenceCatalog`或自动通过P06/P10。不存在、歧义、多CURRENT、GENERAL或错任务仍保留受影响缺口，不按名字补端点。不同页面的技术残余组合也只能用冻结左右用途及完整真实LOCAL，允许NO_LINK/UNRESOLVED，不按页面不同直接判无联系。
+## 16. 多主体逐关系交接：保留证据，退出业务资格门
 
-R的REPORT_ONLY与B的DEFERRED_TO_DIAGNOSTICS是显式收敛附加修订职责：前者仅报告准确旧问题且replacement为null，后者correctionRequests必须为空；旧FULL_REVISION保持原分派。不能把该职责改变叫无损压缩，更不能让P10从REPORT_ONLY自动造replacement。后继二层具名PATCH是另一显式合同，其采用与作者单独核对。
+真实用途可有多个本体、多条联系及不同角色/条件。程序准确交接原LOCAL/R/B记录、同次已给定义、来源位置和调用材料；关系端点只核实际地址和任务权限，不以CURRENT、BUSINESS_ENTITY/SUBTYPE或GENERAL标签决定能否阅读。模型决定识别哪些联系，可以未知或无结果。
 
-具体定义须贯穿后续关系、属性、规则、量和指标；仅输出三个正确名字但关系接“通用单据”，仍未达到具体建模目标。同样，尚未取得后续回答是执行/前置问题，不能算模型已读后泛化。实际流程片段可保留，不能把共享保存方法、可选来源或可选校验写成业务必经全序。
+现有别名/typed目录、跨run准确来源、正文去重复、程序定位和单次端点选择能力可继续使用；它们不自动证明选择或业务关系正确。新路径不生成实体全排列、不要求每个关系附五量族、不要求SOURCE匹配YES或CONFIRMED才可保存阅读意见，也不按业务诊断形状发放“重核资格”。
 
-二层归一、关系解释、明细投影及所有附属内容的语义要求由[layered-architecture§10](layered-architecture.md#10-第二层生产算法与业务图的完整语义合同)拥有；新补丁的原答作者、前像及采用由[补读合同](reviewed-supplement-contract.md)拥有，不新增另一套响应版本或自动语义判定器。
+**历史只读认证／旧实现待移除。** scoped R/B response-v2曾以`candidateDefinitions/currentDefinitions`、`availableBindings`及`bindingResults`固定端点和量归属；原`entityDetails/typeCorrespondences`与全部typed路径按原Schema读取。旧具体实体筛选、来源YES/双方CONFIRMED、五量族/比较/阶段及指标派生门不迁入新生成。原观察、有效/待核状态、来源键、原答指纹、publication和source-map均不得改写，旧Reader仍按原冻结认证。
 
-## 16. 多主体逐关系归属（本轮已批准目标，准备路径有限验证，消费未完成）
+后续实施须贯穿Assembler/Wire/RequestFactory/Response、Prerequisites/Validator、Runtime/Executor、Publisher及checkpoint/artifact Reader。可读候选和保存意见的路径不再依赖旧语义有效目录；来源、权限与原件真实性仍独立检查。本轮没有修改这些消费者，也没有运行生产、编译或模型验证。
 
-本节落实生产整改的准确端点目标，旧§10四kind v1读写保持。只在显式scoped input-v2／fingerprint-v3协议下启用新的REFERENCE和BUSINESS_BINDING response-v2；LOCAL、COMPUTATION响应保持v1。不得用旧uniqueCurrent门、实体名称或后台用途替代模型在固定上下文内的准确选择。代码接通前仍拒绝新协议派发，不把设计写入当成已支持。
+### 已有工程事实（历史收据，不是新规范的验收）
 
-**固定候选。** 一个真实用途可有多个具体实体。Assembler从固定owner／candidate LOCAL的全部`BUSINESS_ENTITY`／`SUBTYPE`定义登记准确typed ref及所属用途、原角色、证据和valid／pending性质，不能只按`CURRENT`角色筛选。角色是原回答的线索，不是排他槽；以现有`modelingKind`区分：`BUSINESS_ROLE`／`GENERAL_SUPPORT`不作具体端点；`role`只保留原值，不借角色标签推断具体业务是否正确，业务泛化仍须语义核对。SOURCE仍是固定`sourceObservations/<selectionKey>`观察，不要求运行时实例编号。完整首轮原答只发送一次，另附小型地址目录；不产生实体全排列或新增导航调用。
-
-**REFERENCE来源选择。** `fixedComparisons`每个既定comparison保存`selectedSource`、candidateKey／selectionKey以及`candidateDefinitions`、`currentDefinitions`的有限catalog键。响应`comparisons.<key>`封闭为`{sourceMatches,bindings,correctionRequests}`：sourceMatches按候选具体定义键逐一给YES／NO／UNRESOLVED及原有理由、依据和边界；bindings为零或多条`{sourceEntityKey,currentEntityKey,relation,reference,handoff,sourceEffects}`。sourceEntityKey必须是本comparison得到YES的候选；currentEntityKey来自本owner用途。relation准确两端必须等于选出的具体定义集合，字段引用方向与业务推进方向分别核对。关系路径为`/comparisons/<key>/bindings/<index>/relation`，继续使用`relations`类别。未决可无绑定，不能把来源实体与当前实体是否同型当成来源匹配。
-
-用于成立绑定的YES来源匹配须有该比较自己的有效原文，空数组不能支持该绑定。`reference.holderSide`若为CURRENT，已解析的`targetIdentity`必须属于该绑定SOURCE；若为SOURCE，则必须属于该绑定CURRENT。身份属于另一条绑定中合法实体也不能通用放行；尚未解析的身份保留其原未决性质，不强迫补造标识。错身份只隔离相应reference及真实依赖；身份自身依据失效也沿已登记依赖隔离reference，不删除独立正确relation和细节。
-
-**REFERENCE一般联系。** 保留recipe准确的PAGE_OPERATION leftUseRef／rightUseRef／pairKey和原技术成员门；每侧附该用途全部具体定义。`linkResults.<pairKey>`封闭为`{state,evidence,gaps,bindings,correctionRequests}`，state为HAS_BINDINGS／NO_LINK／UNRESOLVED；每条binding为`{leftEntityKey,rightEntityKey,relation,linkAssessment}`。NO_LINK必须零绑定。页面固定对不能换成同entry后台用途，旧没有页面固定对的技术recipe仍走其准确历史路径。
-
-同一binding的`linkAssessment.state=NO_LINK`与其关系成立相矛盾，须隔离该binding及其真实依赖，不能仅因根state为HAS_BINDINGS而接受；其他独立绑定及细节保持。程序检查这种显式矛盾，不由结构合法推导业务必然成立。
-
-**细节的归属。** R根`entityDetails`按本任务固定两侧具体定义的catalog键并集保存原有六类细节，键本身决定owner；SOURCE_SELECTION包括候选来源和当前用途两侧，GENERAL_LINK包括固定左右两侧。空数组表示没有新增该类细节，不强制重抄前置已有定义。不依靠唯一CURRENT或全局entity-1／entity-2。v2的`typeCorrespondences`固定为空，不借此开放新的SAME／ISOLATE正式采用，也不按同名合并。独立细节不因另一条关系未决被删除。
-
-**BUSINESS_BINDING。** 输入保留准确contextKey和完整真实前置一次；新增`availableBindings`有限目录，只包含本comparison／pair在R的validReferences中实际存在的`relations`路径及已核两端。输出`bindingResults`与目录具有相同固定键，每项为`{bindingRef,quantityFamilies,comparisons,stateEffects,correctionRequests}`；bindingRef由Schema固定为相应R记录。五量族及SOURCE／CURRENT或LEFT／RIGHT ownerSlot均只在该binding内解释。每条基础量、规则、状态和派生指标依赖准确R绑定和具体owner；坏绑定仅隔离自身及真实后继。目录可为空并明确缺口，不补造关系。
-
-`availableBindings.<bindingKey>`封闭为`{relationRef:RelationRef,owners:{SOURCE:EntityRef,CURRENT:EntityRef}}`，一般联系则owners键恰为LEFT／RIGHT；场景只在已有`contextKey`保存一次。bindingKey由准确R relation路径稳定排序后生成，不依赖模型实体名或数组外的全局编号。B source-map保存相同`availableBindings`及程序侧`useFirstReferenceOrigins.<referenceTaskRef>={sourceKey,inputFingerprint,responseFingerprint,sourceMapSha256}`，不复制R原答。模型输出的bindingRef是该项relationRef，不能换成同任务的另一条合法关系。所有基础量地址位于`/bindingResults/<bindingKey>/quantityFamilies/<family>/measures/<index>`，比较、状态等同理保留bindingKey前缀；当前合法引用须核同一binding，不能以另一个场景的量补位。
-
-**R到B的程序交接。** 五字段`OntologyUsePrerequisites.Snapshot`及其模型输入表示保持不变；新B准备另从同一次已核R outcome取得小型程序侧端点证明。证明只保留R任务、sourceKey、真实输入／回答指纹、原source-map摘要及`useFirstEntityCatalog`、`useFirstEndpointCatalog`两份有限目录，不复制R正文、整张source-map或另一份原答。构造时核Snapshot与实际R outcome的身份、回答及有效地址一致；摘要只是原件定位，不能把调用者自填摘要当来源证明。B按自己recipe的准确R任务和comparison／pair读取有效关系，核所选SOURCE观察及YES决定、或固定PAGE_OPERATION左右用途，再对照原LOCAL具体定义恢复每条绑定的两端。两端在同一个LOCAL时，模型角色不能按任务号、业务名称或关系方向猜测；程序签发的`entity-*`别名仍须按原LOCAL已核具体定义目录顺序及跨场景去重规则独立重算，不能只比定义集合后相信可重签R目录自述的别名分配。缺少或不一致的端点证明按具名前置缺口阻断该B准备，不能转成空目录或NO_LINK。P10及fresh Reader须从完整已保存R source-map、R／L原记录独立重建同一有限投影，核对B保存的`availableBindings`和R来源标识。此交接不新增模型轮次或实体组合任务。
+以下只保留清理前已有实现与有限检查记录；文字中的旧字段/门解释对应旧版本，不产生后续实现义务。
 
 **已发布R的前置桥。** 同run沿已有私有JobOutcome建立有限端点目录；跨run必须使用已核Reader返回的PublishedOutcome建立等价目录，不能捏造private preparedSnapshot。新增`withPublishedReferenceEndpointProofs(List<Snapshot>, List<OntologyUsePublishedOutcome>)`只核实际typed回答、原诊断、validReferences、来源图和真实输入／回答指纹，并从实际sourceMap计算摘要；仍不复制正文或另一份回答。公开产物真实性由其拥有的Reader先核，新工厂本身不是receipt读取器。两种入口在相同实际R内容下产生相同B材料和身份。新接口已显式编译、3项直接检查通过，有限独审无C/I：完整B材料、来源图、组织回执、Schema及指纹等价，局部失效R兄弟不触发整份丢弃；重复、诊断／有效引用不符、缺回答及错误版本拒绝，同源身份在Factory再核。测试最后一项曾误取其他comparison的首条关系，现按实际B场景订正，未据此修改生产。正式Runtime消费仍另验，不以本接口充当publication认证。
 
 **固定来源观察的候选连续性。** SOURCE B的contextKey额外保留程序已核的selectionKey及selectedSource准确地址（仅一次，不复制正文）。即使所选场景没有有效关系、目录为空，原LOCAL观察因局部引文问题处于pending时仍保留在pendingReadingCandidates；不放进validReferenceCatalog，不据此生成业务关系。Wire只准这处固定选择且确为真实LOCAL的pending观察，不能任意追加别的LOCAL来源。SOURCE B声明useRefs必须与Planner实际闭包精确一致：候选用途、当前用途、原R的selectionUseRef，以及本B已声明COMPUTATION依赖所带用途的去重并集。后两类是选择／计算技术上下文，不能当作额外关系端点。只要求前两项的窄修已被原5项B正控证伪；不修改Planner、任务身份、395职责或旧测试来迎合错误校验。依赖任务核对不能替代用途成员核对。旧B v1与GENERAL无此新增来源字段。两项真实反例与原5项B准备正控现均通过；初版误用两端用途集合导致的3项旧正控失败已按实际Planner闭包修复，未改旧测试或任务生成。有限独审已确认原两项P2关闭且无新C/I；此结论仅限准备，不代表正式R/B已执行。
 
 **跨run前置身份。** 新R/B的正式准备使用显式重载，另收现有公开`OntologyRunInputs.PrerequisiteRun`的已排序完整列表。每项准确绑定实际run、publication、sourceKey、useManifest摘要及该publication的真实outcome任务集合摘要；Factory核形状、顺序、同源及manifest一致，实际Reader核来源。这份有限目录进入v3请求指纹的`scope.prerequisiteRuns`，不复制进模型正文，不以目录本身替代真实首轮回答。旧无此参数的准备入口保留空列表的准确历史身份；旧LOCAL/C请求也保持。新增前置、更换publication或摘要漂移会改变新请求身份并在正式重开前检拒绝未授权漂移。批次多kind标识只用于冻结调度分派，每个模型请求仍绑定本任务真实C-v1/R-v2/B-v2协议。该重载与共同编码已显式编译，3项直接检查及B消费6项通过：空目录沿用旧指纹，来源publication变化仅改请求身份，不改模型正文。Runtime真实读取与实际消费另验，不能由此宣称接线已完成。
-
-**程序检查及保存。** Schema复用现有叶、typed ref和共享`$defs`，不按实体组合生成分支；程序再核固定观察、候选归属、YES决定、两端、场景和依赖。R／B的新准确路径须同时进入前置record目录、source-map、Validator、P10、published outcome、fresh Reader和图。P10按相同recipe与原LOCAL重建有限目录，不重新走uniqueCurrent、按名definitionPair或重选BACKEND_OPERATION。旧v1严格按其原路径读取；未知ID、错kind、额外固定comparison和篡改source-map拒绝。结构合法不等于业务成立，候选不自动准入。
-
-**采用依赖与计算原件。** SOURCE关系必须依赖固定选择的原LOCAL观察。观察处于pending可以继续阅读，但它未获采用时，关系及实际B后继不能绕过依赖闭包进入正式业务图；独立根级实体细节不因此删除。独立R-v2关系及根级entityDetails在接受前，须核实际R source-map的sourceKey与输入manifest的sourceKey精确一致；缺失、null或不同均拒绝。B的来源标识须同时核实际R source-map的sourceKey、manifest及保存的origin，重新计算一个摘要不能掩盖来源键漂移。独立R的这一有限来源检查经真实外国来源键反例及修后9项内核直接检查通过，有限Sol复审无新增Critical／Important；其中同LOCAL双角色正控使用native Planner真实R及准确candidate的B，确认SOURCE/CURRENT仍各自明确，不代表完整语义正确或已有395数据受损。新v2派生指标的采用对照实际validationPointer下的原计算，完整核同family、operator、boundaries、各typed引用、source身份、性质及programId；沿用Publisher的同一ID算法，不只核引用合法。消费者核的是尚未加审阅展示层的原目录，不能把后续展示状态当计算原件。这三项有真实反例及修后7项有限内核通过、独立复审关闭原三项缺口且无新C/I；旧P10五项控制随后通过。固定PAGE_OPERATION的NO_LINK另有1项所有权检查通过：待核LOCAL定义仍可准确定位，实际valid目录不被扩充，缺有效owner时依赖闭包拒绝采用，不把所有权可定位写成业务已审。该PAGE NO_LINK检查不证明有正向GENERAL业务关系；同LOCAL双角色另由上述真实候选内核正控覆盖，正式发布与fresh Reader仍分别验收。
-
-B的机械检查直接使用真实`bindingResults`记录路径，不伪造v1回答或丢掉前缀后重新验证。比较清单、五量族和指标派生逐binding处理；一个清单错序不能压掉另一binding的合法指标。当前量及公式的本任务量引用限同一binding，C中的合法共享计算仍可引用。阶段／覆盖、数量类别、基准／累计角色、单位与粒度检查复用已有有限规则。owner从该binding的`availableBindings.owners`取，不回退到全局entity-1／entity-2；派生指标保留准确bindingRef、comparisonRef、measureRefs和ownerRefs，性质仍为分析候选。Validator核实际输入与程序侧有限目录一致、所依赖R记录仍有效及两端基本约束；准确R别名及来源角色的独立复核由持有完整R source-map的P10／fresh Reader完成，不能以单个摘要冒充原件。
-
-**直接验收目标。** 同用途多实体及错角色标签不再整体阻断；错误来源观察、跨用途端点及GENERAL替代仅隔离坏绑定；固定页面对不漂移；同场景两绑定的量和指标分别归属；脚本Provider→正式保存→新进程Reader→目录／图保留准确地址与来源。旧LOCAL／C及R／B v1保持。每项新Schema实测字节，不接受先前约147KB的分支膨胀回归；本节没有新增模型轮次，实际逻辑任务仍由原范围规则生成。
 
 **混合目录发布当前实现。** 对默认 `readingKind=null` 且所选最终范围含 R 或 B 的阶段，Publisher 按真实 C/R/B 任务生成 `MIXED_CATALOG`、排序后的 native `stageKinds` 及对应 admission scope；LOCAL 来自重新打开并核验的前置发布，同次 R/C 是当前发布拥有的结果。B 的端点载体从实际依赖快照和本次 R outcome 重建，再绑定其准备和结果；不可用前置只阻断实际依赖任务。根任务已在真实混合 CLI 脚本分派后安装五文件，原 fresh Reader 因单 kind 字段门禁拒绝。当前 Reader 已按混合 profile 增加四处字段、范围和 admission 绑定的重算，并先核同次 C/R 再以真实 LOCAL 与同次结果校验 B；根任务以现四个消费者的保存类路径实际运行默认混合 CLI，确认 C/R/B 派发、五文件 v4 安装和 fresh Reader 完整 selector 1/1 通过（`W/diagnostics/mixed-current-reader-corrected-navigation`）；当前新启动的正常速度身份也经同一真实混合 CLI／v4 五件／fresh Reader selector 1/1 验证（`W/verification/scoped-mixed-normal-runtime-provider-save-fresh-reader-green`）。跨 LOCAL 的联合重签反例经私有准确栈确认由现有原R回答别名到角色目录门拒绝；这不等于395用途语义已审。
 

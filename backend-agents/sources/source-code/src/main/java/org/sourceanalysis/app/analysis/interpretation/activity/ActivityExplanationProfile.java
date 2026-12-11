@@ -6,7 +6,23 @@ public record ActivityExplanationProfile(
     int maxModelOutputBytes,
     int maxActivitiesPerMaterial,
     int maxValuesPerField,
-    int maxTextCharsPerValue) {
+    int maxTextCharsPerValue,
+    boolean compactReviewJson) {
+
+  public ActivityExplanationProfile(
+      int maxModelInputBytes,
+      int maxModelOutputBytes,
+      int maxActivitiesPerMaterial,
+      int maxValuesPerField,
+      int maxTextCharsPerValue) {
+    this(
+        maxModelInputBytes,
+        maxModelOutputBytes,
+        maxActivitiesPerMaterial,
+        maxValuesPerField,
+        maxTextCharsPerValue,
+        false);
+  }
 
   public ActivityExplanationProfile {
     positive(maxModelInputBytes, "maximum model input bytes");

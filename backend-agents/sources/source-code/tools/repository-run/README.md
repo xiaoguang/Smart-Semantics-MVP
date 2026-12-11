@@ -104,12 +104,8 @@ sed "s|/absolute/path/to/java-17-home|$SOURCE_ANALYSIS_JAVA17_HOME|" \
   .mvn/toolchains.example.xml > .mvn/toolchains.local.xml
 
 mvn -t .mvn/toolchains.local.xml \
-  -Dsourceanalysis.build.directory=target/ontology-runtime -DskipTests compile
-mvn -q -t .mvn/toolchains.local.xml \
   -Dsourceanalysis.build.directory=target/ontology-runtime \
-  -DincludeScope=runtime \
-  -Dmdep.outputFile=target/ontology-runtime/repository-run-classpath.txt \
-  dependency:build-classpath
+  -Dmaven.test.skip=true package
 ```
 
 `.mvn/toolchains.local.xml` is ignored and must not be committed. The tracked example
@@ -117,7 +113,16 @@ contains no developer-machine path.
 
 `sourceanalysis.build.directory` defaults to the module's `target`; the command above
 selects the formal isolated `target/ontology-runtime` output to avoid concurrent IDE
-builds overwriting its classes. The `compile` lifecycle copies the four canonical
+builds overwriting its classes. `package` produces the application JAR, the runtime-only
+`source-analysis-runtime-classpath.txt`, and the atomic
+`source-analysis-runtime.properties` declaration after checking the JAR and approved
+template resources. The declaration records project-relative artifact positions and
+SHA-256 values; it contains no customer configuration, run ID, model answer or source
+material. A compile-only output or an old run-specific export wrapper is not a formal
+launch declaration. Skipping tests in this installation command does not certify
+business results; run the directly relevant verification separately.
+
+The `compile` lifecycle copies the four canonical
 registry resources into that build directory's `classes`. It also restores the three historical registry filenames under
 `target/ontology-codegen` without filtering and overwrites stale copies; it does not
 write the historical workspace's `output-policy-v25.json`. After the regular Maven
@@ -127,7 +132,7 @@ invocation always runs and writes the resulting classes into the selected `class
 The regular compiler retains parameter metadata for the other sources. Use the
 complete lifecycle rather than `compiler:compile`, which skips resource processing
 and this identity compilation. Record the class and resource SHA-256 values when
-establishing a formal runtime; the pending closeout verification owns their receipts.
+establishing a formal runtime; retain the declaration and the relevant verification receipts.
 
 Application compilation and tests remain on that Java 17 toolchain. The configured
 google-java-format 1.36.1 requires a JDK 21+ Maven host for Spotless and the complete
@@ -146,21 +151,42 @@ For the examples below:
 ```bash
 CONFIG=/absolute/path/to/ignored/repository-run.yaml
 export SOURCE_ANALYSIS_JAVA_HOME="$SOURCE_ANALYSIS_JAVA17_HOME"
-export SOURCE_ANALYSIS_CLASSPATH="target/ontology-runtime/classes:$(cat target/ontology-runtime/repository-run-classpath.txt)"
+export SOURCE_ANALYSIS_RUNTIME_DECLARATION="$PWD/target/ontology-runtime/source-analysis-runtime.properties"
+export SOURCE_ANALYSIS_EXPECTED_RUNTIME_SHA256="$(shasum -a 256 "$SOURCE_ANALYSIS_RUNTIME_DECLARATION" | awk '{print $1}')"
+unset SOURCE_ANALYSIS_CLASSPATH
 SOURCE_ANALYSIS=(bin/source-analysis --config "$CONFIG")
 ```
 
 The configuration path must be absolute. Relative configuration paths are rejected so
 that a saved run never changes meaning with the caller's working directory.
-The launcher resolves classpath entries through symlinks and accepts the module's
-exactly one of the formal `target/classes` or `target/ontology-runtime/classes`, or
-the application jar directly under either build directory, plus runtime jars from
-the selected JDK or the user's `~/.m2/repository`. Empty entries, other class
-directories, multiple or repeated application roots, and temporary/workspace overlays
-are rejected. A `source-code-analysis-agent-*.jar` is accepted only as the single
-formal application root, never as a Maven or JDK dependency. The runtime dependency
-file must be generated with `includeScope=runtime` and must not include test jars.
-The launcher does not build the application or invoke a customer's tools.
+The launcher selects the application JAR and runtime-only dependency list from the
+formal declaration and checks their hashes before entering the Java CLI. By default
+it reads `target/source-analysis-runtime.properties`; set
+`SOURCE_ANALYSIS_RUNTIME_DECLARATION` explicitly for the installed isolated build.
+The full Skill sequence pins the exact declaration bytes through
+`SOURCE_ANALYSIS_EXPECTED_RUNTIME_SHA256`, records a copy with its operational
+receipts, and preserves that pin through the final independent artifact queries. A
+new build installed during a running sequence is a mismatch, not permission to
+silently switch versions. No file timestamp or historical run directory selects a
+runtime.
+
+A supplied `SOURCE_ANALYSIS_CLASSPATH` must equal the classpath derived from the
+declaration; a stale application JAR or test dependency list is rejected. The
+existing formal-directory, single-application-root and Maven/JDK dependency checks
+still apply: no temporary/workspace overlay, empty classpath entry or second
+application root is admitted. The dependency list is produced with
+`includeScope=runtime`, not copied from a test classpath. Missing or changed
+artifacts fail before customer-source work or Provider startup. The launcher does
+not build the application or invoke a customer's tools.
+
+For a new ordinary two-layer ontology run, the Skill carries the actual returned
+source/technical/first-layer/second-layer run IDs to their consumers and finishes
+with `artifact --run <the new second-layer run> --key ONTOLOGY_VIEW_HTML`. The
+current Reader loads the approved fixed template packaged in this declared JAR and
+fills it from that run's verified JSON. Save the whole CLI stdout; do not apply a
+second page template or reuse a previous run's HTML. Historical artifacts retain
+their exact read contracts under the current declared Reader; declaration checking
+does not rewrite their raw answers, sources, configuration or identities.
 
 ## Commands
 

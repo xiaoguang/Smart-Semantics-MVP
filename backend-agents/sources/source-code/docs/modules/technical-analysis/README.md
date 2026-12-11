@@ -4,7 +4,9 @@
 
 更换同技术栈系统时，应先查[技术适用条件与失效边界](../../reviews/framework-applicability-and-failure-boundaries.md)。Maven设置、框架信号、有限前端封装、动态SQL及真实业务范围分别验收；同为Java／Spring／MyBatis／Vue不构成完整覆盖或语义正确承诺。
 
-固定封装名、已解析传递依赖的能力识别及静默漏采已单列为必须修复的程序问题，见[通用薄设计](portability-remediation.md)和[执行验证计划](../../plans/technical-analysis-portability-thin-remediation.md)。新设计复用当前合并技术链，不以四独立操作已完成为前提；只扩有限静态绑定、准确能力报告和程序侧范围解释。当前仍未实施，不把其他语言/动态执行等明确能力边界一并列成待修bug。
+固定封装名、已解析传递依赖的能力识别及静默漏采已单列为必须修复的程序问题，见[通用薄设计](portability-remediation.md)和[执行验证计划](../../plans/technical-analysis-portability-thin-remediation.md)。新设计复用当前合并技术链，不以四独立操作已完成为前提；只扩有限静态绑定、准确能力报告和程序侧范围解释。有限生产实现和正式接线已经落地，最终定向验收回执由交付报告记录；不把其他语言/动态执行等明确能力边界一并列成待修bug。
+
+该有限生产关闭已通过两个中性项目的真实JDT/Node、官方直接及传递依赖、原生CLI发布、新JVM读取和首轮实际请求交接；旧业务原答/来源/额度保持。具体新修复、16项Java及25项Node检查、实际导出HTML和未关闭边界见[生产验收回执](../../reviews/technical-analysis-portability-production-acceptance.md)。
 
 ## 1. 本次只解决什么
 

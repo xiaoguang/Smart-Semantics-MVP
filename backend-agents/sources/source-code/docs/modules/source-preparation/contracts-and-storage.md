@@ -258,7 +258,7 @@ scope/readiness和来源ref贯通ApplicationProfile的透传、JavaCodeIndex的s
 
 当前记录纠正的定向读取增量已实现：`PreparedVerifiedSourceTextReader.reopen(VerifiedSourceInventoryReference, List<String> selectedRelativePaths)` 接受非空、无重复的准确已登记相对路径，不做 glob、目录展开或路径别名归一化。所有选择先与完整已认证 inventory 匹配；缺项、排除、非文本或重复选择整体拒绝。返回 documents 只含选中文本，按无符号 UTF-8 路径排序；snapshot、scope、repositoryCompletionEligible、descriptor refs 和 controls 保持完整来源的原值，因此 scope/eligible 描述来源 inventory，不证明该次 documents 覆盖全库。
 
-为避免定向读取仍核全库正文，新增明确命名的内部跨包接缝 `SourcePreparationReader.reopenMetadata(reportReference)` 与 `PreparedSourceArchive.reopenMetadata(sourceVersionId)`；私有 prerequisite links 由 `archive.reopenPublicationLinksMetadata(sourceVersionId, reportAddress)` 沿相同元数据边界认证。Reader 与完整 reopen 共用全部 M1→M2→M3→Step、私有事实/manifest、source identity、inventory 投影和 controls 核验，仅不遍历 blob；archive 元数据入口不表示全库正文已核。只有选中条目再经现有 `archive.open` 完整核对登记身份、长度及 SHA-256、严格 UTF-8 后返回正文；未选正文读取为零。原 `reopen` 的全正文核验及失败语义保持。这些明确入口不增加 Agent/CLI、wire、模型调用或来源扫描能力。
+为避免定向读取仍核全库正文，内部跨包接缝为 `SourcePreparationReader.reopenMetadata(reportReference)` 与 `PreparedSourceArchive.reopenMetadata(sourceVersionId)`；私有 prerequisite links 由 `archive.reopenPublicationLinksMetadata(sourceVersionId, reportAddress)` 沿相同元数据边界认证。Reader 与完整 reopen 共用全部 M1→M2→M3→Step、私有事实/manifest、source identity、inventory 投影和 controls 核验，仅不遍历 blob；archive 元数据入口不表示全库正文已核。当前Prepared reader在同一次选读中使用 `archive.openVerifiedBlobs` 取得操作内的既有BlobReader，目录元数据核验一次，各选中条目仍完整核对登记身份、长度及 SHA-256、严格 UTF-8 后返回正文；未选正文读取为零。新操作重新认证。旧 `archive.open`、完整 `reopen` 的核验及失败语义保持。这些明确入口不增加 Agent/CLI、wire、模型调用或来源扫描能力。
 
 直接验证由 `SourcePreparationRevisionTest` 的三个选读用例及既有 exclusion closure 用例覆盖：未选 blob 删除后，准确选读保持可用，完整重开仍拒绝；所选内容 hash、私有 manifest 或 prerequisite links 损坏均拒绝，排除范围及全部来源 refs/controls 保持。它们不证明未选正文完整，也不代替调用方的完整来源绑定检查。
 
@@ -293,3 +293,7 @@ scope/readiness和来源ref贯通ApplicationProfile的透传、JavaCodeIndex的s
 语义准备格式的直接回归还在删除原目录后启动独立 Java 进程，通过正式 CLI 读取 readiness。该断言核对保存结果，既不依赖原目录，也不复用写入进程中的对象。
 
 技术下游按已经认证的源码准备收据及准确策略拥有者选择 inventory/readiness 格式。应用发现和 Java 索引发布分别核对同一准备引用的实物，旧格式只匹配原字段，语义格式只匹配命名字段。格式选择辅助方法不授予来源权限；同源准备 Reader、原收据、上游绑定与摘要核验继续执行。该交接由同一无客户工具 CLI 夹具覆盖两种格式。
+
+### 同次正文批量读取的认证边界
+
+本体内存前置整改正在接入`PreparedSourceArchive.openVerifiedBlobs(sourceVersionId)`：archive自身认证冻结目录/事实一次后返回既有`SourcePreparationBlobReader`，单次正文投影复用准确的条目索引。每次打开仍核完整条目、非符号链接和正文大小/摘要；新操作重新认证，旧`open`和外层SourcePreparationReader完整重开语义保持。不能传入外部创建的“已验证”事实跳过认证。实现及实测状态以本体原计划前置checklist和直接测试为准，当前尚未通过生产验收。

@@ -8,13 +8,16 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.sourceanalysis.app.adapter.provider.StructuredModelProvider;
 import org.sourceanalysis.app.adapter.provider.StructuredModelProviderFailure;
 import org.sourceanalysis.app.adapter.provider.StructuredModelRequest;
@@ -24,8 +27,12 @@ import org.sourceanalysis.app.analysis.code.EntrySeed;
 import org.sourceanalysis.app.analysis.code.SourceRange;
 import org.sourceanalysis.app.analysis.interpretation.ModelRuntimeIdentityV1;
 import org.sourceanalysis.app.analysis.material.CodeReadingMaterialSet;
+import org.sourceanalysis.app.analysis.persistence.PersistenceMaterialIndex;
+import org.sourceanalysis.app.artifact.AnalysisRunId;
 import org.sourceanalysis.app.artifact.CanonicalJsonCodec;
 import org.sourceanalysis.app.artifact.ImmutableBytes;
+import org.sourceanalysis.app.runtime.modeljob.ModelJobCapacityProfile;
+import org.sourceanalysis.app.runtime.modeljob.PrivateModelJobResultStore;
 
 /** Direct regression tests for bounded, packet-local Activity reading guardrails. */
 class ActivityReadingCoordinatorGuardrailTest {
@@ -213,6 +220,380 @@ class ActivityReadingCoordinatorGuardrailTest {
         .isNotEmpty();
     assertThat(scalarText(selection.path("navigation").path("availableUnits")))
         .contains("M3", "M12");
+  }
+
+  @Test
+  void continuationReservesTheCompleteMenuBeforeOptionalSelectedBodies() throws Exception {
+    ActivityMaterialView view = neutralView(50, 40, 140);
+    StructuredModelRequest request = continuationMenu(view, 14_000, 0);
+    JsonNode input = new CanonicalJsonCodec().parseCanonical(request.untrustedInputJson());
+    assertThat(input.at("/navigation/catalogStatus").asText()).isEqualTo("COMPLETE");
+    assertThat(stringList(input.at("/navigation/availableUnits"), "unitKey")).hasSize(49);
+    assertThat(input.at("/selectedUnitDirectory")).hasSize(49);
+    assertThat(scalarText(input.path("completeUnits"))).contains(body("entry", 40));
+    assertThat(input.path("completeUnits").size()).isLessThan(49);
+    assertThat(request.systemInstructions()).contains("requiredUnitKeys");
+    assertThat(new CanonicalJsonCodec().parseStrictJson(request.outputJsonSchema())
+        .at("/properties/slices/items/properties/requiredUnitKeys/minItems").asInt()).isEqualTo(1);
+  }
+
+  @Test
+  void forwardsRequestedMissingBodiesWithoutChangingTheArchivedRequestOrMenu(@TempDir Path journal) {
+    var view = neutralView(50, 40, 140);
+    var profile = new ActivityReadingProfile(20_000, 3_000, 128, 4, 32);
+    var codec = new CanonicalJsonCodec();
+    var previous = interruptedSelection(journal, view, profile, codec, 50);
+    var archived = previous.request();
+    var input = codec.parseCanonical(archived.untrustedInputJson());
+    assertThat(stringList(input.path("selectedUnitKeys"))).contains("M50");
+    var previousBodyRefs = stringList(input.path("completeUnits"), "ref");
+    assertThat(previousBodyRefs).startsWith("M1").hasSizeGreaterThan(1).doesNotContain("M50");
+    String alreadyPresented = previousBodyRefs.get(1);
+    String scopes = """
+        [{"sliceKey":"detail","entryKeys":["E1"],"requiredUnitKeys":["M50"],"sharedContextUnitKeys":[],"scope":"read the detail"}]
+        """;
+    var accepted = previous.advance(ImmutableBytes.copyOf(
+        responseV2("[]", "[\"" + alreadyPresented + "\",\"M50\"]", scopes, "[\"detail\"]", "[]", false)
+            .getBytes(StandardCharsets.UTF_8)));
+    var defaultNext = accepted.next().request();
+    var prioritized = accepted.next(ActivityReadingCoordinator.NextSelectionBodyOrder.REQUESTED_MISSING_FIRST).request();
+    var standardInput = (ObjectNode) codec.parseCanonical(defaultNext.untrustedInputJson());
+    var prioritizedInput = (ObjectNode) codec.parseCanonical(prioritized.untrustedInputJson());
+    assertThat(stringList(standardInput.path("completeUnits"), "ref")).doesNotContain("M50");
+    assertThat(stringList(prioritizedInput.path("completeUnits"), "ref")).startsWith("M1").contains("M50");
+    assertThat(scalarText(prioritizedInput.path("completeUnits"))).contains(body("unit50", 140));
+    assertThat(prioritized.taskId()).isEqualTo(defaultNext.taskId());
+    assertThat(prioritized.systemInstructions()).isEqualTo(defaultNext.systemInstructions());
+    assertThat(prioritized.outputJsonSchema()).isEqualTo(defaultNext.outputJsonSchema());
+    assertThat(prioritized.untrustedInputJson().size() + prioritized.outputJsonSchema().size()
+        + prioritized.systemInstructions().getBytes(StandardCharsets.UTF_8).length)
+        .isLessThanOrEqualTo(profile.maxModelInputBytes());
+    var bodyFields = List.of("completeUnits", "completeUnitsStatus");
+    prioritizedInput.remove(bodyFields);
+    standardInput.remove(bodyFields);
+    assertThat(prioritizedInput).isEqualTo(standardInput);
+    assertThat(accepted.next(ActivityReadingCoordinator.NextSelectionBodyOrder.SOURCE_ORDER).request()).isEqualTo(defaultNext);
+    assertThat(previous.request()).isEqualTo(archived);
+
+    var noUnsentRequest = previous.advance(ImmutableBytes.copyOf(
+        responseV2("[]", "[\"" + alreadyPresented + "\"]", scopes, "[\"detail\"]", "[]", false)
+            .getBytes(StandardCharsets.UTF_8)));
+    assertThatThrownBy(() -> noUnsentRequest.next(ActivityReadingCoordinator.NextSelectionBodyOrder.REQUESTED_MISSING_FIRST))
+        .hasMessage("ACTIVITY_CONTINUATION_REQUESTED_BODIES_UNAVAILABLE");
+    assertThat(noUnsentRequest.next().request()).isEqualTo(defaultNext);
+  }
+
+  @Test
+  void prospectiveSelectionKeepsPriorBodiesWithoutExtendingReadingRounds(@TempDir Path journal) {
+    var view = neutralView(50, 40, 140);
+    var archived = new ActivityReadingProfile(20_000, 3_000, 128, 1, 32);
+    var codec = new CanonicalJsonCodec();
+    var initial = interruptedSelection(journal, view, archived, codec, 50);
+    var oldRequest = initial.request();
+    var order = ActivityReadingCoordinator.NextSelectionBodyOrder.REQUESTED_MISSING_FIRST;
+    String scopes = """
+        [{"sliceKey":"detail","entryKeys":["E1"],"requiredUnitKeys":["M50"],"sharedContextUnitKeys":[],"scope":"read detail"}]
+        """;
+    var oldInput = codec.parseCanonical(oldRequest.untrustedInputJson());
+    assertThat(oldInput.path("completeUnitsStatus").asText()).isEqualTo("PARTIAL_FOR_CAPACITY");
+    var delivered = stringList(oldInput.path("completeUnits"), "ref");
+    assertThat(delivered).contains("M1").doesNotContain("M50");
+    var answer = ImmutableBytes.copyOf(responseV2("[]", "[\"M50\"]", scopes, "[\"detail\"]", "[]", false)
+        .getBytes(StandardCharsets.UTF_8));
+    var predecessor = initial.advance(answer);
+    var oldLimitNext = predecessor.next(order);
+    assertThat(predecessor.next(order, archived, null).request()).isEqualTo(oldLimitNext.request());
+
+    var provider = new ModelJobCapacityProfile(125_000, 20, 200, "UTF8_BYTE_ESTIMATE");
+    var wrongRounds = new ActivityReadingProfile(110_000, 3_000, 128, 2, 32);
+    assertThatThrownBy(() -> predecessor.next(order, wrongRounds, provider))
+        .hasMessage("ACTIVITY_CONTINUATION_SELECTION_EXECUTION_DRIFT");
+    assertThatThrownBy(() -> predecessor.next(order, archived, provider))
+        .hasMessage("ACTIVITY_CONTINUATION_PROSPECTIVE_CAPACITY_NOT_INCREASED");
+    var tooSmall = new ActivityReadingProfile(20_001, 3_000, 128, 1, 32);
+    assertThatThrownBy(() -> predecessor.next(order, tooSmall, provider))
+        .hasMessage("ACTIVITY_CONTINUATION_PROSPECTIVE_BODIES_NOT_DELIVERED");
+
+    var prospective = new ActivityReadingProfile(110_000, 3_000, 128, 1, 32);
+    assertThatThrownBy(() -> predecessor.next(
+        ActivityReadingCoordinator.NextSelectionBodyOrder.SOURCE_ORDER, prospective, provider))
+        .hasMessage("ACTIVITY_CONTINUATION_SELECTION_LIMIT");
+    var exactTrial = predecessor.next(order, prospective, provider);
+    assertThat(exactTrial.recoveredDecisions()).isEqualTo(initial.recoveredDecisions() + 1);
+    assertThat(exactTrial.previousRequest()).isEqualTo(oldLimitNext.previousRequest());
+    assertThat(exactTrial.request().taskId()).isEqualTo(oldLimitNext.request().taskId());
+    assertThat(exactTrial.previousRequest().maxOutputBytes()).isEqualTo(archived.maxModelOutputBytes());
+    assertThat(exactTrial.request().outputJsonSchema()).isEqualTo(oldLimitNext.request().outputJsonSchema());
+    assertThat(exactTrial.request().systemInstructions()).isEqualTo(oldLimitNext.request().systemInstructions());
+    provider.requireFits(exactTrial.request());
+    var delivery = codec.parseCanonical(exactTrial.request().untrustedInputJson());
+    assertThat(stringList(delivery.path("completeUnits"), "ref")).containsAll(delivered).contains("M50");
+    assertThat(initial.request()).isEqualTo(oldRequest);
+    assertThat(initial.advance(answer).next(order).request()).isEqualTo(oldLimitNext.request());
+    assertThat(initial.advance(answer).next(order, prospective, provider).request()).isEqualTo(exactTrial.request());
+    assertThatThrownBy(() -> exactTrial.advance(answer).next(order, prospective, provider))
+        .hasMessage("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+  }
+
+  @Test
+  void anExplicitNewRoundRequiresAnUndeliveredFrozenBodyAndKeepsThePriorScope(@TempDir Path journal) {
+    var view = neutralView(50, 40, 140);
+    var oldProfile = new ActivityReadingProfile(20_000, 3_000, 128, 1, 32);
+    var codec = new CanonicalJsonCodec();
+    var initial = interruptedSelection(journal, view, oldProfile, codec, 3);
+    var order = ActivityReadingCoordinator.NextSelectionBodyOrder.REQUESTED_MISSING_FIRST;
+    String scope = """
+        [{"sliceKey":"detail","entryKeys":["E1"],"requiredUnitKeys":["M50"],"sharedContextUnitKeys":[],"scope":"original detail scope"}]
+        """;
+    var firstAnswer = ImmutableBytes.copyOf(responseV2("[]", "[\"M50\"]", scope,
+        "[\"detail\"]", "[]", false).getBytes(StandardCharsets.UTF_8));
+    var archived = initial.advance(firstAnswer).next(order);
+    var archiveRequest = archived.request();
+    var input = codec.parseCanonical(archiveRequest.untrustedInputJson());
+    assertThat(input.path("completeUnitsStatus").asText()).isEqualTo("COMPLETE");
+    var priorBodies = stringList(input.path("completeUnits"), "ref");
+    assertThat(priorBodies).contains("M1", "M50").doesNotContain("M49");
+
+    var newRound = new ActivityReadingProfile(20_000, 3_000, 128, 2, 32);
+    var genuineAnswer = ImmutableBytes.copyOf(responseV2("[]", "[\"M49\"]", "[]",
+        "[\"detail\"]", "[]", false).getBytes(StandardCharsets.UTF_8));
+    var prior = archived.advance(genuineAnswer);
+    assertThatThrownBy(() -> prior.next(order)).hasMessage("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+    assertThatThrownBy(() -> prior.next(order, oldProfile, null))
+        .hasMessage("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+    var wrongNav = new ActivityReadingProfile(20_000, 3_000, 129, 2, 32);
+    assertThatThrownBy(() -> prior.next(order, wrongNav, null))
+        .hasMessage("ACTIVITY_CONTINUATION_SELECTION_EXECUTION_DRIFT");
+
+    var repeatAnswer = ImmutableBytes.copyOf(responseV2("[]", "[\"M50\"]", "[]",
+        "[\"detail\"]", "[]", false).getBytes(StandardCharsets.UTF_8));
+    assertThatThrownBy(() -> archived.advance(repeatAnswer).next(order, newRound, null))
+        .hasMessage("ACTIVITY_CONTINUATION_REQUESTED_BODIES_UNAVAILABLE");
+    var unboundAnswer = ImmutableBytes.copyOf(responseV2("[]", "[\"M51\"]", "[]",
+        "[\"detail\"]", "[]", false).getBytes(StandardCharsets.UTF_8));
+    assertThatThrownBy(() -> archived.advance(unboundAnswer)).hasMessage("ACTIVITY_READING_UNIT_UNKNOWN");
+
+    var extra = prior.next(order, newRound, null);
+    assertThat(extra.recoveredDecisions()).isEqualTo(archived.recoveredDecisions() + 1);
+    assertThat(extra.request().taskId()).isNotEqualTo(archiveRequest.taskId());
+    assertThat(extra.request().outputJsonSchema()).isEqualTo(archiveRequest.outputJsonSchema());
+    var sent = codec.parseCanonical(extra.request().untrustedInputJson());
+    assertThat(stringList(sent.path("completeUnits"), "ref")).containsAll(priorBodies).contains("M49");
+    assertThat(sent.at("/scopeState/definedSlices/0/scope").asText()).isEqualTo("original detail scope");
+    assertThat(initial.advance(firstAnswer).next(order).request()).isEqualTo(archiveRequest);
+    assertThat(archived.advance(genuineAnswer).next(order, newRound, null).request()).isEqualTo(extra.request());
+    assertThatThrownBy(() -> extra.advance(genuineAnswer).next(order))
+        .hasMessage("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+  }
+
+  private static ActivityReadingCoordinator.PreparedSelection interruptedSelection(
+      Path journal, ActivityMaterialView view, ActivityReadingProfile profile, CanonicalJsonCodec codec,
+      int lastInitiallySelected) {
+    var retry = ActivityRetryProfile.defaults();
+    var stages = new PrivateModelJobResultStore(journal,
+        AnalysisRunId.parse("analysis-run:" + "9".repeat(64)), "activity");
+    String job = "a".repeat(64);
+    String initialUnits = java.util.stream.IntStream.rangeClosed(2, lastInitiallySelected)
+        .mapToObj(index -> "\"M" + index + "\"")
+        .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+    StructuredModelProvider historical = request -> {
+      int page = codec.parseCanonical(request.untrustedInputJson()).at("/navigation/currentPage").asInt();
+      if (page == 0) throw new AssertionError("stop before the next historical selection");
+      return new StructuredModelResponse(ImmutableBytes.copyOf(
+          response("[]", page == 1 ? initialUnits : "[]", "[]").getBytes(StandardCharsets.UTF_8)), IDENTITY);
+    };
+    assertThatThrownBy(() -> new ActivityReadingCoordinator(historical, retry, stages, job)
+        .coordinate(view, profile)).hasMessage("stop before the next historical selection");
+    return ActivityReadingCoordinator.prepareNextSelection(view, profile, profile, retry, stages, job, null);
+  }
+
+  @Test
+  void nativePrefixCanCarryMissingBodiesIntoTheNextUnusedSelection(@TempDir Path journal) {
+    var context = nativePrefixWithMissingBody(journal, 4);
+    var standard = context.prepare(ActivityReadingCoordinator.NextSelectionBodyOrder.SOURCE_ORDER);
+    var preferred = context.prepare(ActivityReadingCoordinator.NextSelectionBodyOrder.REQUESTED_MISSING_FIRST);
+    assertThat(preferred.previousRequest()).isEqualTo(standard.previousRequest());
+    assertThat(preferred.recoveredDecisions()).isEqualTo(3);
+    assertThat(preferred.request().taskId()).isEqualTo(standard.request().taskId());
+    assertThat(stringList(new CanonicalJsonCodec().parseCanonical(preferred.request().untrustedInputJson())
+        .path("completeUnits"), "ref")).contains("M50");
+  }
+
+  @Test
+  void mayDeliverProvenMissingBodiesOnceAfterTheOrdinaryRoundLimit(@TempDir Path journal) {
+    var context = nativePrefixWithMissingBody(journal, 1);
+    assertThatThrownBy(() -> context.prepare(ActivityReadingCoordinator.NextSelectionBodyOrder.SOURCE_ORDER))
+        .hasMessage("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+    var preferred = context.prepare(ActivityReadingCoordinator.NextSelectionBodyOrder.REQUESTED_MISSING_FIRST);
+    assertThat(preferred.request().taskId()).contains(":continuation-selection:3:");
+    assertThat(stringList(new CanonicalJsonCodec().parseCanonical(preferred.request().untrustedInputJson())
+        .path("completeUnits"), "ref")).contains("M50");
+    var nextAnswer = responseV2("[]", "[\"M49\"]", "[]", "[]", "[]", false);
+    var saved = preferred.advance(ImmutableBytes.copyOf(nextAnswer.getBytes(StandardCharsets.UTF_8)));
+    assertThatThrownBy(() -> saved.next(ActivityReadingCoordinator.NextSelectionBodyOrder.REQUESTED_MISSING_FIRST))
+        .hasMessage("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+  }
+
+  private record NativeSelectionFixture(ActivityMaterialView view, ActivityReadingProfile profile,
+      ActivityRetryProfile retry, PrivateModelJobResultStore stages, String job) {
+    ActivityReadingCoordinator.PreparedSelection prepare(ActivityReadingCoordinator.NextSelectionBodyOrder order) {
+      return ActivityReadingCoordinator.prepareNextSelection(view, profile, profile, retry, stages, job, null, order);
+    }
+  }
+
+  private static NativeSelectionFixture nativePrefixWithMissingBody(Path journal, int rounds) {
+    var view = neutralView(50, 40, 140);
+    var profile = new ActivityReadingProfile(20_000, 3_000, 128, rounds, 32);
+    var retry = ActivityRetryProfile.defaults();
+    var codec = new CanonicalJsonCodec();
+    var stages = new PrivateModelJobResultStore(journal,
+        AnalysisRunId.parse("analysis-run:" + "8".repeat(64)), "activity");
+    String job = "a".repeat(64);
+    String allOptional = java.util.stream.IntStream.rangeClosed(2, 50)
+        .mapToObj(index -> "\"M" + index + "\"")
+        .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+    StructuredModelProvider historical = request -> {
+      var input = codec.parseCanonical(request.untrustedInputJson());
+      int page = input.path("navigation").path("currentPage").asInt();
+      if (page == 0 && !request.taskId().contains(":selection:2:")) {
+        throw new AssertionError("stop before the next native selection");
+      }
+      if (page == 0) {
+        assertThat(stringList(input.path("completeUnits"), "ref")).doesNotContain("M50");
+      }
+      String answer = responseV2("[]", page == 1 ? allOptional : page == 0 ? "[\"M50\"]" : "[]",
+          "[]", "[]", "[]", false);
+      return new StructuredModelResponse(ImmutableBytes.copyOf(answer.getBytes(StandardCharsets.UTF_8)), IDENTITY);
+    };
+    try {
+      new ActivityReadingCoordinator(historical, retry, stages, job).coordinate(view, profile);
+    } catch (AssertionError stop) {
+      assertThat(stop).hasMessage("stop before the next native selection");
+    }
+    return new NativeSelectionFixture(view, profile, retry, stages, job);
+  }
+
+  @Test
+  void continuationUsesCompactMenuThenPagesWithoutLosingSourceUnitKeys() throws Exception {
+    ActivityMaterialView view = neutralView(80, 40, 140);
+    CanonicalJsonCodec codec = new CanonicalJsonCodec();
+    JsonNode compact = codec.parseCanonical(continuationMenu(view, 13_000, 0).untrustedInputJson());
+    assertThat(compact.at("/navigation/catalogStatus").asText()).isEqualTo("KEY_NAME_ONLY");
+    List<String> allKeys = stringList(compact.at("/navigation/availableUnits"), "unitKey");
+    assertThat(allKeys).hasSize(79);
+
+    JsonNode first = codec.parseCanonical(continuationMenu(view, 10_500, 0).untrustedInputJson());
+    int count = first.at("/navigation/catalogPages").asInt();
+    assertThat(first.at("/navigation/catalogStatus").asText()).isEqualTo("PAGED");
+    assertThat(count).isGreaterThan(1);
+    List<String> pagedKeys = new ArrayList<>();
+    for (int index = 0; index < count; index++) {
+      StructuredModelRequest request = continuationMenu(view, 10_500, index);
+      JsonNode input = codec.parseCanonical(request.untrustedInputJson());
+      assertThat(input.at("/navigation/catalogPage").asInt()).isEqualTo(index + 1);
+      assertThat(input.at("/navigation/catalogRemainingPages").asInt())
+          .isEqualTo(count - index - 1);
+      assertThat(input.path("selectedUnitDirectory")).hasSize(49);
+      assertThat(scalarText(input.path("completeUnits"))).contains(body("entry", 40));
+      assertThat(request.untrustedInputJson().size() + request.outputJsonSchema().size()
+          + request.systemInstructions().getBytes(StandardCharsets.UTF_8).length)
+          .isLessThanOrEqualTo(10_500);
+      pagedKeys.addAll(stringList(input.at("/navigation/availableUnits"), "unitKey"));
+    }
+    assertThat(pagedKeys).containsExactlyElementsOf(allKeys);
+  }
+
+  @Test
+  void continuationChecksBothExactLocalAndProviderLimitsBeforeDispatch() throws Exception {
+    ActivityMaterialView view = neutralView(50, 40, 140);
+    StructuredModelRequest request = continuationMenu(view, 14_000, 0);
+    var codec = new CanonicalJsonCodec();
+    ObjectNode input = (ObjectNode) codec.parseCanonical(request.untrustedInputJson());
+    ObjectNode plusOneByte = input.deepCopy();
+    plusOneByte.put("completeUnitsStatus", input.path("completeUnitsStatus").asText() + "x");
+    int requestBytes = request.untrustedInputJson().size();
+    int exactLocal = requestBytes + request.outputJsonSchema().size()
+        + request.systemInstructions().getBytes(StandardCharsets.UTF_8).length;
+    ActivityReadingProfile localProfile = new ActivityReadingProfile(exactLocal, 3_000, 128, 4, 32);
+    ActivityReadingCoordinator local = new ActivityReadingCoordinator(new ScriptedProvider());
+    assertThat(continuationRequest(local, view, localProfile, input)).isEqualTo(request);
+    String expected =
+        "ACTIVITY_READING_CONTINUATION_INPUT_CAPACITY:" + (requestBytes + 1) + "/" + requestBytes;
+    assertThatThrownBy(() -> continuationRequest(local, view, localProfile, plusOneByte))
+        .hasRootCauseMessage(expected);
+
+    var generous = new ModelJobCapacityProfile(100_000, 20, 150, "UTF8_BYTE_ESTIMATE");
+    long exactProvider = generous.estimatedTokens(request);
+    var limited = new ActivityReadingCoordinator(
+        new ScriptedProvider(), ActivityRetryProfile.defaults(), null, null,
+        new ModelJobCapacityProfile(exactProvider, 20, 150, "UTF8_BYTE_ESTIMATE"));
+    ActivityReadingProfile providerProfile = new ActivityReadingProfile(20_000, 3_000, 128, 4, 32);
+    assertThat(continuationRequest(limited, view, providerProfile, input)).isEqualTo(request);
+    assertThatThrownBy(() -> continuationRequest(limited, view, providerProfile, plusOneByte))
+        .hasRootCauseMessage(expected);
+    assertThatThrownBy(() -> continuationMenu(neutralView(50, 2_600, 140), 14_000, 0))
+        .hasRootCauseInstanceOf(IllegalStateException.class)
+        .hasStackTraceContaining("ACTIVITY_READING_CONTINUATION_INPUT_CAPACITY:");
+  }
+
+  @Test
+  void continuationKeepsSelectedStatementWithItsOriginalShortKeyAndCompleteXml() throws Exception {
+    ActivityMaterialView view = neutralViewWithStatement();
+    StructuredModelRequest request = continuationMenu(view, 14_000, 0);
+    JsonNode input = new CanonicalJsonCodec().parseCanonical(request.untrustedInputJson());
+    assertThat(scalarText(input.path("selectedUnitDirectory"))).contains("X1", "findById", "select");
+    assertThat(scalarText(input.path("completeUnits"))).contains("X1", "SELECT * FROM sample");
+  }
+
+  private static StructuredModelRequest continuationMenu(
+      ActivityMaterialView view, int inputLimit, int menuPageIndex) throws Exception {
+    var codec = new CanonicalJsonCodec();
+    ObjectNode full = (ObjectNode) codec.parseCanonical(
+        new ActivityMaterialProjector().materialize(view).modelInputJson());
+    Set<String> selected = new LinkedHashSet<>();
+    full.path("methods").forEach(method -> {
+      if (selected.size() < 49) selected.add(method.path("ref").asText());
+    });
+    full.path("statements").forEach(statement -> selected.add(statement.path("ref").asText()));
+    ActivityReadingProfile profile = new ActivityReadingProfile(inputLimit, 3_000, 128, 4, 32);
+    var coordinator = new ActivityReadingCoordinator(new ScriptedProvider());
+    Class<?> state = Class.forName(ActivityReadingCoordinator.class.getName() + "$ReadingScopeState");
+    Method empty = state.getDeclaredMethod("empty");
+    empty.setAccessible(true);
+    Object scope = empty.invoke(null);
+    Method entries = ActivityReadingCoordinator.class.getDeclaredMethod("entryMethodRefs", ObjectNode.class);
+    entries.setAccessible(true);
+    Method units = ActivityReadingCoordinator.class.getDeclaredMethod("units", ObjectNode.class, Set.class);
+    units.setAccessible(true);
+    Method initialPages = ActivityReadingCoordinator.class.getDeclaredMethod(
+        "pages", ObjectNode.class, LinkedHashMap.class, ActivityReadingProfile.class, CanonicalJsonCodec.class);
+    initialPages.setAccessible(true);
+    Object pages = initialPages.invoke(null, full, units.invoke(null, full, entries.invoke(null, full)),
+        profile, codec);
+    Method budget = ActivityReadingCoordinator.class.getDeclaredMethod("continuationSelectionBodyLimit",
+        ActivityMaterialView.class, ActivityReadingProfile.class, String.class, int.class, int.class);
+    budget.setAccessible(true);
+    int requestBodyLimit = (int) budget.invoke(coordinator, view, profile, "selection", 2, 1);
+    Method builder = ActivityReadingCoordinator.class.getDeclaredMethod("continuationSelectionInput",
+        ActivityMaterialView.class, ObjectNode.class, List.class, Set.class, state, List.class,
+        ActivityReadingProfile.class, int.class, int.class);
+    builder.setAccessible(true);
+    ObjectNode input = (ObjectNode) builder.invoke(
+        coordinator, view, full, pages, selected, scope, List.of(), profile, menuPageIndex,
+        requestBodyLimit);
+    return continuationRequest(coordinator, view, profile, input);
+  }
+
+  private static StructuredModelRequest continuationRequest(
+      ActivityReadingCoordinator coordinator,
+      ActivityMaterialView view,
+      ActivityReadingProfile profile,
+      ObjectNode input)
+      throws Exception {
+    Method request = ActivityReadingCoordinator.class.getDeclaredMethod("continuationSelectionRequest",
+        ActivityMaterialView.class, ActivityReadingProfile.class, String.class, int.class, int.class, ObjectNode.class);
+    request.setAccessible(true);
+    return (StructuredModelRequest) request.invoke(coordinator, view, profile, "selection", 2, 1, input);
   }
 
   @Test
@@ -728,6 +1109,43 @@ class ActivityReadingCoordinatorGuardrailTest {
   }
 
   @Test
+  void retainedCoverageCarriesOnlyTheExactPaidBoundaryRepresentation() throws Exception {
+    ActivityMaterialView view = withBoundaryCalls(neutralView(3, 40, 100), 180);
+    String definition = """
+        [{"sliceKey":"selected-scope","entryKeys":["E1"],"requiredUnitKeys":["M2"],"sharedContextUnitKeys":[],"scope":"read selected method"}]
+        """;
+    var provider = new ScriptedProvider(responseV2("[]", "[\"M2\"]", definition,
+        "[\"selected-scope\"]", "[]", true));
+    var compact = coordinate(provider, view, ActivityReadingProfile.defaults(30_000, 1_000)).slices().get(0);
+    var codec = new CanonicalJsonCodec();
+    var full = (ObjectNode) codec.parseCanonical(new ActivityMaterialProjector().materialize(view).modelInputJson());
+    var selectedPacket = ActivityReadingCoordinator.class.getDeclaredMethod("selectedPacket",
+        ActivityMaterialView.class, ObjectNode.class, Set.class, List.class, CanonicalJsonCodec.class);
+    selectedPacket.setAccessible(true);
+    var standard = (ActivityReadingPacket) selectedPacket.invoke(null, view, full,
+        Set.copyOf(compact.requiredUnitKeys()), compact.entryKeys(), codec);
+    assertThat(standard.modelInputJson()).isNotEqualTo(compact.readingPacket().modelInputJson());
+    var current = new ActivityReadingPlan.Slice(compact.sliceKey(), compact.entryKeys(),
+        compact.requiredUnitKeys(), compact.sharedContextUnitKeys(), compact.scope(), standard);
+    var retained = ActivityHistoricalReuseResolver.CumulativeCoverageBasis.EXACT_RETAINED_ACTIVITY_SCOPE;
+    var settled = ActivityHistoricalReuseResolver.CumulativeCoverageBasis.EXACT_SETTLED_ACTIVITY_SCOPE;
+    assertThat(ActivityHistoricalReuseResolver.matchesCumulativeScope(current, compact, retained, codec)).isTrue();
+    assertThat(ActivityHistoricalReuseResolver.matchesCumulativeScope(current, compact, settled, codec)).isFalse();
+    assertThat(ActivityHistoricalReuseResolver.matchesCumulativeScope(compact, current, retained, codec)).isFalse();
+
+    var changed = (ObjectNode) codec.parseCanonical(standard.modelInputJson());
+    ((ObjectNode) changed.path("calls").get(0)).put("expression", "different source call");
+    var changedPacket = new ActivityReadingPacket(standard.packetId(), standard.entryIdsByKey(),
+        standard.sourceIdsByRef(), codec.encodeCanonical(changed), standard.hasSubstantiveLimitations());
+    var changedBody = new ActivityReadingPlan.Slice(current.sliceKey(), current.entryKeys(),
+        current.requiredUnitKeys(), current.sharedContextUnitKeys(), current.scope(), changedPacket);
+    assertThat(ActivityHistoricalReuseResolver.matchesCumulativeScope(changedBody, compact, retained, codec)).isFalse();
+    var changedScope = new ActivityReadingPlan.Slice(current.sliceKey(), current.entryKeys(),
+        current.requiredUnitKeys(), current.sharedContextUnitKeys(), "a changed scope", standard);
+    assertThat(ActivityHistoricalReuseResolver.matchesCumulativeScope(changedScope, compact, retained, codec)).isFalse();
+  }
+
+  @Test
   void aVerifiedIncompletePlanCanBeReassessedWithoutAnotherReadingModelCall() {
     ActivityMaterialView view = withBoundaryCalls(neutralView(3, 40, 100), 180);
     String slice =
@@ -922,6 +1340,32 @@ class ActivityReadingCoordinatorGuardrailTest {
         Map.of(),
         sourceRefs,
         Map.of());
+  }
+
+  private static ActivityMaterialView neutralViewWithStatement() {
+    ActivityMaterialView base = neutralView(6, 40, 140);
+    var original = base.packet();
+    String path = "src/main/resources/NeutralMapper.xml";
+    String namespace = "example.neutral.NeutralMapper";
+    String key = "statement:findById";
+    var text = new PersistenceMaterialIndex.XmlNode(
+        PersistenceMaterialIndex.XmlNodeKind.TEXT, null, Map.of(), "SELECT * FROM sample", List.of());
+    var xml = new PersistenceMaterialIndex.XmlNode(
+        PersistenceMaterialIndex.XmlNodeKind.ELEMENT, "select", Map.of("id", "findById"), null,
+        List.of(text));
+    var statement = new PersistenceMaterialIndex.Statement(
+        key, path, namespace, "findById", "select", null, xml, List.of());
+    var resource = new PersistenceMaterialIndex.Resource(
+        path, namespace, "<select id=\"findById\">SELECT * FROM sample</select>", List.of());
+    var persistence = new CodeReadingMaterialSet.PersistenceSelection(
+        List.of(resource), List.of(statement), List.of(), List.of(), List.of());
+    var packet = new CodeReadingMaterialSet.Packet(
+        original.packetId(), original.entries(), original.methods(), original.calls(), persistence,
+        original.sourceReferences(), original.unselectedUnits(), original.limitations(),
+        original.selfContainedUtf8Bytes() + resource.rawSource().length());
+    return new ActivityMaterialView(
+        packet, base.profile(), base.entryKeysById(), base.methodRefsByKey(), base.callRefsByIdentity(),
+        Map.of(key, "X1"), base.sourceRefsById(), Map.of());
   }
 
   private static EntryCodeContext.MethodCode method(String key, String name, String source) {

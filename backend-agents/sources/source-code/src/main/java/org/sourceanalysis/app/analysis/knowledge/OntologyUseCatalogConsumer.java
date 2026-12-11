@@ -80,6 +80,9 @@ final class OntologyUseCatalogConsumer {
     Objects.requireNonNull(pairOutcomes, "published pair outcomes");
     Objects.requireNonNull(catalog, "use catalog");
     Objects.requireNonNull(admission, "use admission");
+    if (java.util.stream.Stream.concat(first.publishedOutcomes().stream(), pairOutcomes.stream())
+        .anyMatch(OntologyUseCatalogConsumer::isReadingDrivenOutcome))
+      throw new IllegalArgumentException("ONTOLOGY_READING_DRIVEN_REQUIRES_NATIVE_CATALOG");
     if (first.manifest() != manifest && !sameCanonical(first.manifest().toJson(), manifest.toJson())) throw invalid();
 
     CatalogInputs inputs = CatalogInputs.create(first, manifest, pairOutcomes, catalog);
@@ -91,6 +94,15 @@ final class OntologyUseCatalogConsumer {
       throw invalid();
     }
     return new OntologyUseCatalogView(render(inputs, review, overlay));
+  }
+
+  private static boolean isReadingDrivenOutcome(OntologyUsePublishedOutcome outcome) {
+    if (outcome.response().isPresent())
+      return org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseWireContract
+          .isReadingDrivenSchema(outcome.response().orElseThrow().schemaVersion());
+    JsonNode schema = outcome.outputSchema();
+    return schema != null && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseWireContract
+        .isReadingDrivenSchema(schema.path("$id").asText());
   }
 
   private static ObjectNode render(CatalogInputs inputs, Review review, Overlay overlay) {
@@ -787,6 +799,10 @@ final class OntologyUseCatalogConsumer {
   }
 
   private static final String REFERENCE_V2 = "urn:sourceanalysis:ontology-reference-response-v2";
+  private static boolean quotedScopedReference(String schema) {
+    return REFERENCE_V2.equals(schema)
+        || org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol().equals(schema);
+  }
   private static final String BINDING_V2 = "urn:sourceanalysis:ontology-business-binding-response-v2";
 
   private record ScopedRelationScene(String key, boolean source, String firstUse, String secondUse,
@@ -797,12 +813,12 @@ final class OntologyUseCatalogConsumer {
   // Reproduce the assembler's insertion order from the recipe and actual LOCAL directories.
   private static ScopedRelationProjection scopedRelationProjection(CatalogInputs inputs, Outcome outcome) {
     UseTaskManifest.Task task = inputs.manifest.task(outcome.taskRef);
-    ObjectNode recipe = task.recipe();
+    ObjectNode recipe = task.recipeMetadata();
     Map<String, UseTaskManifest.Task> locals = new TreeMap<>();
     for (String dependency : task.dependencyTaskRefs()) {
       UseTaskManifest.Task local = inputs.manifest.task(dependency);
       if (local.kind() != OntologyUseKind.LOCAL) continue;
-      String use = local.recipe().path("currentUseRef").asText();
+      String use = local.recipeMetadata().path("currentUseRef").asText();
       if (use.isBlank() || locals.putIfAbsent(use, local) != null) return null;
     }
     Map<String, Ref> aliases = new LinkedHashMap<>();
@@ -835,8 +851,8 @@ final class OntologyUseCatalogConsumer {
       if (!leftUse.isBlank() && !rightUse.isBlank()) {
         left = locals.get(leftUse); right = locals.get(rightUse);
         if (left == null || right == null || leftUse.equals(rightUse)
-            || !"PAGE_OPERATION".equals(left.recipe().path("rootRole").asText())
-            || !"PAGE_OPERATION".equals(right.recipe().path("rootRole").asText())
+            || !"PAGE_OPERATION".equals(left.recipeMetadata().path("rootRole").asText())
+            || !"PAGE_OPERATION".equals(right.recipeMetadata().path("rootRole").asText())
             || !"EXACT_PAGE_PATH".equals(recipe.path("pairingClue").path("kind").asText())
             || recipe.path("pairingClue").path("pagePath").asText().isBlank()) return null;
         ObjectNode identity = JSON.objectNode();
@@ -852,8 +868,8 @@ final class OntologyUseCatalogConsumer {
         left = technicalLocal(inputs, task.entryIds().get(0));
         right = technicalLocal(inputs, task.entryIds().get(1));
         if (left == null || right == null) return null;
-        leftUse = left.recipe().path("currentUseRef").asText();
-        rightUse = right.recipe().path("currentUseRef").asText();
+        leftUse = left.recipeMetadata().path("currentUseRef").asText();
+        rightUse = right.recipeMetadata().path("currentUseRef").asText();
       }
       if (!task.dependencyTaskRefs().contains(left.taskRef()) || !task.dependencyTaskRefs().contains(right.taskRef())) return null;
       Map<String, Ref> a = scopedRelationDefinitions(inputs, left, keys, aliases);
@@ -947,8 +963,15 @@ final class OntologyUseCatalogConsumer {
     if (!scopedRelationAlias(outcome, scene, a, true) || !scopedRelationAlias(outcome, scene, b, false)) return false;
     Ref first = scene.first.get(a), second = scene.second.get(b);
     JsonNode rel = binding.path("relation");
-    if (!looksLikeRef(rel.path("fromEntityRef")) || !looksLikeRef(rel.path("toEntityRef"))) return false;
-    Ref from = Ref.parse(rel.path("fromEntityRef")), to = Ref.parse(rel.path("toEntityRef"));
+    Ref from, to;
+    if (OntologyUseResponse.hasProgramResolvedEndpoints(outcome.typedResponse.schemaVersion())) {
+      var resolved = OntologyUseResponse.resolveReferenceEndpoints(outcome.typedResponse, outcome.sourceMap);
+      from = Ref.parse(resolved.fromEntityRef(relation.path).toJson());
+      to = Ref.parse(resolved.toEntityRef(relation.path).toJson());
+    } else {
+      if (!looksLikeRef(rel.path("fromEntityRef")) || !looksLikeRef(rel.path("toEntityRef"))) return false;
+      from = Ref.parse(rel.path("fromEntityRef")); to = Ref.parse(rel.path("toEntityRef"));
+    }
     if (!((first.equals(from) && second.equals(to)) || (first.equals(to) && second.equals(from)))) return false;
     JsonNode result = outcome.response.path(path.get(0)).path(scene.key);
     if (scene.source) {
@@ -969,10 +992,10 @@ final class OntologyUseCatalogConsumer {
   private static boolean scopedBindingRecord(CatalogInputs inputs, Record record) {
     List<String> path = pointerTokens(record.ref);
     if (path.size() < 3 || !"bindingResults".equals(path.get(0))) return false;
-    ObjectNode recipe = inputs.manifest.task(record.ref.taskRef).recipe();
+    ObjectNode recipe = inputs.manifest.task(record.ref.taskRef).recipeMetadata();
     String rTask = recipe.path("referenceTaskRef").asText();
     Outcome reference = inputs.outcomesByTask.get(rTask);
-    if (reference == null || reference.typedResponse == null || !REFERENCE_V2.equals(reference.typedResponse.schemaVersion())
+    if (reference == null || reference.typedResponse == null || !quotedScopedReference(reference.typedResponse.schemaVersion())
         || reference.sourceMap == null || record.outcome.sourceMap == null
         || !inputs.manifest.task(record.ref.taskRef).dependencyTaskRefs().contains(rTask)) return false;
     JsonNode origin = record.outcome.sourceMap.path("useFirstReferenceOrigins").path(rTask);
@@ -984,8 +1007,8 @@ final class OntologyUseCatalogConsumer {
     ScopedRelationProjection projection = scopedRelationProjection(inputs, reference);
     if (projection == null) return false;
     boolean source = "SOURCE_SELECTION".equals(recipe.path("kindVariant").asText());
-    if (!recipe.path("kindVariant").equals(inputs.manifest.task(rTask).recipe().path("kindVariant"))) return false;
-    String sceneKey = source ? comparisonKey(inputs.manifest.task(rTask).recipe(), recipe.path("candidateKey").asText())
+    if (!recipe.path("kindVariant").equals(inputs.manifest.task(rTask).recipeMetadata().path("kindVariant"))) return false;
+    String sceneKey = source ? comparisonKey(inputs.manifest.task(rTask).recipeMetadata(), recipe.path("candidateKey").asText())
         : recipe.path("pairKey").asText();
     ScopedRelationScene scene = projection.scenes.get(sceneKey);
     if (scene == null || scene.source != source || (source && (!scene.firstUse.equals(recipe.path("candidateUseRef").asText())
@@ -1002,12 +1025,12 @@ final class OntologyUseCatalogConsumer {
         || expectedDeps.size() != bindingTask.dependencyTaskRefs().size()) return false;
     if (source) {
       Set<String> uses = new TreeSet<>(List.of(scene.firstUse, scene.secondUse,
-          inputs.manifest.task(rTask).recipe().path("selectionUseRef").asText()));
+          inputs.manifest.task(rTask).recipeMetadata().path("selectionUseRef").asText()));
       if (uses.contains("")) return false;
       for (JsonNode computation : computations) uses.addAll(inputs.manifest.task(computation.asText()).useRefs());
       if (!uses.equals(new TreeSet<>(bindingTask.useRefs())) || uses.size() != bindingTask.useRefs().size()) return false;
-    } else if (inputs.manifest.task(rTask).recipe().has("leftUseRef")) {
-      ObjectNode rr = inputs.manifest.task(rTask).recipe();
+    } else if (inputs.manifest.task(rTask).recipeMetadata().has("leftUseRef")) {
+      ObjectNode rr = inputs.manifest.task(rTask).recipeMetadata();
       for (String field : List.of("pairTaskRef", "pairKey", "leftUseRef", "rightUseRef", "pairingClue"))
         if (!rr.path(field).equals(recipe.path(field))) return false;
     }
@@ -1050,7 +1073,7 @@ final class OntologyUseCatalogConsumer {
     if (record.outcome.typedResponse != null) {
       String schema = record.outcome.typedResponse.schemaVersion();
       try {
-        if (REFERENCE_V2.equals(schema)) return scopedReferenceRecord(inputs, record);
+        if (quotedScopedReference(schema)) return scopedReferenceRecord(inputs, record);
         if (BINDING_V2.equals(schema)) return scopedBindingRecord(inputs, record);
       } catch (IllegalArgumentException invalidV2) {
         return false;
@@ -1322,7 +1345,7 @@ final class OntologyUseCatalogConsumer {
     if (task.kind() != OntologyUseKind.REFERENCE && task.kind() != OntologyUseKind.BUSINESS_BINDING) {
       return null;
     }
-    ObjectNode targetRecipe = task.recipe();
+    ObjectNode targetRecipe = task.recipeMetadata();
     String variant = targetRecipe.path("kindVariant").asText();
     UseTaskManifest.Task reference = task;
     if (task.kind() == OntologyUseKind.BUSINESS_BINDING) {
@@ -1335,14 +1358,14 @@ final class OntologyUseCatalogConsumer {
       }
     }
     if (reference.kind() != OntologyUseKind.REFERENCE
-        || !variant.equals(reference.recipe().path("kindVariant").asText())) return null;
+        || !variant.equals(reference.recipeMetadata().path("kindVariant").asText())) return null;
     Map<String, UseTaskManifest.Task> locals = localTasksByUse(inputs);
     Map<String, Map<String, Ref>> owners = new TreeMap<>();
     if ("SOURCE_SELECTION".equals(variant)) {
-      String ownerUse = onlyText(reference.recipe().path("currentOwnerUseRefs"));
+      String ownerUse = onlyText(reference.recipeMetadata().path("currentOwnerUseRefs"));
       Ref current = concreteCurrent(inputs, locals.get(ownerUse));
       if (current == null) return null;
-      List<ObjectNode> candidates = objectRows(reference.recipe().path("candidates"), "candidateKey");
+      List<ObjectNode> candidates = objectRows(reference.recipeMetadata().path("candidates"), "candidateKey");
       if (candidates.isEmpty()) return null;
       int number = 1;
       for (ObjectNode candidate : candidates) {
@@ -1360,7 +1383,7 @@ final class OntologyUseCatalogConsumer {
       UseTaskManifest.Task rightTask = technicalLocal(inputs, reference.entryIds().get(1));
       Ref left = concreteCurrent(inputs, leftTask);
       Ref right = concreteCurrent(inputs, rightTask);
-      String key = reference.recipe().path("pairKey").asText();
+      String key = reference.recipeMetadata().path("pairKey").asText();
       if (left == null || right == null || key.isBlank()) return null;
       Map<String, Ref> slots = new TreeMap<>();
       slots.put("LEFT", left);
@@ -1374,7 +1397,7 @@ final class OntologyUseCatalogConsumer {
           ? targetRecipe.path("candidateKey").asText()
           : targetRecipe.path("pairKey").asText();
       if ("SOURCE_SELECTION".equals(variant)) {
-        String comparison = comparisonKey(reference.recipe(), key);
+        String comparison = comparisonKey(reference.recipeMetadata(), key);
         Map<String, Ref> fixed = owners.get(comparison);
         if (fixed == null) return null;
         owners = new TreeMap<>(Map.of(comparison, fixed));
@@ -1389,7 +1412,7 @@ final class OntologyUseCatalogConsumer {
     Map<String, UseTaskManifest.Task> result = new TreeMap<>();
     for (UseTaskManifest.Task task : inputs.manifest.tasks()) {
       if (task.kind() != OntologyUseKind.LOCAL) continue;
-      String use = task.recipe().path("currentUseRef").asText();
+      String use = task.recipeMetadata().path("currentUseRef").asText();
       if (use.isBlank() || result.putIfAbsent(use, task) != null) return Map.of();
     }
     return result;
@@ -1400,7 +1423,7 @@ final class OntologyUseCatalogConsumer {
         inputs.manifest.tasks().stream()
             .filter(task -> task.kind() == OntologyUseKind.LOCAL)
             .filter(task -> task.entryIds().equals(List.of(entryId)))
-            .filter(task -> "BACKEND_OPERATION".equals(task.recipe().path("rootRole").asText()))
+            .filter(task -> "BACKEND_OPERATION".equals(task.recipeMetadata().path("rootRole").asText()))
             .toList();
     return matches.size() == 1 ? matches.get(0) : null;
   }

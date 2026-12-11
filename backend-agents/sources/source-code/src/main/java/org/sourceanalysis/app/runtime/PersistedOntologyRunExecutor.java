@@ -46,11 +46,13 @@ import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyTaskManif
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyTaskPlanner;
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome;
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseKind;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseWireContract;
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseMaterials;
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites;
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePublishedOutcome;
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseRequestAssembler;
 import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseRoundResultSet;
+import org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseWireContract;
 import org.sourceanalysis.app.analysis.interpretation.ontology.PreparedOntologyUseRequest;
 import org.sourceanalysis.app.analysis.interpretation.ontology.UseTaskManifest;
 import org.sourceanalysis.app.analysis.knowledge.CanonicalBusinessProcessPublisher;
@@ -234,9 +236,11 @@ public final class PersistedOntologyRunExecutor {
         && (useExecutionContext == null
             || refinementExecutionContext != null
             || inputs.scopeSelection() == null
-            || inputs.operation() != OntologyRunInputs.Operation.CATALOG
-            || executionRequest.intent() != AnalysisExecutionIntent.CONSOLIDATE_SCOPED_ONTOLOGY)) {
-      throw invalid("SAVED_OUTCOME_SCOPED_CATALOG_REQUIRED");
+            || !(inputs.operation() == OntologyRunInputs.Operation.CATALOG
+                    && executionRequest.intent() == AnalysisExecutionIntent.CONSOLIDATE_SCOPED_ONTOLOGY
+                || inputs.operation() == OntologyRunInputs.Operation.SINGLE
+                    && executionRequest.intent() == AnalysisExecutionIntent.RECOGNIZE_ONTOLOGY))) {
+      throw invalid("SAVED_OUTCOME_SCOPED_READING_REQUIRED");
     }
     requireOntologyRequestShape(executionRequest, inputs, sourceBasis);
 
@@ -1064,8 +1068,8 @@ public final class PersistedOntologyRunExecutor {
           new PrivateModelJobResultStore(
               configuration.journalDirectory(), runId, "ontology-refinement");
       var actual =
-          store.bindOntologyReadingBudget(
-              proof.sourceBasisSha256(),
+          store.bindFrozenOntologyReadingBudget(
+              proof.cohortId(), proof.sourceBasisSha256(),
               proof.completeGeneratedEntryIds(),
               proof.maxStarts(),
               proof.cohortMaxConcurrency());
@@ -1375,13 +1379,13 @@ public final class PersistedOntologyRunExecutor {
                   proof.journalDirectory(),
                   inputs.evidenceInput().expectedRunId(),
                   "ontology-single-entry")
-              .bindOntologyReadingBudget(
-                  sourceSha,
+              .bindFrozenOntologyReadingBudget(
+                  proof.cohortId(), sourceSha,
                   actual.entryIds().stream().sorted().toList(),
                   proof.maxStarts(),
                   proof.cohortMaxConcurrency());
       if (!proof.journalDirectory().equals(proof.journalDirectory().toRealPath())
-          || !actual.gaps().isEmpty()
+          || actual.hasBlockingGaps()
           || !actual.receipt().equals(binding.pageSelection().receipt())
           || !proof.sourceBasisSha256().equals(sourceSha)
           || !proof.completeGeneratedEntryIds().equals(actual.entryIds().stream().sorted().toList())
@@ -1538,7 +1542,7 @@ public final class PersistedOntologyRunExecutor {
       List<String> frozenAffected = checkpoint.verifiedCheckpointReceipt() != null
               && "v9".equals(checkpoint.verifiedCheckpointReceipt().moduleVersion())
           ? verifyBusinessPriorFrozen(request.ontologyInputs(), sourceBasis, manifest, savedJson,
-              useExecutionContext.scopedBinding().readingBudgetProof().journalDirectory())
+              useExecutionContext.scopedBinding().readingBudgetProof().journalDirectory(), useExecutionContext)
           : List.of();
       var verified = checkpoint.verifiedScopedSelection();
       var savedScope = request.ontologyInputs().scopeSelection();
@@ -1558,7 +1562,7 @@ public final class PersistedOntologyRunExecutor {
       if (!prior.checkpoint().equals(checkpoint.checkpoint())
           || checkpoint.verifiedCheckpointReceipt() == null
           || checkpoint.verifiedEvidenceReceipt() == null
-          || !matchesScopedSubsetProducer(frozenAffected, checkpoint.verifiedCheckpointReceipt().moduleVersion())
+          || !matchesScopedSubsetProducer(frozenAffected, checkpoint.verifiedCheckpointReceipt())
           || !sourceBasis.equals(checkpoint.sourceBasis())
           || !inputs.evidenceInput().step05Reference().equals(checkpoint.evidencePublication())
           || !manifest.sourceKey().equals(checkpoint.manifest().sourceKey())
@@ -1620,15 +1624,16 @@ public final class PersistedOntologyRunExecutor {
       }
       var priorInputs = request.ontologyInputs();
       var scope = priorInputs.scopeSelection();
+      boolean mixed = isScopedMixedCatalog(priorInputs, useExecutionContext);
       OntologyUseKind kind;
       if (priorInputs.operation() == OntologyRunInputs.Operation.SINGLE) {
         if ((scope.readingKind() != null && scope.readingKind() != OntologyUseKind.LOCAL)
             || !scope.prerequisiteRuns().isEmpty())
           throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
         kind = OntologyUseKind.LOCAL;
-      } else if (scope.readingKind() == OntologyUseKind.REFERENCE) {
+      } else if (scope.readingKind() == OntologyUseKind.REFERENCE || mixed) {
         if (scope.prerequisiteRuns().isEmpty()) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
-        kind = OntologyUseKind.REFERENCE;
+        kind = mixed ? null : OntologyUseKind.REFERENCE;
       } else if (scope.readingKind() == OntologyUseKind.COMPUTATION
           || scope.readingKind() == null) {
         if (!scope.prerequisiteRuns().isEmpty()) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
@@ -1639,7 +1644,7 @@ public final class PersistedOntologyRunExecutor {
           sourceBasis,
           manifest,
           savedJson,
-          useExecutionContext.scopedBinding().readingBudgetProof().journalDirectory());
+          useExecutionContext.scopedBinding().readingBudgetProof().journalDirectory(), useExecutionContext);
       var savedOutput =
           RunStoreBootstrap.reopenAnalysisRunOutput(store, prior.runId())
               .orElseThrow(() -> invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID"));
@@ -1665,7 +1670,7 @@ public final class PersistedOntologyRunExecutor {
         if (!prior.checkpoint().equals(checkpoint.checkpoint())
             || checkpoint.verifiedCheckpointReceipt() == null
             || checkpoint.verifiedEvidenceReceipt() == null
-            || !matchesScopedSubsetProducer(frozenAffected, checkpoint.verifiedCheckpointReceipt().moduleVersion())
+            || !matchesScopedSubsetProducer(frozenAffected, checkpoint.verifiedCheckpointReceipt())
             || !sourceBasis.equals(checkpoint.sourceBasis())
             || !inputs.evidenceInput().step05Reference().equals(checkpoint.evidencePublication())) {
           throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
@@ -1673,12 +1678,12 @@ public final class PersistedOntologyRunExecutor {
         verified = checkpoint.verifiedScopedSelection();
         actualManifest = checkpoint.manifest();
         outcomes = checkpoint.publishedOutcomes();
-      } else if (kind == OntologyUseKind.REFERENCE) {
+      } else if (kind == OntologyUseKind.REFERENCE || mixed) {
         var checkpoint = reader.reopenScopedCatalog(prior.checkpoint(), sourceBasis);
         if (!prior.checkpoint().equals(checkpoint.checkpoint())
             || checkpoint.verifiedCheckpointReceipt() == null
             || checkpoint.verifiedEvidenceReceipt() == null
-            || !matchesScopedSubsetProducer(frozenAffected, checkpoint.verifiedCheckpointReceipt().moduleVersion())
+            || !matchesScopedSubsetProducer(frozenAffected, checkpoint.verifiedCheckpointReceipt())
             || !sourceBasis.equals(checkpoint.sourceBasis())
             || !inputs.evidenceInput().step05Reference().equals(checkpoint.evidencePublication())
             || !scope.prerequisiteRuns().equals(checkpoint.prerequisiteRuns())) {
@@ -1692,7 +1697,7 @@ public final class PersistedOntologyRunExecutor {
         if (!prior.checkpoint().equals(checkpoint.checkpoint())
             || checkpoint.verifiedCheckpointReceipt() == null
             || checkpoint.verifiedEvidenceReceipt() == null
-            || !matchesScopedSubsetProducer(frozenAffected, checkpoint.verifiedCheckpointReceipt().moduleVersion())
+            || !matchesScopedSubsetProducer(frozenAffected, checkpoint.verifiedCheckpointReceipt())
             || !sourceBasis.equals(checkpoint.sourceBasis())
             || !inputs.evidenceInput().step05Reference().equals(checkpoint.evidencePublication())) {
           throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
@@ -1703,8 +1708,13 @@ public final class PersistedOntologyRunExecutor {
       }
       List<String> finalRefs = priorInputs.selectedTaskRefs().stream().sorted().toList();
       List<String> stageRefs =
-          finalRefs.stream().filter(ref -> manifest.task(ref).kind() == kind).toList();
-      if (!frozenAffected.isEmpty()) stageRefs = frozenAffected;
+          finalRefs.stream().filter(ref -> mixed
+              ? manifest.task(ref).kind() != OntologyUseKind.LOCAL
+              : manifest.task(ref).kind() == kind).toList();
+      if (!frozenAffected.isEmpty()) {
+        if (!stageRefs.containsAll(frozenAffected)) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+        stageRefs = frozenAffected;
+      }
       List<String> outcomeRefs =
           outcomes.stream().map(OntologyUsePublishedOutcome::taskRef).toList();
       ArrayNode refsJson = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
@@ -1721,8 +1731,7 @@ public final class PersistedOntologyRunExecutor {
         throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
       }
       for (var outcome : outcomes) {
-        if (outcome.kind() != kind
-            || manifest.task(outcome.taskRef()).kind() != kind
+        if (outcome.kind() != manifest.task(outcome.taskRef()).kind()
             || !allRefs.add(outcome.taskRef())) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
       }
       authenticated.add(new AuthenticatedLocal(prior, outcomes));
@@ -1747,7 +1756,7 @@ public final class PersistedOntologyRunExecutor {
       SelectedSourceBasis sourceBasis,
       UseTaskManifest manifest,
       JsonNode savedRequest,
-      Path journal) {
+      Path journal, OntologyUseExecutionContext context) {
     var reference = inputs.modelExecutionConfigurationRef();
     String hash = reference.sha256().value();
     Path directory = journal.resolve("ontology-configurations");
@@ -1770,7 +1779,9 @@ public final class PersistedOntologyRunExecutor {
           upstream = null,
           profile = null,
           manifestIdentity = null,
-          projection = null, firstLayerRules = null;
+          projection = null, firstLayerRules = null, campaign = null, frontendWitness = null,
+          modelSettings = null, executionBinding = null;
+      String normalizedProjection = null, sharedPriorPromptDigest = null;
       String schema = null, manifestSha = null, embeddedManifestSha = null;
       boolean refinementNull = false;
       Set<String> fields = new LinkedHashSet<>();
@@ -1790,9 +1801,18 @@ public final class PersistedOntologyRunExecutor {
           else if ("sourceBasis".equals(field)) basis = mapper.readTree(parser);
           else if ("upstreamRefs".equals(field)) upstream = mapper.readTree(parser);
           else if ("profile".equals(field)) profile = mapper.readTree(parser);
+          else if ("modelSettings".equals(field)) modelSettings = mapper.readTree(parser);
           else if ("manifest".equals(field)) manifestIdentity = mapper.readTree(parser);
           else if ("modelEvidenceProjection".equals(field)) projection = mapper.readTree(parser);
+          else if ("normalizedConfig".equals(field)) {
+            if (projection != null && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_SHARED_PRIOR_READING_PROJECTION
+                .equals(projection.path("ruleVersion").asText()))
+              normalizedProjection = readFrozenConfiguration(parser).projection();
+            else parser.skipChildren();
+          }
           else if ("firstLayerRules".equals(field)) firstLayerRules = mapper.readTree(parser);
+          else if ("readingCampaign".equals(field)) campaign = mapper.readTree(parser);
+          else if ("savedFrontendProjection".equals(field)) frontendWitness = mapper.readTree(parser);
           else if ("refinementExecution".equals(field)) {
             refinementNull = parser.currentToken() == JsonToken.VALUE_NULL;
             parser.skipChildren();
@@ -1812,8 +1832,17 @@ public final class PersistedOntologyRunExecutor {
                 if (parser.currentToken() != JsonToken.VALUE_STRING)
                   throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
                 manifestSha = parser.getText();
+              } else if ("resourceDigests".equals(name)) {
+                JsonNode resources = mapper.readTree(parser);
+                sharedPriorPromptDigest = resources.path("sharedPriorReadingCommonSha256").asText(null);
+              } else if ("executionBinding".equals(name)) {
+                executionBinding = mapper.readTree(parser);
               } else if ("useManifest".equals(name)) {
-                embeddedManifestSha = hashFrozenNativeManifest(parser);
+                if (OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(schema)) {
+                  JsonNode value = mapper.readTree(parser);
+                  if (!(value instanceof ObjectNode ref)) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+                  embeddedManifestSha = verifySharedFrozenManifestReference(journal, ref, manifest, schema);
+                } else embeddedManifestSha = hashFrozenNativeManifest(parser);
               } else parser.skipChildren();
             }
           } else parser.skipChildren();
@@ -1834,10 +1863,7 @@ public final class PersistedOntologyRunExecutor {
               || "model-job-execution-config-v16".equals(schema)
               || "model-job-execution-config-v17".equals(schema))
           || !fields.equals(
-              usesSourceValidatedUseConfiguration(schema) ? Set.of(
-                  "schemaVersion", "normalizedConfig", "profile", "sourceBasis", "upstreamRefs",
-                  "selectedScope", "manifest", "outputControls", "modelSettings", "useExecution",
-                  "refinementExecution", "orchestration", "modelEvidenceProjection", "firstLayerRules") :
+              usesSourceValidatedUseConfiguration(schema) ? frozenUseFields(schema, campaign != null, frontendWitness != null) :
               "model-job-execution-config-v30".equals(schema) ? Set.of(
                   "schemaVersion", "normalizedConfig", "profile", "sourceBasis", "upstreamRefs",
                   "selectedScope", "manifest", "outputControls", "modelSettings", "useExecution",
@@ -1856,8 +1882,14 @@ public final class PersistedOntologyRunExecutor {
                   "orchestration"))
           || (("model-job-execution-config-v30".equals(schema) || usesSourceValidatedUseConfiguration(schema))
               && (!refinementNull || !(projection instanceof ObjectNode rule) || rule.size() != 1
-                  || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_PROJECTION_V1
-                      .equals(rule.path("ruleVersion").asText())))
+                  || ((OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION.equals(schema)
+                      || "ontology-source-selection-reading-execution".equals(schema))
+                      ? !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isScopedReadingProjection(rule.path("ruleVersion").asText())
+                      : !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_PROJECTION_V1.equals(rule.path("ruleVersion").asText()))))
+          || (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_SHARED_PRIOR_READING_PROJECTION
+              .equals(projection == null ? null : projection.path("ruleVersion").asText())
+              && (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_SHARED_PRIOR_READING_PROJECTION.equals(normalizedProjection)
+                  || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.sharedPriorReadingPromptSha256().equals(sharedPriorPromptDigest)))
           || (usesSourceValidatedUseConfiguration(schema) && !validFirstLayerRules(firstLayerRules))
           || !OntologyRuntimeCodec.encodeSelectedSourceBasis(sourceBasis).equals(basis)
           || upstream == null
@@ -1872,7 +1904,7 @@ public final class PersistedOntologyRunExecutor {
               .equals(savedRequest.path("ontologyInputs").path("persistencePublication"))
           || !upstream.path("firstRoundCheckpoint").isNull()
           || profile == null
-          || !profile.equals(savedRequest.path("ontologyInputs").path("profile"))
+          || !OntologyRuntimeCodec.matchesFrozenProfile(profile, inputs.profile())
           || manifestIdentity == null
           || !manifestIdentity.isObject()
           || manifestIdentity.size() != 2
@@ -1914,9 +1946,24 @@ public final class PersistedOntologyRunExecutor {
               .equals(canonicalHash(orchestration.path("scope").path("receipt")))) {
         throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
       }
+      verifyFrozenFrontendWitness(schema, frontendWitness, context.corpus().provenance().get("savedFrontendProjection"));
+      if (campaign != null) {
+        JsonNode budget = orchestration.path("budget");
+        if (modelSettings == null || !modelSettings.path("maxConcurrentJobs").isIntegralNumber()
+            || !modelSettings.path("maxConcurrentJobs").canConvertToInt()
+            || !budget.path("maxConcurrency").isIntegralNumber()
+            || !budget.path("maxConcurrency").canConvertToInt()
+            || modelSettings.path("maxConcurrentJobs").intValue() != budget.path("maxConcurrency").intValue()
+            || executionBinding == null || !executionBinding.path("quotaScope").isTextual()
+            || !executionBinding.path("quotaScope").equals(budget.path("quotaScope")))
+          throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+        verifyPriorFrozenCampaign(campaign, budget, orchestration.path("scope").path("receipt"),
+            basis, journal);
+      }
       JsonNode affected = orchestration.path("scope").get("affectedTaskRefs");
       if ("model-job-execution-config-v12".equals(schema) || "model-job-execution-config-v30".equals(schema)
-          || usesSourceValidatedUseConfiguration(schema)) {
+          || (usesSourceValidatedUseConfiguration(schema)
+              && !"ontology-source-selection-reading-execution".equals(schema))) {
         if (affected != null) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
         return List.of();
       }
@@ -1952,10 +1999,64 @@ public final class PersistedOntologyRunExecutor {
             || !"REFERENCE".equals(orchestration.path("readingKind").asText()))
           throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
       }
+      if ("ontology-source-selection-reading-execution".equals(schema)) {
+        Set<String> names = new LinkedHashSet<>(); orchestration.fieldNames().forEachRemaining(names::add);
+        JsonNode goal = orchestration.path("sourceSelectionGoal");
+        if (!names.equals(Set.of("scope", "readingKind", "prerequisiteRuns", "modelProtocol", "budget", "identity",
+                "sourceSelectionGoal", "feedbackPromptSha256"))
+            || !goal.isObject() || goal.size() != 2 || !goal.path("path").isTextual()
+            || !goal.path("sha256").asText().matches("[0-9a-f]{64}")
+            || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.feedbackPromptSha256()
+                .equals(orchestration.path("feedbackPromptSha256").asText())
+            || !org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability.SOURCE_SELECTION_READING.catalogProtocol()
+                .equals(orchestration.path("modelProtocol").asText())) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+      }
       return List.copyOf(result);
     } catch (IOException | NoSuchAlgorithmException | SecurityException failure) {
       throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
     }
+  }
+
+  /**
+   * Binds the addressed private shared graph to the already authenticated publication manifest.
+   * Source/material/profile/request checks remain with the existing predecessor reader.
+   */
+  private static String verifySharedFrozenManifestReference(
+      Path journal, ObjectNode reference, UseTaskManifest manifest, String frozenSchema)
+      throws IOException, NoSuchAlgorithmException {
+    if (!OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(frozenSchema))
+      throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    String expectedReferenceSchema = (OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION.equals(frozenSchema)
+        || OntologyUsePublicationContract.SOURCE_SELECTION_EXECUTION_CONFIGURATION.equals(frozenSchema))
+        ? "ontology-use-shared-materials-manifest-reference" : "ontology-use-shared-manifest-reference";
+    Set<String> fields = new LinkedHashSet<>();
+    reference.fieldNames().forEachRemaining(fields::add);
+    if (!fields.equals(Set.of("schemaVersion", "storageSha256", "sourceKey",
+            "logicalSha256", "materialFingerprint"))
+        || fields.stream().anyMatch(field -> !reference.path(field).isTextual())
+        || !expectedReferenceSchema.equals(reference.path("schemaVersion").asText())
+        || !manifest.sourceKey().equals(reference.path("sourceKey").asText())
+        || !manifest.canonicalSha256().equals(reference.path("logicalSha256").asText())
+        || !manifest.materialFingerprint().equals(reference.path("materialFingerprint").asText()))
+      throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    String hash = reference.path("storageSha256").asText();
+    UseTaskManifest physical = "ontology-use-shared-materials-manifest-reference".equals(reference.path("schemaVersion").asText())
+        ? manifest.asSharedMaterials() : manifest.asSharedSourceBodies();
+    if (!hash.matches("[0-9a-f]{64}") || !physical.storageSha256().equals(hash))
+      throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    Path directory = journal.resolve("ontology-configurations");
+    Path file = directory.resolve(hash + ".use-task-manifest.json");
+    if (Files.isSymbolicLink(directory) || !directory.equals(directory.toRealPath())
+        || Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+      throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    MessageDigest digest = MessageDigest.getInstance("SHA-256");
+    try (var input = new DigestInputStream(
+        Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS), digest)) {
+      input.transferTo(java.io.OutputStream.nullOutputStream());
+    }
+    if (!hash.equals(java.util.HexFormat.of().formatHex(digest.digest())))
+      throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    return manifest.canonicalSha256();
   }
 
   /**
@@ -2082,7 +2183,10 @@ public final class PersistedOntologyRunExecutor {
     String originalJournal = null;
     boolean schema = false;
     boolean projection = false;
-    boolean firstLayerRules = false;
+    boolean firstLayerRules = false, sourceManifestReference = false;
+    String schemaName = null;
+    String normalizedProjection = null, sharedPriorPromptDigest = null;
+    JsonNode campaign = null, frontendWitness = null;
     Set<String> rootFields = new LinkedHashSet<>();
     try (var stream =
             new DigestInputStream(Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS), digest);
@@ -2107,17 +2211,20 @@ public final class PersistedOntologyRunExecutor {
                 "refinementExecution",
                 "orchestration",
                 "modelEvidenceProjection",
-                "firstLayerRules")
+                "firstLayerRules", "readingCampaign", "savedFrontendProjection")
             .contains(field)) {
           throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
         }
         rootFields.add(field);
         JsonToken token = parser.nextToken();
         if ("schemaVersion".equals(field)) {
+          schemaName = token == JsonToken.VALUE_STRING ? parser.getText() : null;
           schema =
               token == JsonToken.VALUE_STRING
                   && (context.nativeCorrectionTarget() != null
                       ? "model-job-execution-config-v17".equals(parser.getText())
+                      : context.sourceSelectionReading() != null
+                      ? "ontology-source-selection-reading-execution".equals(parser.getText())
                       : affectedTaskRefs.isEmpty()
                           ? (context.scopedBinding().firstLayerValidationPolicy() != null
                               ? usesSourceValidatedUseConfiguration(parser.getText())
@@ -2132,9 +2239,23 @@ public final class PersistedOntologyRunExecutor {
         } else if ("firstLayerRules".equals(field)) {
           JsonNode rules = new com.fasterxml.jackson.databind.ObjectMapper().readTree(parser);
           firstLayerRules = validFirstLayerRules(rules)
-              && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.FIRST_LAYER_VALIDATION_V2.equals(context.scopedBinding().firstLayerValidationPolicy());
+              && rules.path("validationPolicy").asText().equals(context.scopedBinding().firstLayerValidationPolicy());
+        } else if ("readingCampaign".equals(field)) {
+          campaign = new com.fasterxml.jackson.databind.ObjectMapper().readTree(parser);
+        } else if ("savedFrontendProjection".equals(field)) {
+          frontendWitness = new com.fasterxml.jackson.databind.ObjectMapper().readTree(parser);
         } else if ("normalizedConfig".equals(field)) {
-          originalJournal = readFrozenJournal(parser);
+          var config = readFrozenConfiguration(parser);
+          originalJournal = config.journal();
+          normalizedProjection = config.projection();
+        } else if ("useExecution".equals(field) && context.sourceSelectionReading() != null) {
+          var verified = readSourceSharedUseExecution(parser, context.manifest());
+          sourceManifestReference = verified.valid();
+          sharedPriorPromptDigest = verified.sharedPriorPromptDigest();
+        } else if ("useExecution".equals(field)
+            && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_SHARED_PRIOR_READING_PROJECTION
+                .equals(context.scopedBinding().modelEvidenceProjection())) {
+          sharedPriorPromptDigest = readSharedPriorPromptDigest(parser);
         } else if ("orchestration".equals(field)) {
           budget = readFrozenBudget(parser, proof, affectedTaskRefs, inputs, context);
         } else {
@@ -2149,10 +2270,7 @@ public final class PersistedOntologyRunExecutor {
     if (!hash.equals(java.util.HexFormat.of().formatHex(digest.digest()))
         || !schema
         || !rootFields.equals(
-            context.scopedBinding().firstLayerValidationPolicy() != null ? Set.of(
-                "schemaVersion", "normalizedConfig", "profile", "sourceBasis", "upstreamRefs",
-                "selectedScope", "manifest", "outputControls", "modelSettings", "useExecution",
-                "refinementExecution", "orchestration", "modelEvidenceProjection", "firstLayerRules") :
+            context.scopedBinding().firstLayerValidationPolicy() != null ? frozenUseFields(schemaName, campaign != null, frontendWitness != null) :
             context.scopedBinding().modelEvidenceProjection() != null ? Set.of(
                 "schemaVersion", "normalizedConfig", "profile", "sourceBasis", "upstreamRefs",
                 "selectedScope", "manifest", "outputControls", "modelSettings", "useExecution",
@@ -2169,6 +2287,15 @@ public final class PersistedOntologyRunExecutor {
                 "useExecution",
                 "refinementExecution",
                 "orchestration"))
+        || ((OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION.equals(schemaName)
+                || "ontology-source-selection-reading-execution".equals(schemaName))
+            != org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isScopedReadingProjection(
+                context.scopedBinding().modelEvidenceProjection()))
+        || (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_SHARED_PRIOR_READING_PROJECTION
+            .equals(context.scopedBinding().modelEvidenceProjection())
+            && (!context.scopedBinding().modelEvidenceProjection().equals(normalizedProjection)
+                || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.sharedPriorReadingPromptSha256().equals(sharedPriorPromptDigest)))
+        || (context.sourceSelectionReading() != null && !sourceManifestReference)
         || (context.scopedBinding().modelEvidenceProjection() != null && !projection)
         || (context.scopedBinding().firstLayerValidationPolicy() != null && !firstLayerRules)
         || originalJournal == null
@@ -2176,28 +2303,175 @@ public final class PersistedOntologyRunExecutor {
         || !budget) {
       throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
     }
+    verifyFrozenFrontendWitness(schemaName, frontendWitness, context.corpus().provenance().get("savedFrontendProjection"));
+    verifyFrozenCampaign(campaign, journal, proof);
   }
 
-  private static boolean matchesScopedSubsetProducer(List<String> affected, String producer) {
-    return affected.isEmpty() ? OntologyUsePublicationContract.isCompleteScopedProducer(producer)
-        : "v9".equals(producer);
+  private static boolean matchesScopedSubsetProducer(List<String> affected,
+      org.sourceanalysis.app.artifact.ModuleReceipt receipt) {
+    return affected.isEmpty() ? OntologyUsePublicationContract.isCompleteScopedProducer(receipt.moduleVersion())
+        : "v9".equals(receipt.moduleVersion()) || OntologyCheckpointReader.isSourceSelectionReceipt(receipt);
   }
 
   private static boolean usesSourceValidatedUseConfiguration(String schema) {
     return "model-job-execution-config-v38".equals(schema)
-        || OntologyUsePublicationContract.EXECUTION_CONFIGURATION.equals(schema);
+        || "ontology-source-selection-reading-execution".equals(schema)
+        || OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(schema)
+        || OntologyUsePublicationContract.EXECUTION_CONFIGURATION.equals(schema)
+        || OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION.equals(schema)
+        || OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(schema);
+  }
+
+  /** Exact extension shape shared by current execution and authenticated predecessor reading. */
+  private static Set<String> frozenUseFields(String schema, boolean campaign) {
+    return frozenUseFields(schema, campaign,
+        OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(schema));
+  }
+
+  private static Set<String> frozenUseFields(String schema, boolean campaign, boolean savedWitness) {
+    boolean shared = OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(schema);
+    boolean saved = OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(schema);
+    boolean authorized = OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION.equals(schema);
+    boolean sourceSelection = "ontology-source-selection-reading-execution".equals(schema);
+    if (!usesSourceValidatedUseConfiguration(schema) || authorized && !campaign
+        || sourceSelection && !campaign
+        || campaign && !authorized && !saved && !shared && !sourceSelection
+        || !shared && !sourceSelection && savedWitness != saved) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    Set<String> fields = new LinkedHashSet<>(Set.of("schemaVersion", "normalizedConfig", "profile",
+        "sourceBasis", "upstreamRefs", "selectedScope", "manifest", "outputControls", "modelSettings",
+        "useExecution", "refinementExecution", "orchestration", "modelEvidenceProjection", "firstLayerRules"));
+    if (savedWitness) fields.add("savedFrontendProjection");
+    if (campaign) fields.add("readingCampaign");
+    return Set.copyOf(fields);
+  }
+
+  private static void verifyFrozenFrontendWitness(String schema, JsonNode witness, JsonNode reopened) {
+    if (OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(schema)
+        || (OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(schema)
+            || "ontology-source-selection-reading-execution".equals(schema)) && reopened != null) {
+      if (witness == null || !witness.isObject() || !witness.equals(reopened))
+        throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    } else if (witness != null) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+  }
+
+  /** Authenticate a predecessor's campaign against its own frozen budget and scope. */
+  private static void verifyPriorFrozenCampaign(JsonNode campaign, JsonNode budget,
+      JsonNode receipt, JsonNode basis, Path journal) {
+    if (budget == null || !budget.isObject() || budget.size() != 7
+        || !budget.has("maxStarts") || !budget.has("maxConcurrency")
+        || !budget.has("cohortMaxConcurrency") || !budget.has("quotaScope")
+        || !budget.has("cohortId") || !budget.has("sourceBasisSha256")
+        || !budget.has("completeGeneratedEntryIds")
+        || !budget.path("maxStarts").isIntegralNumber() || !budget.path("maxStarts").canConvertToInt()
+        || !budget.path("maxConcurrency").isIntegralNumber() || !budget.path("maxConcurrency").canConvertToInt()
+        || !budget.path("cohortMaxConcurrency").isIntegralNumber() || !budget.path("cohortMaxConcurrency").canConvertToInt()
+        || !budget.path("quotaScope").isTextual() || !budget.path("cohortId").isTextual()
+        || !budget.path("sourceBasisSha256").isTextual()
+        || !budget.path("completeGeneratedEntryIds").isArray()
+        || receipt == null || !receipt.isObject()
+        || !budget.path("completeGeneratedEntryIds").equals(receipt.path("entryIds"))
+        || basis == null || !basis.isObject()
+        || !canonicalHash(basis).equals(budget.path("sourceBasisSha256").textValue()))
+      throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    List<String> entries = new ArrayList<>();
+    for (JsonNode entry : budget.path("completeGeneratedEntryIds")) {
+      if (!entry.isTextual()) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+      entries.add(entry.textValue());
+    }
+    var proof = new OntologyUseExecutionContext.ScopedReadingBudgetProof(
+        journal, budget.path("cohortId").textValue(), budget.path("sourceBasisSha256").textValue(),
+        entries, budget.path("maxStarts").intValue(), budget.path("maxConcurrency").intValue(),
+        budget.path("cohortMaxConcurrency").intValue(), budget.path("quotaScope").textValue());
+    verifyFrozenCampaign(campaign, journal, proof);
+  }
+
+  /** Reopen the exact authorization, never allocate or refill a campaign at this boundary. */
+  private static void verifyFrozenCampaign(JsonNode campaign, Path journal,
+      OntologyUseExecutionContext.ScopedReadingBudgetProof proof) {
+    if (campaign == null) return;
+    if (!campaign.isObject() || campaign.size() != 2 || !campaign.path("priorBudget").isObject()
+        || !campaign.path("authorization").isObject()) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    JsonNode prior = campaign.path("priorBudget");
+    if (prior.size() != 5 || !prior.path("entryIds").isArray()) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    List<String> entries = new ArrayList<>();
+    for (JsonNode entry : prior.path("entryIds")) {
+      if (!entry.isTextual()) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+      entries.add(entry.textValue());
+    }
+    var store = new PrivateModelJobResultStore(journal,
+        AnalysisRunId.parse("analysis-run:" + proof.cohortId()), "frozen-reading-campaign-verification");
+    var parent = store.reopenOntologyReadingBudget(prior.path("cohortId").asText(),
+        prior.path("sourceBasisSha256").asText(), entries, prior.path("maxStarts").asInt(),
+        prior.path("maxConcurrency").asInt());
+    var actual = store.reopenAuthorizedReadingCampaign(parent, (ObjectNode) campaign.path("authorization"));
+    if (!actual.cohortId().equals(proof.cohortId())
+        || !actual.sourceBasisSha256().equals(proof.sourceBasisSha256())
+        || !actual.entryIds().equals(proof.completeGeneratedEntryIds())
+        || actual.maxStarts() != proof.maxStarts()
+        || actual.maxConcurrency() != proof.cohortMaxConcurrency()) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
   }
 
   private static boolean validFirstLayerRules(JsonNode rules) {
     return rules != null && rules.isObject() && rules.size() == 2
         && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.FIRST_LAYER_MATERIAL_V2.equals(rules.path("materialProjection").asText())
-        && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.FIRST_LAYER_VALIDATION_V2.equals(rules.path("validationPolicy").asText());
+        && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.supportsFirstLayerValidationPolicy(rules.path("validationPolicy").asText());
   }
 
-  private static String readFrozenJournal(JsonParser parser) throws IOException {
+  private record FrozenConfigurationFields(String journal, String projection) {}
+
+  private record SourceSharedUseExecution(boolean valid, String sharedPriorPromptDigest) {}
+
+  /** Compare the frozen path-free reference to Runtime's already authenticated manifest. */
+  private static SourceSharedUseExecution readSourceSharedUseExecution(
+      JsonParser parser, UseTaskManifest manifest) throws IOException {
+    if (parser.currentToken() != JsonToken.START_OBJECT
+        || !OntologyUsePublicationContract.SHARED_MATERIALS_MANIFEST_SCHEMA.equals(manifest.storageSchemaVersion()))
+      throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    Set<String> fields = new LinkedHashSet<>();
+    boolean reference = false, logical = false, material = false;
+    String promptDigest = null;
+    while (parser.nextToken() != JsonToken.END_OBJECT) {
+      if (parser.currentToken() != JsonToken.FIELD_NAME) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+      String field = parser.currentName(); fields.add(field); parser.nextToken();
+      if ("useManifest".equals(field)) reference = matchesSourceSharedManifestReference(parser, manifest);
+      else if ("useManifestSha256".equals(field)) logical = parser.currentToken() == JsonToken.VALUE_STRING
+          && manifest.canonicalSha256().equals(parser.getText());
+      else if ("materialFingerprint".equals(field)) material = parser.currentToken() == JsonToken.VALUE_STRING
+          && manifest.materialFingerprint().equals(parser.getText());
+      else if ("resourceDigests".equals(field)) {
+        JsonNode resources = new com.fasterxml.jackson.databind.ObjectMapper().readTree(parser);
+        promptDigest = resources.path("sharedPriorReadingCommonSha256").asText(null);
+      } else parser.skipChildren();
+    }
+    return new SourceSharedUseExecution(reference && logical && material && fields.equals(Set.of(
+        "useManifest", "useManifestSha256", "materialFingerprint", "expandedTaskRefs",
+        "expandedSelectionSha256", "frontendTool", "frontendLocators", "resourceDigests",
+        "executionBinding")), promptDigest);
+  }
+
+  private static boolean matchesSourceSharedManifestReference(JsonParser parser, UseTaskManifest manifest)
+      throws IOException {
+    if (parser.currentToken() != JsonToken.START_OBJECT) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    java.util.Map<String, String> expected = java.util.Map.of(
+        "schemaVersion", "ontology-use-shared-materials-manifest-reference",
+        "storageSha256", manifest.storageSha256(), "sourceKey", manifest.sourceKey(),
+        "logicalSha256", manifest.canonicalSha256(), "materialFingerprint", manifest.materialFingerprint());
+    Set<String> fields = new LinkedHashSet<>();
+    boolean matches = true;
+    while (parser.nextToken() != JsonToken.END_OBJECT) {
+      if (parser.currentToken() != JsonToken.FIELD_NAME) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+      String field = parser.currentName(); fields.add(field);
+      JsonToken token = parser.nextToken();
+      if (token != JsonToken.VALUE_STRING || !Objects.equals(expected.get(field), parser.getText())) matches = false;
+      parser.skipChildren();
+    }
+    return matches && fields.equals(expected.keySet());
+  }
+
+  private static FrozenConfigurationFields readFrozenConfiguration(JsonParser parser) throws IOException {
     if (parser.currentToken() != JsonToken.START_OBJECT)
       throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
-    String journal = null;
+    String journal = null, projection = null;
     while (parser.nextToken() != JsonToken.END_OBJECT) {
       if (parser.currentToken() != JsonToken.FIELD_NAME)
         throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
@@ -2216,9 +2490,33 @@ public final class PersistedOntologyRunExecutor {
             journal = parser.getText();
           } else parser.skipChildren();
         }
+      } else if ("ontology".equals(field) && parser.currentToken() == JsonToken.START_OBJECT) {
+        while (parser.nextToken() != JsonToken.END_OBJECT) {
+          if (parser.currentToken() != JsonToken.FIELD_NAME) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+          String name = parser.currentName();
+          JsonToken token = parser.nextToken();
+          if ("modelEvidenceProjection".equals(name) && token == JsonToken.VALUE_STRING)
+            projection = parser.getText();
+          else parser.skipChildren();
+        }
       } else parser.skipChildren();
     }
-    return journal;
+    return new FrozenConfigurationFields(journal, projection);
+  }
+
+  private static String readSharedPriorPromptDigest(JsonParser parser) throws IOException {
+    if (parser.currentToken() != JsonToken.START_OBJECT) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    String digest = null;
+    while (parser.nextToken() != JsonToken.END_OBJECT) {
+      if (parser.currentToken() != JsonToken.FIELD_NAME) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+      String field = parser.currentName();
+      parser.nextToken();
+      if ("resourceDigests".equals(field)) {
+        JsonNode resources = new com.fasterxml.jackson.databind.ObjectMapper().readTree(parser);
+        digest = resources.path("sharedPriorReadingCommonSha256").asText(null);
+      } else parser.skipChildren();
+    }
+    return digest;
   }
 
   private static boolean readFrozenBudget(
@@ -2232,7 +2530,10 @@ public final class PersistedOntologyRunExecutor {
     JsonNode goalWire = null;
     String goalSha = null;
     String feedbackPromptSha = null;
+    JsonNode sourceGoal = null;
+    String modelProtocol = null;
     var nativeTarget = context.nativeCorrectionTarget();
+    var sourceSelection = context.sourceSelectionReading();
     Set<String> fields = new LinkedHashSet<>();
     while (parser.nextToken() != JsonToken.END_OBJECT) {
       if (parser.currentToken() != JsonToken.FIELD_NAME)
@@ -2240,13 +2541,15 @@ public final class PersistedOntologyRunExecutor {
       String field = parser.currentName();
       if (!Set.of("scope", "readingKind", "prerequisiteRuns", "modelProtocol", "budget", "identity",
           "nativeReferenceRecordCorrectionGoal", "nativeReferenceRecordCorrectionGoalSha256", "feedbackPromptSha256")
-          .contains(field)) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+          .contains(field) && !"sourceSelectionGoal".equals(field)) throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
       fields.add(field);
       parser.nextToken();
       if ("budget".equals(field)) validBudget = matchesFrozenBudget(parser, proof);
       else if ("nativeReferenceRecordCorrectionGoal".equals(field)) goalWire = new com.fasterxml.jackson.databind.ObjectMapper().readTree(parser);
       else if ("nativeReferenceRecordCorrectionGoalSha256".equals(field)) goalSha = parser.getValueAsString();
       else if ("feedbackPromptSha256".equals(field)) feedbackPromptSha = parser.getValueAsString();
+      else if ("sourceSelectionGoal".equals(field)) sourceGoal = new com.fasterxml.jackson.databind.ObjectMapper().readTree(parser);
+      else if ("modelProtocol".equals(field)) modelProtocol = parser.getValueAsString();
       else if ("scope".equals(field)) {
         JsonNode scope = new com.fasterxml.jackson.databind.ObjectMapper().readTree(parser);
         JsonNode actual = scope.get("affectedTaskRefs");
@@ -2284,6 +2587,16 @@ public final class PersistedOntologyRunExecutor {
           || !goal.derivedStableIdentity(context.manifest().sourceKey()).equals(nativeTarget.stableIdentity())
           || !goal.historicalAttempts().equals(nativeTarget.history())
           || !affectedTaskRefs.equals(List.of(nativeTarget.taskRef()))) return false;
+    }
+    if (sourceSelection != null) {
+      expected.add("sourceSelectionGoal"); expected.add("feedbackPromptSha256");
+      if (!(sourceGoal instanceof ObjectNode declaration) || declaration.size() != 2
+          || !declaration.path("path").isTextual()
+          || !sourceSelection.authenticationSha256().equals(declaration.path("sha256").asText())
+          || !sourceSelection.sourceBasisSha256().equals(proof.sourceBasisSha256())
+          || !affectedTaskRefs.contains(sourceSelection.taskRef())
+          || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.feedbackPromptSha256().equals(feedbackPromptSha)
+          || !org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability.SOURCE_SELECTION_READING.catalogProtocol().equals(modelProtocol)) return false;
     }
     return validBudget && validScope && fields.equals(expected);
   }
@@ -2366,8 +2679,8 @@ public final class PersistedOntologyRunExecutor {
       }
       var actual =
           new PrivateModelJobResultStore(configuration.journalDirectory(), runId, phase)
-              .bindOntologyReadingBudget(
-                  proof.sourceBasisSha256(),
+              .bindFrozenOntologyReadingBudget(
+                  proof.cohortId(), proof.sourceBasisSha256(),
                   proof.completeGeneratedEntryIds(),
                   proof.maxStarts(),
                   proof.cohortMaxConcurrency());
@@ -2420,7 +2733,7 @@ public final class PersistedOntologyRunExecutor {
                 inputs.scopeSelection().receiptSha256(),
                 finalHash,
                 binding.readingKind(),
-                "urn:sourceanalysis:ontology-local-response-v1"));
+                binding.modelProtocol(OntologyUseKind.LOCAL)));
       } catch (IllegalArgumentException blocked) {
         String code = localPreparationBlockCode(blocked);
         if (code == null) throw blocked;
@@ -2523,7 +2836,7 @@ public final class PersistedOntologyRunExecutor {
                 inputs.scopeSelection().receiptSha256(),
                 finalHash,
                 binding.readingKind(),
-                "urn:sourceanalysis:ontology-computation-response-v1"));
+                binding.modelProtocol(OntologyUseKind.COMPUTATION)));
       } catch (IllegalArgumentException blocked) {
         String code = localPreparationBlockCode(blocked);
         if (code == null) throw blocked;
@@ -2668,7 +2981,9 @@ public final class PersistedOntologyRunExecutor {
                 inputs.scopeSelection().receiptSha256(),
                 finalHash,
                 OntologyUseKind.REFERENCE,
-                binding.affectedTaskRefs().isEmpty() ? "urn:sourceanalysis:ontology-reference-response-v2"
+                binding.affectedTaskRefs().isEmpty()
+                    ? org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability
+                        .forOrdinaryReading(binding.firstLayerValidationPolicy()).referenceProtocol()
                     : binding.referenceProtocol(),
                 inputs.scopeSelection().prerequisiteRuns(), context.nativeCorrectionTarget()));
         prerequisites.put(ref, taskPrerequisites);
@@ -2685,7 +3000,15 @@ public final class PersistedOntologyRunExecutor {
       } catch (IllegalArgumentException blocked) {
         String code =
             localPreparationBlockCode(blocked, manifest.task(ref), manifest, context.materials());
-        if (code == null) throw blocked;
+        if (code == null) {
+          try {
+            recordScopedPreparationFailure(
+                binding.readingBudgetProof().journalDirectory(), runId, manifest.task(ref), blocked);
+          } catch (RuntimeException receiptFailure) {
+            blocked.addSuppressed(receiptFailure);
+          }
+          throw blocked;
+        }
         outcomes.put(
             ref,
             scopedPreparationBlocked(ref, OntologyUseKind.REFERENCE, "ontologyEntryPair", code, blocked,
@@ -2825,8 +3148,7 @@ public final class PersistedOntologyRunExecutor {
       if (!missing) {
         try {
           taskPrerequisites =
-              OntologyUsePrerequisites.withPublishedReferenceEndpointProofs(
-                  dependencies, referenceDependencies);
+              businessPrerequisites(binding, dependencies, referenceDependencies);
         } catch (IllegalArgumentException unusable) {
           missing = true;
         }
@@ -2855,13 +3177,12 @@ public final class PersistedOntologyRunExecutor {
                 inputs.scopeSelection().receiptSha256(),
                 finalHash,
                 OntologyUseKind.BUSINESS_BINDING,
-                "urn:sourceanalysis:ontology-business-binding-response-v2",
+                binding.modelProtocol(OntologyUseKind.BUSINESS_BINDING),
                 inputs.scopeSelection().prerequisiteRuns()));
         prerequisites.put(ref, taskPrerequisites);
-        if (!binding.affectedTaskRefs().isEmpty()
-            && prepared.get(ref).packet().input().path("availableBindings").isEmpty()) {
-          outcomes.put(ref, OntologyUseJobOutcome.blockedNoValidatedBindings(prepared.get(ref)));
-        }
+        var empty = emptyBindingOutcome(binding.readingBudgetProof().journalDirectory(), runId,
+            prepared.get(ref));
+        if (empty.isPresent()) outcomes.put(ref, empty.orElseThrow());
       } catch (IllegalArgumentException blocked) {
         String code = localPreparationBlockCode(blocked);
         if (code == null) throw blocked;
@@ -2940,6 +3261,477 @@ public final class PersistedOntologyRunExecutor {
             contractComplete ? "CANDIDATE_UNREVIEWED" : "CONTRACT_INVALID"));
   }
 
+  /** Authenticates the original scope and prepares one request at a time, without dispatch. */
+  public ObjectNode inspectScopedPreparation(AnalysisRunId runId, List<String> taskRefs) {
+    return inspectScopedPreparation(runId, taskRefs, false, null);
+  }
+
+  /** Prepares current requests while retaining independently authenticated historical answers. */
+  public ObjectNode inspectCurrentScopedPreparation(AnalysisRunId runId, List<String> taskRefs,
+      ObjectNode originalExecutionIdentity) {
+    if (originalExecutionIdentity == null || originalExecutionIdentity.isEmpty())
+      throw invalid("ONTOLOGY_PREPARATION_ORIGINAL_EXECUTION_IDENTITY_REQUIRED");
+    return inspectScopedPreparation(runId, taskRefs, true, originalExecutionIdentity.deepCopy());
+  }
+
+  private ObjectNode inspectScopedPreparation(AnalysisRunId runId, List<String> taskRefs,
+      boolean currentReadiness, ObjectNode originalExecutionIdentity) {
+    var persisted = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, runId);
+    var request = persisted.request();
+    OntologyRunInputs inputs = request.ontologyInputs();
+    if (inputs == null || inputs.operation() != OntologyRunInputs.Operation.CATALOG
+        || inputs.scopeSelection() == null || inputs.scopeSelection().readingKind() != null
+        || taskRefs == null || taskRefs.isEmpty()
+        || !taskRefs.equals(taskRefs.stream().distinct().sorted().toList())
+        || !inputs.selectedTaskRefs().containsAll(taskRefs)
+        || useExecutionContext == null || useExecutionContext.scopedBinding() == null
+        || !useExecutionContext.scopedBinding().affectedTaskRefs().isEmpty()
+        || taskRefs.stream().anyMatch(ref -> useExecutionContext.manifest().task(ref).kind()
+            == OntologyUseKind.LOCAL)) throw invalid("ONTOLOGY_PREPARATION_AUDIT_SCOPE_INVALID");
+    var proof = useExecutionContext.scopedBinding().readingBudgetProof();
+    Path cohort = proof.journalDirectory().resolve("ontology-reading-budgets-v2").resolve(proof.cohortId());
+    // Store budget access is idempotent, but this read-only intent must never initialize a cohort.
+    for (String file : List.of("initialization.json", "limits.json", "reservation.lock"))
+      if (!Files.isRegularFile(cohort.resolve(file), LinkOption.NOFOLLOW_LINKS)
+          || Files.isSymbolicLink(cohort.resolve(file)))
+        throw invalid("ONTOLOGY_PREPARATION_AUDIT_EXISTING_BUDGET_REQUIRED");
+    var authenticated = requireScopedContext(runId, inputs, request.selectedSourceBasis());
+    Map<String, OntologyUsePrerequisites.Snapshot> snapshots = new LinkedHashMap<>();
+    for (var prior : authenticated) for (var local : prior.outcomes()) {
+      if (local.structureValid() && local.response().isPresent()) {
+        try {
+          ObjectNode validation = local.validation();
+          var refs = scopedValidReferences(validation);
+          validation.remove(List.of("structureValid", "contractComplete", "semanticReviewState",
+              "validReferenceCatalog", "admission"));
+          var snapshot = new OntologyUsePrerequisites.Snapshot(local.taskRef(), local.kind(),
+              local.response().orElseThrow(), validation, refs);
+          OntologyUsePrerequisites.of(List.of(snapshot));
+          if (snapshots.putIfAbsent(local.taskRef(), snapshot) != null)
+            throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+        } catch (IllegalArgumentException unusable) { /* same independent-leaf handling as execution */ }
+      }
+    }
+    var binding = useExecutionContext.scopedBinding();
+    var journal = new PrivateModelJobResultStore(proof.journalDirectory(), runId, "ontology-entry-pair");
+    ArrayNode scope = JsonNodeFactory.instance.arrayNode();
+    inputs.selectedTaskRefs().stream().sorted().forEach(scope::add);
+    String scopeHash = canonicalHash(scope);
+    String control = inputs.selectedTaskRefs().stream().sorted()
+        .filter(ref -> useExecutionContext.manifest().task(ref).kind() == OntologyUseKind.REFERENCE)
+        .filter(ref -> journal.readOntologyOutcome(sha256Utf8(ref)).map(value ->
+            value.path("structureValid").asBoolean(false)).orElse(false))
+        .findFirst().orElseThrow(() -> invalid("ONTOLOGY_PREPARATION_CONTROL_REQUIRED"));
+    ObjectNode controlReceipt = currentReadiness
+        ? inspectHistoricalReferenceControl(runId, control, inputs, snapshots, scopeHash, journal,
+            originalExecutionIdentity)
+        : inspectScopedReference(runId, control, inputs, request.selectedSourceBasis(), snapshots, scopeHash, journal);
+    if (!(currentReadiness ? "AUTHENTICATED_HISTORICAL_CONTROL" : "READY_SAVED_TERMINAL")
+        .equals(controlReceipt.path("disposition").asText()))
+      throw invalid("ONTOLOGY_PREPARATION_CONTROL_NOT_REPRODUCED");
+    ObjectNode result = JsonNodeFactory.instance.objectNode();
+    result.put("schemaVersion", currentReadiness ? "ontology-current-readiness-audit"
+        : "ontology-use-preparation-audit");
+    if (currentReadiness) result.put("executionAuthorized", false);
+    result.put("runId", runId.value());
+    result.put("requestSha256", sha256Canonical(persisted.canonicalJson()));
+    result.put("frozenSha256", inputs.modelExecutionConfigurationRef().sha256().value());
+    result.put("scopeSha256", scopeHash);
+    result.put("selectedScopeCount", inputs.selectedTaskRefs().size());
+    result.set("control", controlReceipt);
+    // Only the exact declared dependency closure is prepared; no technical neighbours or jobs.
+    Map<String, OntologyUsePublishedOutcome> published = new LinkedHashMap<>();
+    for (var prior : authenticated) for (var outcome : prior.outcomes())
+      published.put(outcome.taskRef(), outcome);
+    Map<String, ObjectNode> dispositions = new LinkedHashMap<>();
+    for (String ref : taskRefs) inspectSavedPreparationClosure(runId, ref, inputs,
+        request.selectedSourceBasis(), snapshots, published, scopeHash, journal, dispositions,
+        new java.util.HashSet<>(), currentReadiness, originalExecutionIdentity);
+    ArrayNode rows = result.putArray("tasks");
+    for (String ref : taskRefs) rows.add(dispositions.get(ref));
+    result.put("preparedDependencyCount", dispositions.size() - taskRefs.size());
+    result.set("continuationBudget", continuationBudgetReceipt(runId, inputs, dispositions, currentReadiness));
+    result.put("providerStarts", 0);
+    result.put("budgetReservations", 0);
+    return result;
+  }
+
+  /** Finite planning only: this receipt cannot initialize, reserve or grant a model start. */
+  private ObjectNode continuationBudgetReceipt(AnalysisRunId runId, OntologyRunInputs inputs,
+      Map<String, ObjectNode> dispositions, boolean currentReadiness) {
+    var proof = useExecutionContext.scopedBinding().readingBudgetProof();
+    var history = new PrivateModelJobResultStore(proof.journalDirectory(), runId, "ontology-entry-pair");
+    var binding = history.reopenOntologyReadingBudget(proof.cohortId(), proof.sourceBasisSha256(),
+        proof.completeGeneratedEntryIds(), proof.maxStarts(), proof.cohortMaxConcurrency());
+    ObjectNode snapshot = history.ontologyReadingBudget(binding);
+    int remaining = Math.max(0, snapshot.path("maxStarts").asInt() - snapshot.path("reservedStarts").asInt());
+    ObjectNode budget = JsonNodeFactory.instance.objectNode().put("schemaVersion", "ontology-continuation-budget-assessment")
+        .put("cohortId", proof.cohortId()).put("executionAuthorizedStarts", 0)
+        .put("remainingSharedStarts", remaining).put("newReservations", 0)
+        .put("maximumFutureStartsUnderCurrentSharedBalance", remaining)
+        .put("currentPreparedTaskCount", dispositions.size());
+    budget.set("originalBudgetSnapshot", snapshot);
+    ArrayNode ready = budget.putArray("readyPool");
+    ArrayNode conditional = budget.putArray("conditionalPool");
+    ArrayNode blocked = budget.putArray("blockedPool");
+    int currentStage = 0;
+    for (String ref : inputs.selectedTaskRefs())
+      if (useExecutionContext.manifest().task(ref).kind() != OntologyUseKind.LOCAL) currentStage++;
+    budget.put("scopeFullyCovered", currentStage == dispositions.size());
+    budget.put("currentStageTaskCount", currentStage);
+    for (ObjectNode row : dispositions.values()) {
+      String ref = row.path("taskRef").asText();
+      String state = row.path("disposition").asText();
+      if ("READY_MISSING_OUTCOME".equals(state)
+          && Set.of("PROVIDER_FAILED", "INVALID_CONTRACT", "CAPACITY_BLOCKED")
+              .contains(row.path("historicalSavedStatus").asText())) {
+        conditional.addObject().put("nodeRef", sha256Utf8(ref + "\nREAD"))
+            .put("taskRef", ref).put("role", "READ").put("maxPhysicalStarts", 1)
+            .put("trigger", "EXPLICIT_RETRY_AFTER_FAILURE_DIAGNOSIS")
+            .put("requestFingerprint", row.path("fingerprint").asText())
+            .put("historicalSavedStatus", row.path("historicalSavedStatus").asText());
+      } else if ("READY_MISSING_OUTCOME".equals(state)
+          && !row.path("historicalDependencyTaskRefs").isEmpty()) {
+        ObjectNode node = conditional.addObject().put("nodeRef", sha256Utf8(ref + "\nREAD"))
+            .put("taskRef", ref).put("role", "READ").put("maxPhysicalStarts", 1)
+            .put("trigger", "AUTHENTICATED_HISTORICAL_PREREQUISITES_REQUIRE_EXECUTION_ELIGIBILITY")
+            .put("requestFingerprint", row.path("fingerprint").asText());
+        node.set("historicalDependencyTaskRefs", row.path("historicalDependencyTaskRefs"));
+      } else if ("READY_MISSING_OUTCOME".equals(state)) {
+        ready.addObject().put("nodeRef", sha256Utf8(ref + "\nREAD"))
+            .put("taskRef", ref).put("role", "READ").put("maxPhysicalStarts", 1)
+            .put("requestFingerprint", row.path("fingerprint").asText())
+            .put("requiresSeparateExecutionAuthorization", true);
+      } else if ("READY_SAVED_TERMINAL".equals(state)
+          && Set.of("PROVIDER_FAILED", "INVALID_CONTRACT", "CAPACITY_BLOCKED").contains(row.path("savedStatus").asText())) {
+        conditional.addObject().put("nodeRef", sha256Utf8(ref + "\nREAD"))
+            .put("taskRef", ref).put("role", "READ").put("maxPhysicalStarts", 1)
+            .put("trigger", "EXPLICIT_RETRY_AFTER_FAILURE_DIAGNOSIS")
+            .put("requestFingerprint", row.path("fingerprint").asText());
+      } else if (!"READY_SAVED_TERMINAL".equals(state)) {
+        ObjectNode node = blocked.addObject().put("taskRef", ref).put("disposition", state);
+        if (row.has("code")) node.set("code", row.get("code"));
+        node.set("dependencies", row.path("dependencies"));
+      }
+    }
+    budget.putObject("independentReviewPool").put("state", "REQUIRES_VERIFIED_HANDOFF_AND_FROZEN_TARGETS")
+        .put("notPreparedByThisAudit", true).put("countsAsSeparatePhysicalStarts", true)
+        .put("executionAuthorizedStarts", 0);
+    budget.putObject("correctionPool").put("state", "REQUIRES_EXACT_TARGET_HISTORY_AND_ISSUE_SELECTION")
+        .put("maximumRoundsPerStableTarget", 3).put("preserveHistoricalThreePlusOne", true)
+        .put("correctionReviewCountsSeparately", true).put("executionAuthorizedStarts", 0)
+        .put("sharedUpperBoundIncludingEveryRole", remaining);
+    if (currentReadiness) {
+      Path seal = proof.journalDirectory().resolve("ontology-reading-budgets-v2")
+          .resolve(proof.cohortId()).resolve("sealed-by-campaign.json");
+      return adjustCurrentReadinessBudget(budget, Files.exists(seal, LinkOption.NOFOLLOW_LINKS));
+    }
+    return budget;
+  }
+
+  /** A bounded report projection; it never discovers a successor or grants an allowance. */
+  private static ObjectNode adjustCurrentReadinessBudget(ObjectNode budget, boolean sealed) {
+    ObjectNode result = budget.deepCopy();
+    JsonNode historical = result.path("originalBudgetSnapshot");
+    int arithmetic = Math.max(0,
+        historical.path("maxStarts").asInt() - historical.path("reservedStarts").asInt());
+    int effective = sealed ? 0 : arithmetic;
+    result.put("historicalArithmeticRemainingStarts", arithmetic)
+        .put("frozenCohortSealPresent", sealed).put("currentDispatchRemainingStarts", effective)
+        .put("remainingSharedStarts", effective)
+        .put("maximumFutureStartsUnderCurrentSharedBalance", effective)
+        .put("executionAuthorizedStarts", 0).put("newReservations", 0);
+    ((ObjectNode) result.get("correctionPool")).put("sharedUpperBoundIncludingEveryRole", effective);
+    return result;
+  }
+
+  /** Read-only preparation shares the real Factory and saved-outcome authenticator. */
+  private void inspectSavedPreparationClosure(AnalysisRunId runId, String ref,
+      OntologyRunInputs inputs, SelectedSourceBasis sourceBasis,
+      Map<String, OntologyUsePrerequisites.Snapshot> snapshots,
+      Map<String, OntologyUsePublishedOutcome> published, String scopeHash,
+      PrivateModelJobResultStore journal, Map<String, ObjectNode> rows, Set<String> visiting,
+      boolean currentReadiness, ObjectNode originalExecutionIdentity) {
+    var task = useExecutionContext.manifest().task(ref);
+    if (task.kind() == OntologyUseKind.LOCAL || rows.containsKey(ref)) return;
+    if (!inputs.selectedTaskRefs().contains(ref) || !visiting.add(ref))
+      throw invalid("ONTOLOGY_PREPARATION_AUDIT_SCOPE_INVALID");
+    for (String dependency : task.dependencyTaskRefs())
+      inspectSavedPreparationClosure(runId, dependency, inputs, sourceBasis, snapshots,
+          published, scopeHash, journal, rows, visiting, currentReadiness, originalExecutionIdentity);
+    visiting.remove(ref);
+    ObjectNode row = JsonNodeFactory.instance.objectNode().put("taskRef", ref)
+        .put("kind", task.kind().name()).putNull("fingerprint");
+    task.dependencyTaskRefs().forEach(row.putArray("dependencies")::add);
+    rows.put(ref, row);
+    try {
+      var dependencies = task.dependencyTaskRefs().stream().map(snapshots::get).toList();
+      if (dependencies.stream().anyMatch(Objects::isNull)) {
+        row.put("disposition", "BLOCKED_SOURCE_OR_DEPENDENCY").put("code", "MISSING_REQUIRED_SOURCE");
+        return;
+      }
+      PreparedOntologyUseRequest prepared = prepareInspectionUse(inputs,
+          OntologyUsePrerequisites.of(dependencies), published, scopeHash, ref,
+          useExecutionContext.providerExecutionIdentity());
+      row.put("fingerprint", prepared.fingerprint());
+      row.set("measurements", prepared.measurements());
+      if (currentReadiness) {
+        inspectCurrentPreparedRow(runId, inputs, OntologyUsePrerequisites.of(dependencies),
+            scopeHash, journal, published, snapshots, rows, prepared, row, originalExecutionIdentity);
+      } else {
+        var saved = OntologyTaskExecutor.inspectSavedUse(journal, runId, "ontologyEntryPair", prepared);
+        row.put("disposition", saved.isPresent() ? "READY_SAVED_TERMINAL" : "READY_MISSING_OUTCOME");
+        if (saved.isPresent()) {
+          var outcome = saved.orElseThrow();
+          row.put("savedStatus", outcome.status().name());
+          retainInspectionPrerequisite(outcome, published, snapshots);
+        } else if (task.kind() == OntologyUseKind.BUSINESS_BINDING
+            && !OntologyUseWireContract.isReadingDrivenSchema(prepared.schema().path("$id").asText())
+            && prepared.packet().input().path("availableBindings").isObject()
+            && prepared.packet().input().path("availableBindings").size() == 0) {
+          row.put("disposition", "BLOCKED_SOURCE_OR_DEPENDENCY").put("code", "NO_VALIDATED_BINDINGS");
+        }
+      }
+    } catch (RuntimeException failure) {
+      inspectPreparationFailure(row, failure, task,
+          useExecutionContext.manifest(), useExecutionContext.materials());
+    }
+  }
+
+
+  private ObjectNode inspectHistoricalReferenceControl(AnalysisRunId runId, String ref,
+      OntologyRunInputs inputs, Map<String, OntologyUsePrerequisites.Snapshot> snapshots,
+      String scopeHash, PrivateModelJobResultStore journal, ObjectNode originalExecutionIdentity) {
+    var saved = journal.readOntologyOutcome(sha256Utf8(ref))
+        .orElseThrow(() -> invalid("ONTOLOGY_PREPARATION_CONTROL_REQUIRED"));
+    var recorded = OntologyUseJobOutcome.fromJson(saved);
+    if (!ref.equals(recorded.taskRef()) || recorded.preparedSnapshot() == null)
+      throw invalid("ONTOLOGY_PREPARATION_CONTROL_REQUIRED");
+    var captured = OntologyRequestFactory.reopenCapturedLegacyReferenceRequest(
+        useExecutionContext.manifest(), recorded.preparedSnapshot());
+    if (!canonicalHash(originalExecutionIdentity).equals(canonicalHash(captured.executionIdentity())))
+      throw invalid("ONTOLOGY_PREPARATION_ORIGINAL_EXECUTION_IDENTITY_MISMATCH");
+    var task = useExecutionContext.manifest().task(ref);
+    var dependencies = task.dependencyTaskRefs().stream().map(snapshots::get).toList();
+    if (dependencies.stream().anyMatch(Objects::isNull)) throw invalid("MISSING_REQUIRED_SOURCE");
+    var original = prepareInspectionUse(inputs, OntologyUsePrerequisites.of(dependencies),
+        Map.of(), scopeHash, ref, originalExecutionIdentity);
+    // This regenerated preparation binds the capture to the authenticated source and frozen rules.
+    var authenticated = OntologyTaskExecutor.inspectSavedUse(journal, runId, "ontologyEntryPair", original)
+        .orElseThrow(() -> invalid("ONTOLOGY_PREPARATION_CONTROL_REQUIRED"));
+    if (!authenticated.structureValid()) throw invalid("ONTOLOGY_PREPARATION_CONTROL_NOT_REPRODUCED");
+    ObjectNode receipt = JsonNodeFactory.instance.objectNode().put("taskRef", ref)
+        .put("kind", task.kind().name()).put("disposition", "AUTHENTICATED_HISTORICAL_CONTROL")
+        .put("fingerprint", original.fingerprint()).put("savedStatus", authenticated.status().name())
+        .put("sourceMapSha256", canonicalHash(original.packet().sourceMap()))
+        .put("manifestSha256", useExecutionContext.manifest().canonicalSha256())
+        .put("scopeSha256", scopeHash).put("currentRequestReused", false);
+    receipt.set("originalExecutionIdentity", original.executionIdentity());
+    return receipt;
+  }
+
+  private record InspectedPreparationHistory(OntologyUseJobOutcome historical,
+      boolean currentRequestMatches) {}
+
+  /** Both preparations are generated by the authenticated caller; no capture is trusted alone. */
+  private static InspectedPreparationHistory inspectCurrentPreparationHistory(
+      PrivateModelJobResultStore journal, AnalysisRunId runId,
+      PreparedOntologyUseRequest original, PreparedOntologyUseRequest current) {
+    var historical = OntologyTaskExecutor.inspectSavedUse(journal, runId, "ontologyEntryPair", original)
+        .orElse(null);
+    boolean same = historical != null && original.fingerprint().equals(current.fingerprint())
+        && original.packet().task().taskRef().equals(current.packet().task().taskRef())
+        && original.packet().task().kind() == current.packet().task().kind()
+        && original.request().taskId().equals(current.request().taskId())
+        && original.request().taskKind().equals(current.request().taskKind())
+        && original.request().systemInstructions().equals(current.request().systemInstructions())
+        && original.request().untrustedInputJson().equals(current.request().untrustedInputJson())
+        && original.request().outputJsonSchema().equals(current.request().outputJsonSchema())
+        && original.request().maxOutputBytes() == current.request().maxOutputBytes()
+        && canonicalHash(original.packet().input()).equals(canonicalHash(current.packet().input()))
+        && canonicalHash(original.packet().sourceMap()).equals(canonicalHash(current.packet().sourceMap()))
+        && canonicalHash(original.packet().organizationReceipt()).equals(canonicalHash(current.packet().organizationReceipt()))
+        && canonicalHash(original.measurements()).equals(canonicalHash(current.measurements()))
+        && canonicalHash(original.schema()).equals(canonicalHash(current.schema()))
+        && canonicalHash(original.executionIdentity()).equals(canonicalHash(current.executionIdentity()));
+    return new InspectedPreparationHistory(historical, same);
+  }
+
+  private void inspectCurrentPreparedRow(AnalysisRunId runId, OntologyRunInputs inputs,
+      OntologyUsePrerequisites prerequisites, String scopeHash, PrivateModelJobResultStore journal,
+      Map<String, OntologyUsePublishedOutcome> published,
+      Map<String, OntologyUsePrerequisites.Snapshot> snapshots, Map<String, ObjectNode> rows,
+      PreparedOntologyUseRequest prepared, ObjectNode row, ObjectNode originalExecutionIdentity) {
+    String ref = prepared.packet().task().taskRef();
+    var saved = journal.readOntologyOutcome(sha256Utf8(ref));
+    OntologyUseJobOutcome historical = null;
+    boolean matches = false;
+    if (saved.isPresent()) {
+      var recorded = OntologyUseJobOutcome.fromJson(saved.orElseThrow());
+      if (!ref.equals(recorded.taskRef()) || recorded.kind() != prepared.packet().task().kind())
+        throw invalid("ONTOLOGY_SAVED_OUTCOME_SCOPE_INVALID");
+      row.put("historicalSavedStatus", recorded.status().name());
+      if (recorded.preparedSnapshot() != null) {
+        ObjectNode identity = (ObjectNode) recorded.preparedSnapshot().get("executionIdentity");
+        if (recorded.kind() == OntologyUseKind.REFERENCE)
+          identity = OntologyRequestFactory.reopenCapturedLegacyReferenceRequest(
+              useExecutionContext.manifest(), recorded.preparedSnapshot()).executionIdentity();
+        if (!canonicalHash(originalExecutionIdentity).equals(canonicalHash(identity)))
+          throw invalid("ONTOLOGY_PREPARATION_ORIGINAL_EXECUTION_IDENTITY_MISMATCH");
+        var original = prepareInspectionUse(inputs, prerequisites, published, scopeHash, ref,
+            originalExecutionIdentity);
+        var inspection = inspectCurrentPreparationHistory(journal, runId, original, prepared);
+        historical = inspection.historical();
+        matches = inspection.currentRequestMatches();
+        row.put("historicalAuthenticated", true).put("historicalFingerprint", original.fingerprint());
+      } else {
+        // A failed preparation has no answer to reuse; its old receipt is not current readiness.
+        row.put("historicalAuthenticated", false).put("historicalPreparedRequest", "ABSENT");
+      }
+    } else {
+      // This also rejects an unknown STARTED instead of silently preparing a retry.
+      OntologyTaskExecutor.inspectSavedUse(journal, runId, "ontologyEntryPair", prepared);
+    }
+    row.put("currentFingerprintMatchesSaved", matches);
+    row.put("disposition", matches ? "READY_SAVED_TERMINAL" : "READY_MISSING_OUTCOME");
+    if (historical != null) {
+      if (matches) row.put("savedStatus", historical.status().name());
+      retainInspectionPrerequisite(historical, published, snapshots);
+    }
+    ArrayNode historicalDependencies = row.putArray("historicalDependencyTaskRefs");
+    for (String dependency : prepared.packet().task().dependencyTaskRefs()) {
+      ObjectNode dependencyRow = rows.get(dependency);
+      if (dependencyRow != null && !dependencyRow.path("currentFingerprintMatchesSaved").asBoolean(false))
+        historicalDependencies.add(dependency);
+    }
+    if (prepared.packet().task().kind() == OntologyUseKind.BUSINESS_BINDING
+        && !OntologyUseWireContract.isReadingDrivenSchema(prepared.schema().path("$id").asText())
+        && prepared.packet().input().path("availableBindings").isObject()
+        && prepared.packet().input().path("availableBindings").isEmpty()
+        && !matches) {
+      row.put("disposition", "ZERO_DISPATCH_EMPTY_BINDING_MENU").put("code", "NO_VALIDATED_BINDINGS")
+          .put("businessConclusion", "NOT_DETERMINED");
+    }
+  }
+
+  private static void retainInspectionPrerequisite(OntologyUseJobOutcome outcome,
+      Map<String, OntologyUsePublishedOutcome> published,
+      Map<String, OntologyUsePrerequisites.Snapshot> snapshots) {
+    published.put(outcome.taskRef(), OntologyUsePublishedOutcome.from(outcome));
+    outcome.snapshot().ifPresent(snapshot -> {
+      try { OntologyUsePrerequisites.of(List.of(snapshot)); snapshots.put(outcome.taskRef(), snapshot); }
+      catch (IllegalArgumentException unusable) { /* Genuine old answer is not a usable prerequisite. */ }
+    });
+  }
+
+  private PreparedOntologyUseRequest prepareInspectionUse(OntologyRunInputs inputs,
+      OntologyUsePrerequisites prerequisites, Map<String, OntologyUsePublishedOutcome> published,
+      String scopeHash, String ref, ObjectNode executionIdentity) {
+    var task = useExecutionContext.manifest().task(ref);
+    List<OntologyUsePrerequisites.Snapshot> prerequisiteSnapshots = prerequisites.snapshots();
+    var binding = useExecutionContext.scopedBinding();
+    var factory = new OntologyRequestFactory(binding.modelEvidenceProjection(), binding.firstLayerValidationPolicy());
+    PreparedOntologyUseRequest prepared;
+    if (task.kind() == OntologyUseKind.REFERENCE) {
+      prepared = factory.prepareScopedRelationUse(useExecutionContext.manifest(), ref,
+          useExecutionContext.corpus(), useExecutionContext.materials(), prerequisites,
+          inputs.profile(), executionIdentity, inputs.scopeSelection().receiptSha256(), scopeHash,
+          null, "urn:sourceanalysis:ontology-reference-response-v2", inputs.scopeSelection().prerequisiteRuns());
+    } else if (task.kind() == OntologyUseKind.COMPUTATION) {
+      prepared = factory.prepareScopedComputationUse(useExecutionContext.manifest(), ref,
+          useExecutionContext.corpus(), useExecutionContext.materials(), inputs.profile(),
+          executionIdentity, inputs.scopeSelection().receiptSha256(),
+          scopeHash, null, binding.modelProtocol(OntologyUseKind.COMPUTATION));
+    } else {
+      List<OntologyUsePublishedOutcome> references = new ArrayList<>();
+      for (var dependency : prerequisiteSnapshots) if (dependency.kind() == OntologyUseKind.REFERENCE) {
+        var proof = published.get(dependency.taskRef());
+        if (proof == null) {
+          throw invalid("MISSING_REQUIRED_SOURCE");
+        }
+        references.add(proof);
+      }
+      var boundPrerequisites = businessPrerequisites(binding, prerequisiteSnapshots, references);
+      prepared = factory.prepareScopedRelationUse(useExecutionContext.manifest(), ref,
+          useExecutionContext.corpus(), useExecutionContext.materials(), boundPrerequisites,
+          inputs.profile(), executionIdentity,
+          inputs.scopeSelection().receiptSha256(), scopeHash, null,
+          binding.modelProtocol(OntologyUseKind.BUSINESS_BINDING), inputs.scopeSelection().prerequisiteRuns());
+    }
+    return prepared;
+  }
+
+  private ObjectNode inspectScopedReference(AnalysisRunId runId, String ref,
+      OntologyRunInputs inputs, SelectedSourceBasis sourceBasis,
+      Map<String, OntologyUsePrerequisites.Snapshot> snapshots, String scopeHash,
+      PrivateModelJobResultStore journal) {
+    var task = useExecutionContext.manifest().task(ref);
+    ObjectNode row = JsonNodeFactory.instance.objectNode().put("taskRef", ref)
+        .put("kind", task.kind().name()).putNull("fingerprint");
+    task.dependencyTaskRefs().forEach(row.putArray("dependencies")::add);
+    try {
+      var dependencies = task.dependencyTaskRefs().stream().map(snapshots::get).toList();
+      if (dependencies.stream().anyMatch(Objects::isNull)) {
+        row.put("disposition", "BLOCKED_SOURCE_OR_DEPENDENCY");
+        row.put("code", "MISSING_REQUIRED_SOURCE");
+        return row;
+      }
+      var prepared = prepareScopedReference(inputs, sourceBasis, useExecutionContext,
+          OntologyUsePrerequisites.of(dependencies), scopeHash, ref);
+      row.put("fingerprint", prepared.fingerprint());
+      row.set("measurements", prepared.measurements());
+      var saved = OntologyTaskExecutor.inspectSavedUse(journal, runId, "ontologyEntryPair", prepared);
+      row.put("disposition", saved.isPresent() ? "READY_SAVED_TERMINAL" : "READY_MISSING_OUTCOME");
+      saved.ifPresent(value -> row.put("savedStatus", value.status().name()));
+    } catch (RuntimeException failure) {
+      inspectPreparationFailure(row, failure, task,
+          useExecutionContext.manifest(), useExecutionContext.materials());
+    }
+    return row;
+  }
+
+  private static void inspectPreparationFailure(ObjectNode row, RuntimeException failure,
+      UseTaskManifest.Task task, UseTaskManifest manifest, OntologyUseMaterials materials) {
+    String code = failure instanceof IllegalArgumentException bad
+        ? localPreparationBlockCode(bad, task, manifest, materials) : null;
+    if (failure instanceof OntologyRequestFactory.CapacityExceededException capacity) {
+      row.put("disposition", "BLOCKED_CAPACITY");
+      row.set("capacityReceipt", capacity.preparationReceipt());
+    } else if (code != null) row.put("disposition", "BLOCKED_SOURCE_OR_DEPENDENCY");
+    else if (failure.getMessage() != null && failure.getMessage().startsWith("ONTOLOGY_JOB_UNCERTAIN_STARTED"))
+      row.put("disposition", "UNCERTAIN_STARTED");
+    else row.put("disposition", "ERROR");
+    row.put("code", code == null ? row.path("disposition").asText() : code);
+    var trace = new java.io.StringWriter(); failure.printStackTrace(new java.io.PrintWriter(trace));
+    row.put("privateCause", trace.toString());
+  }
+
+  private static PreparedOntologyUseRequest prepareScopedReference(OntologyRunInputs inputs,
+      SelectedSourceBasis basis, OntologyUseExecutionContext context,
+      OntologyUsePrerequisites prerequisites, String finalHash, String ref) {
+    var binding = context.scopedBinding();
+    var prepared = new OntologyRequestFactory(binding.modelEvidenceProjection(), binding.firstLayerValidationPolicy())
+        .prepareScopedRelationUse(context.manifest(), ref, context.corpus(), context.materials(),
+            prerequisites, inputs.profile(), context.providerExecutionIdentity(),
+            inputs.scopeSelection().receiptSha256(), finalHash, null,
+            binding.affectedTaskRefs().isEmpty()
+                ? org.sourceanalysis.app.analysis.interpretation.ontology.ReferenceReadingCapability
+                    .forOrdinaryReading(binding.firstLayerValidationPolicy()).referenceProtocol()
+                : binding.referenceProtocol(), inputs.scopeSelection().prerequisiteRuns(), context.nativeCorrectionTarget(),
+            context.sourceSelectionReading() != null && ref.equals(context.sourceSelectionReading().taskRef())
+                ? context.sourceSelectionReading() : null);
+    if (!binding.affectedTaskRefs().isEmpty()) {
+      if (!prepared.packet().sourceMap().has("referencePriorCorroboration"))
+        throw invalid("REFERENCE_AUTHORITY_MISSING");
+      OntologyUseRequestAssembler.verifyReferenceAuthority(context.manifest(), ref,
+          prepared.packet().sourceMap(), prerequisites, binding.referenceProtocol(), prepared.packet().input());
+      org.sourceanalysis.app.analysis.interpretation.ontology.OntologySourceSupport.verifyIssuedEvidenceUnits(
+          context.manifest(), ref, prepared.packet().sourceMap(), basis,
+          Objects.requireNonNull(context.verifiedSourceTexts(), "verified source texts"));
+    }
+    return prepared;
+  }
+
   private AnalysisRunOutput executeScopedMixedCatalog(
       AnalysisRunId runId,
       OntologyRunInputs inputs,
@@ -2987,8 +3779,10 @@ public final class PersistedOntologyRunExecutor {
         }
       }
     }
-    if (stage.stream().anyMatch(priorOutcomes::containsKey))
+    if (binding.affectedTaskRefs().isEmpty() && stage.stream().anyMatch(priorOutcomes::containsKey))
       throw invalid("ONTOLOGY_SCOPED_CONTEXT_INVALID");
+    priorOutcomes = OntologyRunInputs.ScopedSelection.effectivePrior(priorOutcomes, binding.affectedTaskRefs());
+    snapshots = OntologyRunInputs.ScopedSelection.effectivePrior(snapshots, binding.affectedTaskRefs());
     Map<String, PreparedOntologyUseRequest> prepared = new LinkedHashMap<>();
     Map<String, OntologyUsePrerequisites> prerequisites = new LinkedHashMap<>();
     Map<String, OntologyUseJobOutcome> outcomes = new LinkedHashMap<>();
@@ -3025,44 +3819,28 @@ public final class PersistedOntologyRunExecutor {
                   inputs.scopeSelection().receiptSha256(),
                   finalHash,
                   null,
-                  "urn:sourceanalysis:ontology-computation-response-v1"));
+                  binding.modelProtocol(OntologyUseKind.COMPUTATION)));
           prerequisites.put(ref, OntologyUsePrerequisites.none());
         } else if (task.kind() == OntologyUseKind.REFERENCE) {
           OntologyUsePrerequisites taskPrerequisites = OntologyUsePrerequisites.of(dependencies);
-          prepared.put(
-              ref,
-              factory.prepareScopedRelationUse(
-                  manifest,
-                  ref,
-                  context.corpus(),
-                  context.materials(),
-                  taskPrerequisites,
-                  inputs.profile(),
-                  context.providerExecutionIdentity(),
-                  inputs.scopeSelection().receiptSha256(),
-                  finalHash,
-                  null,
-                  binding.affectedTaskRefs().isEmpty() ? "urn:sourceanalysis:ontology-reference-response-v2"
-                      : binding.referenceProtocol(),
-                  inputs.scopeSelection().prerequisiteRuns(), context.nativeCorrectionTarget()));
+          prepared.put(ref, prepareScopedReference(inputs, sourceBasis, context,
+              taskPrerequisites, finalHash, ref));
           prerequisites.put(ref, taskPrerequisites);
-          if (!binding.affectedTaskRefs().isEmpty()) {
-            if (!prepared.get(ref).packet().sourceMap().has("referencePriorCorroboration"))
-              throw invalid("REFERENCE_AUTHORITY_MISSING");
-            org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseRequestAssembler.verifyReferenceAuthority(
-                manifest, ref, prepared.get(ref).packet().sourceMap(), taskPrerequisites,
-                  binding.referenceProtocol(), prepared.get(ref).packet().input());
-            org.sourceanalysis.app.analysis.interpretation.ontology.OntologySourceSupport.verifyIssuedEvidenceUnits(
-                manifest, ref, prepared.get(ref).packet().sourceMap(), sourceBasis,
-                Objects.requireNonNull(context.verifiedSourceTexts(), "verified source texts"));
-          }
         } else {
           throw invalid("ONTOLOGY_USE_OUTCOME_SCOPE_INVALID");
         }
         firstBatch.add(ref);
       } catch (IllegalArgumentException blocked) {
         String code = localPreparationBlockCode(blocked, task, manifest, context.materials());
-        if (code == null) throw blocked;
+        if (code == null) {
+          try {
+            recordScopedPreparationFailure(
+                binding.readingBudgetProof().journalDirectory(), runId, task, blocked);
+          } catch (RuntimeException receiptFailure) {
+            blocked.addSuppressed(receiptFailure);
+          }
+          throw blocked;
+        }
         outcomes.put(
             ref, scopedPreparationBlocked(ref, task.kind(), "ontologyEntryPair", code, blocked,
                 !binding.affectedTaskRefs().isEmpty()));
@@ -3114,8 +3892,7 @@ public final class PersistedOntologyRunExecutor {
       if (!missing) {
         try {
           taskPrerequisites =
-              OntologyUsePrerequisites.withPublishedReferenceEndpointProofs(
-                  dependencies, referenceDependencies);
+              businessPrerequisites(binding, dependencies, referenceDependencies);
         } catch (IllegalArgumentException unusable) {
           missing = true;
         }
@@ -3141,15 +3918,13 @@ public final class PersistedOntologyRunExecutor {
                 inputs.scopeSelection().receiptSha256(),
                 finalHash,
                 null,
-                "urn:sourceanalysis:ontology-business-binding-response-v2",
+                binding.modelProtocol(OntologyUseKind.BUSINESS_BINDING),
                 inputs.scopeSelection().prerequisiteRuns()));
         prerequisites.put(ref, taskPrerequisites);
-        if (!binding.affectedTaskRefs().isEmpty()
-            && prepared.get(ref).packet().input().path("availableBindings").isEmpty()) {
-          outcomes.put(ref, OntologyUseJobOutcome.blockedNoValidatedBindings(prepared.get(ref)));
-        } else {
-          businessBatch.add(ref);
-        }
+        var empty = emptyBindingOutcome(binding.readingBudgetProof().journalDirectory(), runId,
+            prepared.get(ref));
+        if (empty.isPresent()) outcomes.put(ref, empty.orElseThrow());
+        else businessBatch.add(ref);
       } catch (IllegalArgumentException blocked) {
         String code = localPreparationBlockCode(blocked);
         if (code == null) throw blocked;
@@ -3197,7 +3972,8 @@ public final class PersistedOntologyRunExecutor {
                 prerequisites,
                 inputs.scopeSelection().prerequisiteRuns(),
                 binding.affectedTaskRefs(),
-                context.verifiedSourceTexts(), binding.referenceProtocol(), context.nativeCorrectionTarget());
+                context.verifiedSourceTexts(), binding.referenceProtocol(), context.nativeCorrectionTarget(),
+                context.sourceSelectionReading());
     boolean contractComplete = allContractComplete(results);
     boolean requiredScopeComplete =
         allUseRefs(manifest, null).equals(finalRefs)
@@ -3664,12 +4440,54 @@ public final class PersistedOntologyRunExecutor {
     return results.outcomes().stream().allMatch(OntologyUseJobOutcome::contractComplete);
   }
 
+  /** New ordinary records carry declarations; historical results retain their old endpoint proof. */
+  private static OntologyUsePrerequisites businessPrerequisites(
+      OntologyUseExecutionContext.ScopedBinding binding,
+      List<OntologyUsePrerequisites.Snapshot> snapshots,
+      List<OntologyUsePublishedOutcome> publishedReferences) {
+    return OntologyRequestFactory.isReadingDrivenValidationPolicy(binding.firstLayerValidationPolicy())
+        ? OntologyUsePrerequisites.of(snapshots)
+        : OntologyUsePrerequisites.withPublishedReferenceEndpointProofs(snapshots, publishedReferences);
+  }
+
+  /** Exact historical terminal answers precede the guard; only a new empty request is blocked. */
+  private static java.util.Optional<OntologyUseJobOutcome> emptyBindingOutcome(
+      Path journalDirectory, AnalysisRunId runId, PreparedOntologyUseRequest prepared) {
+    JsonNode bindings = prepared.packet().input().get("availableBindings");
+    if (prepared.packet().task().kind() != OntologyUseKind.BUSINESS_BINDING
+        || bindings == null || !bindings.isObject()) throw invalid("ONTOLOGY_BINDING_MENU_INVALID");
+    if (!bindings.isEmpty()) return java.util.Optional.empty();
+    if (OntologyUseWireContract.isReadingDrivenSchema(prepared.schema().path("$id").asText()))
+      return java.util.Optional.empty();
+    var journal = new PrivateModelJobResultStore(journalDirectory, runId, "ontology-entry-pair");
+    var saved = OntologyTaskExecutor.inspectSavedUse(journal, runId, "ontologyEntryPair", prepared);
+    if (saved.isPresent()) return saved;
+    return java.util.Optional.of(OntologyUseJobOutcome.blockedNoValidatedBindings(prepared));
+  }
+
   private static OntologyUseJobOutcome scopedPreparationBlocked(
       String ref, OntologyUseKind kind, String phase, String code,
       IllegalArgumentException failure, boolean affectedVersion) {
     if (affectedVersion && failure instanceof OntologyRequestFactory.CapacityExceededException capacity)
       return OntologyUseJobOutcome.blockedCapacity(ref, kind, phase, capacity.preparationReceipt());
     return OntologyUseJobOutcome.blocked(ref, kind, phase, code);
+  }
+
+  /** Keeps the original private cause without reserving or dispatching any model job. */
+  private static String recordScopedPreparationFailure(
+      Path journalDirectory, AnalysisRunId runId, UseTaskManifest.Task task,
+      IllegalArgumentException failure) {
+    ObjectNode receipt = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    receipt.put("schemaVersion", "ontology-private-input-preparation-failure");
+    receipt.put("taskRef", task.taskRef());
+    receipt.put("kind", task.kind().name());
+    var trace = new java.io.StringWriter();
+    failure.printStackTrace(new java.io.PrintWriter(trace));
+    receipt.put("privateStacktrace", trace.toString());
+    String key = canonicalHash(receipt);
+    new PrivateModelJobResultStore(journalDirectory, runId, "ontology-input-preparation")
+        .writeTerminalFailure(key, receipt);
+    return key;
   }
 
   private static String localPreparationBlockCode(IllegalArgumentException failure) {
@@ -3688,7 +4506,7 @@ public final class PersistedOntologyRunExecutor {
     if (existing != null) return existing;
     String message = failure.getMessage();
     if (message != null && message.startsWith("NO_LITERAL_CANDIDATE:")) {
-      ObjectNode recipe = task.recipe();
+      ObjectNode recipe = task.recipeMetadata();
       JsonNode candidates = recipe.get("candidates");
       return task.kind() == OntologyUseKind.REFERENCE
               && "SOURCE_SELECTION".equals(recipe.path("kindVariant").asText())
@@ -3710,6 +4528,9 @@ public final class PersistedOntologyRunExecutor {
       OntologyUseMaterials materials) {
     String existing = localPreparationBlockCode(failure, task);
     if (existing != null) return existing;
+    if ("UNRESOLVED_SOURCE_OWNER".equals(failure.getMessage())
+        && OntologyUseRequestAssembler.isAuthenticAmbiguousSourceOwnerReference(manifest, task))
+      return "UNRESOLVED_SOURCE_OWNER";
     return "UNRESOLVED_USE_PAIR: this task has no exact frozen use pair"
                 .equals(failure.getMessage())
             && OntologyUseRequestAssembler.isAuthenticSingleSidedGeneralLinkResidual(
@@ -3720,7 +4541,7 @@ public final class PersistedOntologyRunExecutor {
 
   private static boolean hasUnresolvedSourceOwnerProof(UseTaskManifest.Task task) {
     if (task.kind() != OntologyUseKind.REFERENCE) return false;
-    ObjectNode recipe = task.recipe();
+    ObjectNode recipe = task.recipeMetadata();
     JsonNode owners = recipe.get("currentOwnerUseRefs");
     JsonNode gaps = recipe.get("gaps");
     if (!"SOURCE_SELECTION".equals(recipe.path("kindVariant").asText())

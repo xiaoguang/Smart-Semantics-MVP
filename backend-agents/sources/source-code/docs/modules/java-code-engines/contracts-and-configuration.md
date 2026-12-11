@@ -99,7 +99,9 @@ Step03 module7 `java-code-index` 使用artifact `PROGRAM_GRAPHS_JAVA_CODE_INDEX`
 
 出版与重开检查身份、来源、重复/悬空ref、原文冲突和owner；不first-win/last-win掩盖差异，不重跑collect。历史index v1按其原schema单独读取，不暗中转成v2。
 
-两个入口共享同一Service调用时，一个已展开、另一个未展开可以同时成立；共享正文不是共享最终CallSite。这个行为通过直接publisher/reader fixture验证，不用长跑大仓替代。
+两个入口共享同一Service调用时，一个已展开、另一个未展开可以同时成立；不能仅因正文或callKey相同就共享最终CallSite。Reader在同一次parse内只共享完整不可变CallSite值相等的对象，entryId+callKey的归属、不同targets/roles/resolution等仍分别保留。这个行为通过直接publisher/reader fixture验证，不用长跑大仓替代。
+
+Reader从已有不可变payload的只读流逐行交同一CanonicalJsonCodec认证、立即构造原typed记录，不再同时保留整文件String、split数组及全部Line JsonNode。完整JavaCodeIndex的返回值、合法行顺序、全部字段及跨记录校验保持；不省略CallTarget/方法体或借本体消费者的需求改窄旧合同。独立Store/Step重开仍认证其实际完整文件。该调整只改变同次解析所有权和完整值共享，不等于技术采集/模型语义或真实性能已全部验收。
 
 ## 6. 当前材料消费者与历史版本
 

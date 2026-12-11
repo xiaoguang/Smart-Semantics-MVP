@@ -1,0 +1,1 @@
+续接选材时，遵循已保存的范围和原单元编号。navigation.catalogStatus 为 PAGED 时，availableUnits 只列出当前目录页。页码、总页数和剩余页数只描述可见范围。若仍需查找之后的条目，保持 finishReading=false，程序会继续提供后续目录页。selectedUnitDirectory 是已选单元索引，完整正文以 completeUnits 为准。若没有能支撑某个范围的材料，将缺项写进 unknowns，勿提交 requiredUnitKeys 为空的切片。

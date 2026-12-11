@@ -51,10 +51,7 @@ public final class TechnicalCheckpointArtifactReader implements CompletedTechnic
                             .descriptor()
                             .artifactType()
                             .equals(technicalArtifactQueryKey.artifactType())
-                        && candidate
-                            .descriptor()
-                            .schemaVersion()
-                            .equals(technicalArtifactQueryKey.schemaVersion()))
+                        && technicalArtifactQueryKey.acceptsSchema(candidate.descriptor().schemaVersion()))
             .reduce(
                 (left, right) -> {
                   throw invalid();

@@ -8,18 +8,26 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.sourceanalysis.app.adapter.provider.StructuredModelProvider;
+import org.sourceanalysis.app.adapter.provider.StructuredModelProviderFailure;
 import org.sourceanalysis.app.adapter.provider.StructuredModelRequest;
 import org.sourceanalysis.app.adapter.provider.StructuredModelResponse;
 import org.sourceanalysis.app.analysis.code.EntryCodeContext;
 import org.sourceanalysis.app.analysis.code.EntrySeed;
 import org.sourceanalysis.app.analysis.code.SourceRange;
+import org.sourceanalysis.app.analysis.interpretation.ModelRuntimeIdentityV1;
 import org.sourceanalysis.app.analysis.material.CodeReadingMaterialSet;
+import org.sourceanalysis.app.artifact.AnalysisRunId;
 import org.sourceanalysis.app.artifact.CanonicalJsonCodec;
 import org.sourceanalysis.app.artifact.ImmutableBytes;
+import org.sourceanalysis.app.runtime.modeljob.PrivateModelJobResultStore;
 
 /**
  * RED contract for the persisted reading-plan record and selected full-unit packet.
@@ -51,6 +59,231 @@ class ActivityReadingPlanPersistenceTest {
 
     List<Object> packets = objectList(plan, "readingPackets");
     assertThat(packets).singleElement().satisfies(this::assertFullSelectedPacket);
+  }
+
+  @Test
+  void preparesOnlyTheInterruptedDecisionFromTwoAuthenticatedPages(@TempDir Path journal)
+      throws Exception {
+    ActivityMaterialView view = twoPageContinuationView();
+    ActivityReadingProfile historical = new ActivityReadingProfile(7_000, 3_000, 128, 4, 10);
+    ActivityReadingProfile current = new ActivityReadingProfile(12_000, 3_000, 128, 4, 10);
+    ActivityRetryProfile retry = ActivityRetryProfile.defaults();
+    AnalysisRunId run = AnalysisRunId.parse("analysis-run:" + "a".repeat(64));
+    String job = "b".repeat(64);
+    var stages = new PrivateModelJobResultStore(journal, run, "activity");
+    var codec = new CanonicalJsonCodec();
+    List<StructuredModelRequest> originalRequests = new ArrayList<>();
+    List<ObjectNode> originalDecisions = new ArrayList<>();
+    StructuredModelProvider oldProvider = request -> {
+      originalRequests.add(request);
+      int call = originalRequests.size();
+      if (call == 3) throw new AssertionError("interruption before the shared provider");
+      String unit = call == 1 ? "M2" : "M3";
+      ImmutableBytes answer = ImmutableBytes.copyOf(
+          response("[]", "[\"" + unit + "\"]", "[]", "[]", false)
+              .getBytes(StandardCharsets.UTF_8));
+      originalDecisions.add((ObjectNode) codec.parseStrictJson(answer));
+      return new StructuredModelResponse(answer, ActivityReadingCoordinatorTest.IDENTITY);
+    };
+    assertThatThrownBy(
+            () -> new ActivityReadingCoordinator(oldProvider, retry, stages, job)
+                .coordinate(view, historical))
+        .hasMessage("interruption before the shared provider");
+    assertThat(originalRequests).extracting(StructuredModelRequest::taskId)
+        .containsExactly(
+            "activity-reading:packet:legacy-paged:page-1:0:attempt-1",
+            "activity-reading:packet:legacy-paged:page-2:1:attempt-1",
+            "activity-reading:packet:legacy-paged:selection:2:attempt-1");
+    assertThat(stages.readStageAttemptRecord(job, "READING_selection_2", 1, "outcome")).isEmpty();
+
+    var prepared = ActivityReadingCoordinator.prepareNextSelection(
+        view, historical, current, retry, stages, job, null);
+    assertThat(prepared.recoveredDecisions()).isEqualTo(2);
+    assertThat(prepared.previousOutcome()).isEqualTo("STARTED_NO_TERMINAL");
+    assertThat(prepared.previousRequest()).isEqualTo(originalRequests.get(2));
+    assertThat(prepared.request().taskId())
+        .isEqualTo("activity-reading:packet:legacy-paged:continuation-selection:2:attempt-1");
+    JsonNode nextInput = codec.parseCanonical(prepared.request().untrustedInputJson());
+    assertThat(stringList(nextInput.path("selectedUnitKeys"))).containsExactly("M1", "M2", "M3");
+    assertThat(scalarText(nextInput.path("completeUnits")))
+        .contains("void entry() { helper(value); }", "void helper() { target(value); }",
+            "void target() { require(value); }");
+
+    String selectedScope = """
+        [{"sliceKey":"follow-call","entryKeys":["E1"],"requiredUnitKeys":["M3"],"sharedContextUnitKeys":[],"scope":"follow the selected target"}]
+        """;
+    ImmutableBytes raw = ImmutableBytes.copyOf(
+        response("[]", "[]", selectedScope, "[\"follow-call\"]", true)
+            .getBytes(StandardCharsets.UTF_8));
+    List<StructuredModelRequest> resumedRequests = new ArrayList<>();
+    StructuredModelProvider nextProvider = request -> {
+      resumedRequests.add(request);
+      return new StructuredModelResponse(raw, ActivityReadingCoordinatorTest.IDENTITY);
+    };
+    ObjectNode result = prepared.applyAnswer(nextProvider.generate(prepared.request()).responseJson());
+    assertThat(resumedRequests).containsExactly(prepared.request());
+    assertThat(result.path("decisions")).containsExactly(
+        originalDecisions.get(0), originalDecisions.get(1), codec.parseStrictJson(raw));
+    assertThat(result.path("finishReading").asBoolean()).isTrue();
+    assertThat(stringList(result.path("finalSliceKeys"))).containsExactly("follow-call");
+    var reopened = ActivityReadingCoordinator.prepareNextSelection(
+        view, historical, current, retry, stages, job, null);
+    assertThat(reopened.request()).isEqualTo(prepared.request());
+    assertThat(reopened.applyAnswer(raw)).isEqualTo(result);
+    assertThat(originalRequests).hasSize(3);
+    assertThat(resumedRequests).hasSize(1);
+
+    var legacy = new PrivateModelJobResultStore(
+        Files.createDirectory(journal.resolve("without-entry-table")), run, "activity");
+    var legacyUnstarted = new PrivateModelJobResultStore(
+        Files.createDirectory(journal.resolve("without-entry-table-unstarted")), run, "activity");
+    var mismatchedLegacy = new PrivateModelJobResultStore(
+        Files.createDirectory(journal.resolve("without-entry-table-mismatched")), run, "activity");
+    ImmutableBytes lastLegacyInput = null;
+    for (String stage : List.of("READING_page-1_0", "READING_page-2_1", "READING_selection_2")) {
+      ObjectNode historicalRequest = stages.readStageAttemptRecord(job, stage, 1, "request").orElseThrow();
+      ObjectNode historicalInput = (ObjectNode) codec.parseCanonical(ImmutableBytes.copyOf(
+          Base64.getDecoder().decode(historicalRequest.path("inputBase64").asText())));
+      assertThat(historicalInput.remove("entries")).isNotNull();
+      lastLegacyInput = codec.encodeCanonical(historicalInput);
+      legacy.writeStageAttemptRecord(job, stage, 1, "request", historicalRequest.put("inputBase64",
+          Base64.getEncoder().encodeToString(lastLegacyInput.copyToByteArray())));
+      boolean prefix = !stage.equals("READING_selection_2");
+      if (prefix) legacyUnstarted.writeStageAttemptRecord(job, stage, 1, "request", historicalRequest);
+      if (stage.equals("READING_page-2_1")) {
+        historicalInput.put("packetId", "packet:other");
+        historicalRequest.put("inputBase64",
+            Base64.getEncoder().encodeToString(codec.encodeCanonical(historicalInput).copyToByteArray()));
+      }
+      mismatchedLegacy.writeStageAttemptRecord(job, stage, 1, "request", historicalRequest);
+      for (String phase : List.of("started", "response", "validation", "outcome")) {
+        stages.readStageAttemptRecord(job, stage, 1, phase).ifPresent(event -> {
+          legacy.writeStageAttemptRecord(job, stage, 1, phase, event);
+          if (prefix) legacyUnstarted.writeStageAttemptRecord(job, stage, 1, phase, event);
+          mismatchedLegacy.writeStageAttemptRecord(job, stage, 1, phase, event);
+        });
+      }
+    }
+    var fromLegacy = ActivityReadingCoordinator.prepareNextSelection(
+        view, historical, current, retry, legacy, job, null);
+    assertThat(fromLegacy.previousRequest().untrustedInputJson()).isEqualTo(lastLegacyInput);
+    assertThat(fromLegacy.recoveredDecisions()).isEqualTo(prepared.recoveredDecisions());
+    assertThat(fromLegacy.request()).isEqualTo(prepared.request());
+    assertThat(codec.parseCanonical(fromLegacy.request().untrustedInputJson()).has("entries")).isTrue();
+    assertThat(fromLegacy.applyAnswer(raw)).isEqualTo(result);
+    var fromLegacyUnstarted = ActivityReadingCoordinator.prepareNextSelection(
+        view, historical, current, retry, legacyUnstarted, job, null);
+    assertThat(fromLegacyUnstarted.previousOutcome()).isEqualTo("NOT_STARTED");
+    assertThat(fromLegacyUnstarted.previousRequest()).isEqualTo(fromLegacy.previousRequest());
+    assertThat(fromLegacyUnstarted.request()).isEqualTo(prepared.request());
+    assertThatThrownBy(() -> ActivityReadingCoordinator.prepareNextSelection(
+        view, historical, current, retry, mismatchedLegacy, job, null))
+        .hasMessage("ACTIVITY_CONTINUATION_HISTORICAL_REQUEST_MISMATCH");
+
+    ImmutableBytes firstSavedAnswer = ImmutableBytes.copyOf(
+        response("[]", "[]", selectedScope, "[\"follow-call\"]", false)
+            .getBytes(StandardCharsets.UTF_8));
+    var firstSaved = prepared.advance(firstSavedAnswer);
+    assertThat(firstSaved.plan().toPrivateRecord().path("finishReading").asBoolean()).isFalse();
+    var next = firstSaved.next();
+    assertThat(next.request().taskId())
+        .isEqualTo("activity-reading:packet:legacy-paged:continuation-selection:3:attempt-1");
+    assertThat(next.recoveredDecisions()).isEqualTo(3);
+    assertThat(codec.parseCanonical(next.request().untrustedInputJson())
+        .at("/scopeState/definedSlices/0/sliceKey").asText()).isEqualTo("follow-call");
+    ImmutableBytes finishExistingScope = ImmutableBytes.copyOf(
+        response("[]", "[]", "[]", "[\"follow-call\"]", true)
+            .getBytes(StandardCharsets.UTF_8));
+    var terminal = next.advance(finishExistingScope);
+    assertThat(terminal.plan().sliceKeys()).containsExactly("follow-call");
+    var finalScope = ActivityReadingCoordinator.prepareContinuationSliceScopeFromSelection(
+        terminal.plan(), current, "follow-call");
+    assertThat(finalScope.current().readingPackets()).hasSize(1);
+    assertThat(finalScope.historical()).isNull();
+    assertThatThrownBy(terminal::next).hasMessage("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
+    assertThatThrownBy(() -> ActivityReadingCoordinator.prepareContinuationSliceScopeFromSelection(
+        firstSaved.plan(), current, "follow-call"))
+        .hasMessage("ACTIVITY_CONTINUATION_FINAL_SLICE_MISSING");
+
+    var mismatched = new PrivateModelJobResultStore(
+        Files.createDirectory(journal.resolve("mismatched")), run, "activity");
+    ObjectNode wrong = stages.readStageAttemptRecord(job, "READING_page-1_0", 1, "request")
+        .orElseThrow().put("inputBase64", "e30=");
+    mismatched.writeStageAttemptRecord(job, "READING_page-1_0", 1, "request", wrong);
+    assertThatThrownBy(() -> ActivityReadingCoordinator.prepareNextSelection(
+        view, historical, current, retry, mismatched, job, null))
+        .hasMessage("ACTIVITY_CONTINUATION_HISTORICAL_REQUEST_MISMATCH");
+    assertThatThrownBy(() -> ActivityReadingCoordinator.prepareNextSelection(
+        view, historical, current, retry, stages, "c".repeat(64), null))
+        .hasMessage("ACTIVITY_CONTINUATION_AUTHENTICATED_PREFIX_MISSING");
+  }
+
+  @Test
+  void repartitionsOnlyTheConfirmedOversizeScopeAndKeepsExactSibling(@TempDir Path journal) {
+    ActivityMaterialView view = directViewWithCall();
+    var historical = new ActivityReadingProfile(21_899, 13_000, 3, 3, 8);
+    var current = new ActivityReadingProfile(25_000, 13_000, 3, 3, 8);
+    var retry = ActivityRetryProfile.defaults();
+    var store = new PrivateModelJobResultStore(journal,
+        AnalysisRunId.parse("analysis-run:" + "9".repeat(64)), "activity");
+    String job = "7".repeat(64);
+    String sibling = """
+        {"sliceKey":"keep","entryKeys":["E1"],"requiredUnitKeys":["M3"],"sharedContextUnitKeys":[],"scope":"unchanged scope"}
+        """;
+    String oversized = """
+        {"sliceKey":"wide","entryKeys":["E1"],"requiredUnitKeys":["M2","M4"],"sharedContextUnitKeys":[],"scope":"wide scope"}
+        """;
+    var codec = new CanonicalJsonCodec();
+    StructuredModelProvider originalProvider = request -> {
+      var navigation = codec.parseCanonical(request.untrustedInputJson()).path("navigation");
+      boolean first = navigation.path("currentPage").asInt() == 1;
+      String answer = response("[]", first ? "[\"M2\",\"M3\",\"M4\"]" : "[]",
+          first ? "[" + sibling + "," + oversized + "]" : "[]", "[\"keep\",\"wide\"]",
+          navigation.path("remainingPages").asInt() == 0);
+      return new StructuredModelResponse(ImmutableBytes.copyOf(answer.getBytes(StandardCharsets.UTF_8)),
+          ActivityReadingCoordinatorTest.IDENTITY);
+    };
+    ActivityReadingPlan original = new ActivityReadingCoordinator(originalProvider, retry, store, job)
+        .coordinate(view, historical);
+    ObjectNode originalRecord = original.toPrivateRecord();
+    store.writeDecision(job, originalRecord);
+    assertThat(stringList(originalRecord.path("currentOpenScopeIssues")))
+        .anyMatch(issue -> issue.startsWith("INPUT_CAPACITY_EXCEEDED:wide:"));
+    assertThat(originalRecord.at("/slices/0/readingPacket/boundaryCalls").isArray()).isTrue();
+    var prepared = ActivityReadingCoordinator.prepareClosedScopeSelection(
+        view, historical, current, retry, store, job, null, "wide");
+    assertThat(prepared.previousOutcome()).isEqualTo("SUCCESS");
+    assertThat(codec.parseCanonical(prepared.request().untrustedInputJson())
+        .at("/capacityRepartition/sliceKey").asText()).isEqualTo("wide");
+    String parts = """
+        {"sliceKey":"part-a","entryKeys":["E1"],"requiredUnitKeys":["M2"],"sharedContextUnitKeys":[],"scope":"bounded part a"},
+        {"sliceKey":"part-b","entryKeys":["E1"],"requiredUnitKeys":["M4"],"sharedContextUnitKeys":[],"scope":"bounded part b"}
+        """;
+    String supersession = """
+        [{"sliceKey":"wide","replacementSliceKeys":["part-a","part-b"],"reason":"split original scope"}]
+        """;
+    String next = "[\"keep\",\"part-a\",\"part-b\"]";
+    var raw = ImmutableBytes.copyOf(response("[]", "[]", "[" + parts + "]", next, supersession, true)
+        .getBytes(StandardCharsets.UTF_8));
+    var successor = ActivityReadingCoordinator.reopenSaved(view, prepared.applyAnswer(raw));
+    assertThat(successor.sliceKeys()).containsExactly("keep", "part-a", "part-b");
+    assertThat(successor.slices().get(0)).isEqualTo(original.slices().get(0));
+    assertThat(store.readActivityReadingPlan(job)).contains(originalRecord);
+
+    assertThatThrownBy(() -> ActivityReadingCoordinator.prepareClosedScopeSelection(
+        view, historical, current, retry, store, job, null, "keep"))
+        .hasMessage("ACTIVITY_CONTINUATION_CAPACITY_SCOPE_UNPROVEN");
+    String editedSibling = sibling.replace("unchanged scope", "edited scope");
+    var edited = ImmutableBytes.copyOf(response("[]", "[]", "[" + editedSibling + "," + parts + "]",
+        next, supersession, true).getBytes(StandardCharsets.UTF_8));
+    assertThatThrownBy(() -> prepared.applyAnswer(edited))
+        .hasMessage("ACTIVITY_CONTINUATION_CAPACITY_REPARTITION_INVALID");
+    var unanswered = ImmutableBytes.copyOf(response("[]", "[]", "[]", "[\"keep\",\"wide\"]", false)
+        .getBytes(StandardCharsets.UTF_8));
+    var unresolved = prepared.advance(unanswered);
+    assertThat(stringList(unresolved.plan().toPrivateRecord().path("currentOpenScopeIssues")))
+        .anyMatch(issue -> issue.startsWith("INPUT_CAPACITY_EXCEEDED:wide:"));
+    assertThatThrownBy(unresolved::next).hasMessage("ACTIVITY_CONTINUATION_NO_NEXT_SELECTION");
   }
 
   @Test
@@ -335,6 +568,437 @@ class ActivityReadingPlanPersistenceTest {
   }
 
   @Test
+  void reviewsOnlyTheExactHistoricalDraftAndReopensWithoutEitherCall(@TempDir Path journal) {
+    RecoveryFixture fixture = recoveryFixture(journal);
+    List<StructuredModelRequest> calls = new ArrayList<>();
+    ActivityExplainer explainer =
+        fixture.destination(
+            request -> {
+              calls.add(request);
+              return new StructuredModelResponse(fixture.reviewResponse(), fixture.normalRuntime());
+            });
+
+    var preparation = explainer.prepareRecoveredDraftReview(
+        fixture.packet(), fixture.profile(), fixture.draft());
+    assertThat(calls).isEmpty();
+    ActivityExplanationResult result =
+        explainer.reviewRecoveredDraft(fixture.packet(), fixture.profile(), fixture.draft());
+    assertThat(calls).singleElement().satisfies(
+        request -> {
+          assertThat(request.taskKind()).isEqualTo("ACTIVITY_REVIEW");
+          assertThat(request.untrustedInputJson()).isEqualTo(fixture.originalReview().untrustedInputJson());
+          assertThat(request.outputJsonSchema()).isEqualTo(fixture.originalReview().outputJsonSchema());
+        });
+    assertThat(result.reviewedActivities()).singleElement().satisfies(
+        activity -> assertThat(activity.sliceKey()).isEqualTo("whole-packet"));
+
+    PrivateModelJobResultStore results =
+        new PrivateModelJobResultStore(journal, fixture.currentRun(), "activity");
+    String jobKey = preparation.jobKey();
+    assertThat(results.readStageAttemptRecord(jobKey, "DRAFT", 1, "request")).isEmpty();
+    assertThat(results.readStageSuccess(jobKey, "DRAFT")).isEmpty();
+    assertThat(results.readStageSuccess(jobKey, "REVIEW")).isPresent();
+    ObjectNode saved = results.readReviewedResult(jobKey).orElseThrow();
+    assertThat(saved.at("/stageSuccesses/DRAFT").isMissingNode()).isTrue();
+    assertThat(saved.at("/recoveredDraftOrigin/historicalRuntimeIdentity/upstreamProvider").asText())
+        .isEqualTo("scripted");
+    assertThat(saved.at("/runtimeIdentity/upstreamProvider").asText()).isEqualTo("scripted-normal");
+
+    ActivityExplainer reader = fixture.destination(request -> {
+      throw new AssertionError("opening the saved REVIEW must not dispatch");
+    });
+    assertThat(reader.reopenRecoveredReview(fixture.packet(), fixture.profile(), fixture.draft()))
+        .isEqualTo(result);
+    assertThat(reader.reviewRecoveredDraft(fixture.packet(), fixture.profile(), fixture.draft()))
+        .isEqualTo(result);
+    assertThat(fixture.historical().readStageAttemptRecord(
+        fixture.draft().savedDraftRequest().path("jobKey").asText(), "DRAFT", 1, "request"))
+        .contains(fixture.draft().savedDraftRequest());
+  }
+
+  @Test
+  void rejectsSourceDriftAndNeverRedispatchesAnUnresolvedReview(@TempDir Path journal) {
+    RecoveryFixture fixture = recoveryFixture(journal);
+    List<StructuredModelRequest> calls = new ArrayList<>();
+    ActivityExplainer explainer =
+        fixture.destination(request -> {
+          calls.add(request);
+          throw new StructuredModelProviderFailure("OUTCOME_UNKNOWN", true, false);
+        });
+    ObjectNode swapped = fixture.draft().savedDraftRequest();
+    ((ObjectNode) swapped.at("/input/interpretationScope")).put("scope", "other scope");
+    ActivityExplainer.RecoveredDraft wrongScope = new ActivityExplainer.RecoveredDraft(
+        fixture.draft().savedReadingPlan(), swapped, fixture.draft().rawDraft(),
+        fixture.draft().runtimeIdentity(), fixture.draft().origin());
+    assertThatThrownBy(
+        () -> explainer.reviewRecoveredDraft(fixture.packet(), fixture.profile(), wrongScope))
+        .hasMessage("ACTIVITY_RECOVERED_DRAFT_SLICE_INVALID");
+    assertThat(calls).isEmpty();
+
+    assertThatThrownBy(
+        () -> explainer.reviewRecoveredDraft(fixture.packet(), fixture.profile(), fixture.draft()))
+        .isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(
+        () -> explainer.reviewRecoveredDraft(fixture.packet(), fixture.profile(), fixture.draft()))
+        .hasMessage("ACTIVITY_STAGE_PRIOR_ATTEMPT_NOT_REUSABLE");
+    assertThat(calls).singleElement().extracting(StructuredModelRequest::taskKind)
+        .isEqualTo("ACTIVITY_REVIEW");
+  }
+
+  @Test
+  void reviewsASameRuntimeSettledFailureWithOnlyCompactInstructions(@TempDir Path journal) {
+    RecoveryFixture fixture = recoveryFixture(journal);
+    ActivityExplanationProfile old = fixture.profile();
+    var compact = new ActivityExplanationProfile(old.maxModelInputBytes(), old.maxModelOutputBytes(),
+        old.maxActivitiesPerMaterial(), old.maxValuesPerField(), old.maxTextCharsPerValue(), true);
+    var original = fixture.originalReview();
+    var origin = fixture.draft().origin();
+    var proof = origin.putObject("settledReviewFailure");
+    proof.put("reviewInputSha256", recoveryTestSha256(original.untrustedInputJson().copyToByteArray()));
+    proof.put("reviewSchemaSha256", recoveryTestSha256(original.outputJsonSchema().copyToByteArray()));
+    proof.put("reviewPromptSha256", recoveryTestSha256(original.systemInstructions().getBytes(StandardCharsets.UTF_8)));
+    var retry = new ActivityExplainer.RecoveredDraft(fixture.draft().savedReadingPlan(),
+        fixture.draft().savedDraftRequest(), fixture.draft().rawDraft(), fixture.draft().runtimeIdentity(), origin);
+    var runtime = fixture.draft().runtimeIdentity();
+    var config = new ActivityJobExecutionConfiguration(1, "test", "old", journal, fixture.currentRun(), runtime);
+    var calls = new ArrayList<StructuredModelRequest>();
+    var executor = ActivityExplainer.forExecution(request -> {
+      calls.add(request);
+      return new StructuredModelResponse(fixture.reviewResponse(), runtime);
+    }, config);
+
+    assertThatThrownBy(() -> executor.prepareRecoveredDraftReview(fixture.packet(), compact, fixture.draft()))
+        .hasMessage("ACTIVITY_RECOVERED_REVIEW_RUNTIME_INVALID");
+    assertThatThrownBy(() -> executor.prepareRecoveredDraftReview(fixture.packet(), old, retry))
+        .hasMessage("ACTIVITY_RECOVERED_REVIEW_RUNTIME_INVALID");
+    var drift = retry.origin();
+    ((ObjectNode) drift.path("settledReviewFailure")).put("reviewInputSha256", "0".repeat(64));
+    var wrongProof = new ActivityExplainer.RecoveredDraft(retry.savedReadingPlan(), retry.savedDraftRequest(),
+        retry.rawDraft(), runtime, drift);
+    assertThatThrownBy(() -> executor.prepareRecoveredDraftReview(fixture.packet(), compact, wrongProof))
+        .hasMessage("ACTIVITY_SETTLED_REVIEW_RETRY_REQUEST_MISMATCH");
+    var prepared = executor.prepareRecoveredDraftReview(fixture.packet(), compact, retry);
+    assertThat(calls).isEmpty();
+
+    var written = executor.reviewRecoveredDraft(fixture.packet(), compact, retry);
+    assertThat(calls).singleElement().satisfies(request -> {
+      assertThat(request.taskKind()).isEqualTo("ACTIVITY_REVIEW");
+      assertThat(request.untrustedInputJson()).isEqualTo(original.untrustedInputJson());
+      assertThat(request.outputJsonSchema()).isEqualTo(original.outputJsonSchema());
+      assertThat(request.maxOutputBytes()).isEqualTo(original.maxOutputBytes());
+      assertThat(request.systemInstructions()).isEqualTo(ActivityPromptCatalog.instructionsFor("ACTIVITY_REVIEW", true))
+          .startsWith(original.systemInstructions() + "\n\n");
+    });
+    var destination = new PrivateModelJobResultStore(journal, fixture.currentRun(), "activity");
+    assertThat(destination.readStageAttemptRecord(prepared.jobKey(), "DRAFT", 1, "request")).isEmpty();
+    var reader = ActivityExplainer.forExecution(request -> {
+      throw new AssertionError("reopen must read the saved REVIEW");
+    }, config);
+    assertThat(reader.reopenRecoveredReview(fixture.packet(), compact, retry)).isEqualTo(written);
+  }
+
+  private static String recoveryTestSha256(byte[] input) {
+    try {
+      return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(input));
+    } catch (java.security.NoSuchAlgorithmException impossible) {
+      throw new AssertionError("Java must support SHA-256", impossible);
+    }
+  }
+
+  @Test
+  void rederivesSettledPairForCumulativeUseWithoutPublishingASlice(@TempDir Path journal) throws Exception {
+    RecoveryFixture fixture = recoveryFixture(journal);
+    String jobKey = fixture.draft().savedDraftRequest().path("jobKey").asText();
+    AnalysisRunId owner = AnalysisRunId.parse(fixture.draft().origin().path("runId").asText());
+    ObjectNode reviewRequest = fixture.historical()
+        .readStageAttemptRecord(jobKey, "REVIEW", 1, "request").orElseThrow();
+    ObjectNode origin = JsonNodeFactory.instance.objectNode().put("originalRun", owner.value());
+    var capture = new ActivityExplainer.CapturedReview(
+        reviewRequest, fixture.reviewResponse(), fixture.draft().runtimeIdentity(), origin);
+    var explainer = fixture.destination(request -> {
+      throw new AssertionError("certifying a settled historical pair must not dispatch");
+    });
+    var resolver = new ActivityHistoricalReuseResolver(journal);
+    var stored = fixture.historical().readReviewedResult(jobKey).orElseThrow();
+    var nativeDraftResponse = fixture.historical().readStageAttemptRecord(jobKey, "DRAFT", 1, "response");
+    var nativeReviewResponse = fixture.historical().readStageAttemptRecord(jobKey, "REVIEW", 1, "response");
+
+    var derived = explainer.rederiveCapturedReview(fixture.packet(), fixture.profile(), fixture.draft(), capture);
+    assertThat(derived.checkpoint()).isNull();
+    assertThat(derived.reviewedActivities()).singleElement().satisfies(activity -> {
+      assertThat(activity.name()).isEqualTo("Validate entry");
+      assertThat(activity.sourceRefs()).isNotEmpty();
+    });
+    assertThat(resolver.certifySettledSlice(fixture.packet(), owner, jobKey, fixture.draft(), capture, derived))
+        .isNotNull();
+
+    var changedRequest = reviewRequest.deepCopy();
+    ((ObjectNode) changedRequest.path("input").path("interpretationScope")).put("scope", "different scope");
+    var mismatchedScope = new ActivityExplainer.CapturedReview(
+        changedRequest, fixture.reviewResponse(), fixture.draft().runtimeIdentity(), origin);
+    assertThatThrownBy(() -> explainer.rederiveCapturedReview(
+        fixture.packet(), fixture.profile(), fixture.draft(), mismatchedScope))
+        .hasMessage("ACTIVITY_CAPTURED_REVIEW_REQUEST_INVALID");
+
+    var codec = new CanonicalJsonCodec();
+    var reformattedDraft = ImmutableBytes.copyOf((codec.parseStrictJson(fixture.draft().rawDraft()).toPrettyString() + "\n")
+        .getBytes(StandardCharsets.UTF_8));
+    var reformattedReview = ImmutableBytes.copyOf((codec.parseStrictJson(fixture.reviewResponse()).toPrettyString() + "\n")
+        .getBytes(StandardCharsets.UTF_8));
+    assertThat(reformattedDraft).isNotEqualTo(fixture.draft().rawDraft());
+    assertThat(reformattedReview).isNotEqualTo(fixture.reviewResponse());
+    var capturedDraft = new ActivityExplainer.RecoveredDraft(fixture.draft().savedReadingPlan(),
+        fixture.draft().savedDraftRequest(), reformattedDraft, fixture.draft().runtimeIdentity(), fixture.draft().origin());
+    var capturedReview = new ActivityExplainer.CapturedReview(reviewRequest, reformattedReview,
+        fixture.draft().runtimeIdentity(), origin);
+    var formattedResult = explainer.rederiveCapturedReview(fixture.packet(), fixture.profile(), capturedDraft, capturedReview);
+    assertThat(formattedResult).isEqualTo(derived);
+    assertThat(resolver.certifySettledSlice(fixture.packet(), owner, jobKey, capturedDraft, capturedReview, formattedResult))
+        .isNotNull();
+
+    var changedDraft = (ObjectNode) codec.parseStrictJson(reformattedDraft);
+    ((ObjectNode) changedDraft.path("activities").get(0)).put("name", "Different value");
+    var changedValue = new ActivityExplainer.RecoveredDraft(fixture.draft().savedReadingPlan(),
+        fixture.draft().savedDraftRequest(), codec.encodeCanonical(changedDraft),
+        fixture.draft().runtimeIdentity(), fixture.draft().origin());
+    assertThatThrownBy(() -> resolver.certifySettledSlice(
+        fixture.packet(), owner, jobKey, changedValue, capturedReview, derived))
+        .hasMessage("ACTIVITY_HISTORICAL_REUSE_PROVENANCE_INVALID");
+    var wrongSchema = reviewRequest.deepCopy();
+    wrongSchema.putObject("outputSchema").put("type", "integer");
+    var changedSchema = new ActivityExplainer.CapturedReview(wrongSchema, reformattedReview,
+        fixture.draft().runtimeIdentity(), origin);
+    assertThatThrownBy(() -> resolver.certifySettledSlice(
+        fixture.packet(), owner, jobKey, capturedDraft, changedSchema, derived))
+        .hasMessage("ACTIVITY_HISTORICAL_REUSE_PROVENANCE_INVALID");
+    var invalidJson = new ActivityExplainer.CapturedReview(reviewRequest,
+        ImmutableBytes.copyOf((new String(reformattedReview.copyToByteArray(), StandardCharsets.UTF_8) + "{}")
+            .getBytes(StandardCharsets.UTF_8)), fixture.draft().runtimeIdentity(), origin);
+    assertThatThrownBy(() -> resolver.certifySettledSlice(
+        fixture.packet(), owner, jobKey, capturedDraft, invalidJson, derived))
+        .hasMessage("ACTIVITY_HISTORICAL_REUSE_PROVENANCE_INVALID");
+    var tampered = new ActivityExplanationResult(List.of(), derived.coverage(),
+        derived.unexplainedActivityEntries(), derived.packetCompletion().orElseThrow(), null);
+    assertThatThrownBy(() -> resolver.certifySettledSlice(
+        fixture.packet(), owner, jobKey, fixture.draft(), capture, tampered))
+        .hasMessage("ACTIVITY_HISTORICAL_REUSE_PROVENANCE_INVALID");
+
+    assertThat(fixture.historical().readReviewedResult(jobKey)).contains(stored);
+    assertThat(fixture.historical().readStageAttemptRecord(jobKey, "DRAFT", 1, "response"))
+        .isEqualTo(nativeDraftResponse);
+    assertThat(fixture.historical().readStageAttemptRecord(jobKey, "REVIEW", 1, "response"))
+        .isEqualTo(nativeReviewResponse);
+    assertThat(new PrivateModelJobResultStore(journal, fixture.currentRun(), "activity").listReviewedResults())
+        .isEmpty();
+  }
+
+  @Test
+  void recoversCapturedReviewWithoutNewStageOrProvider(@TempDir Path journal) throws Exception {
+    RecoveryFixture fixture = recoveryFixture(journal);
+    String originalJob = fixture.draft().savedDraftRequest().path("jobKey").asText();
+    ObjectNode originalRequest = fixture.historical()
+        .readStageAttemptRecord(originalJob, "REVIEW", 1, "request").orElseThrow();
+    String sourceRun = fixture.draft().origin().path("runId").asText().substring("analysis-run:".length());
+    Path oldReview = journal.resolve("model-jobs").resolve(sourceRun).resolve("activity")
+        .resolve(originalJob).resolve("REVIEW");
+    Files.delete(oldReview.resolve("success.json"));
+    ObjectNode origin = JsonNodeFactory.instance.objectNode()
+        .put("capture", "original child").put("parentTerminalObserved", false);
+    var capture = new ActivityExplainer.CapturedReview(
+        originalRequest, fixture.reviewResponse(), fixture.draft().runtimeIdentity(), origin);
+    ActivityExplainer writer = fixture.destination(request -> {
+      throw new AssertionError("recovering a captured REVIEW must not dispatch");
+    });
+
+    var preparation = writer.prepareCapturedReview(fixture.packet(), fixture.profile(), fixture.draft(), capture);
+    assertThat(preparation.reviewRuntime()).isEqualTo(fixture.draft().runtimeIdentity());
+    var result = writer.recoverCapturedReview(fixture.packet(), fixture.profile(), fixture.draft(), capture);
+    assertThat(result.reviewedActivities()).singleElement().satisfies(activity -> {
+      assertThat(activity.sliceKey()).isEqualTo("whole-packet");
+      assertThat(activity.sourceRefs()).isNotEmpty();
+    });
+    PrivateModelJobResultStore destination =
+        new PrivateModelJobResultStore(journal, fixture.currentRun(), "activity");
+    String key = preparation.jobKey();
+    assertThat(destination.readStageSuccess(key, "DRAFT")).isEmpty();
+    assertThat(destination.readStageSuccess(key, "REVIEW")).isEmpty();
+    assertThat(destination.readStageAttemptRecord(key, "REVIEW", 1, "request")).isEmpty();
+    ObjectNode saved = destination.readReviewedResult(key).orElseThrow();
+    assertThat(saved.path("schemaVersion").asText()).isEqualTo("activity-captured-review-recovered-result");
+    assertThat(saved.has("stageSuccesses")).isFalse();
+    assertThat(saved.at("/recoveryIntent/captureOrigin/parentTerminalObserved").asBoolean(true)).isFalse();
+    assertThat(fixture.historical().readStageAttemptRecord(originalJob, "REVIEW", 1, "request"))
+        .contains(originalRequest);
+    assertThat(fixture.historical().readStageSuccess(originalJob, "REVIEW")).isEmpty();
+
+    ActivityExplainer reader = fixture.destination(request -> {
+      throw new AssertionError("reopening the captured REVIEW must not dispatch");
+    });
+    assertThat(reader.reopenCapturedReview(fixture.packet(), fixture.profile(), fixture.draft(), capture))
+        .isEqualTo(result);
+    assertThat(reader.recoverCapturedReview(fixture.packet(), fixture.profile(), fixture.draft(), capture))
+        .isEqualTo(result);
+    ObjectNode wrongRequest = originalRequest.deepCopy();
+    ((ObjectNode) wrongRequest.path("input")).putObject("actualDraft");
+    var wrong = new ActivityExplainer.CapturedReview(
+        wrongRequest, fixture.reviewResponse(), fixture.draft().runtimeIdentity(), origin);
+    assertThatThrownBy(() -> reader.recoverCapturedReview(fixture.packet(), fixture.profile(), fixture.draft(), wrong))
+        .hasMessage("ACTIVITY_CAPTURED_REVIEW_REQUEST_INVALID");
+    var changedOrigin = new ActivityExplainer.CapturedReview(
+        originalRequest, fixture.reviewResponse(), fixture.draft().runtimeIdentity(),
+        origin.deepCopy().put("capture", "other child"));
+    assertThatThrownBy(() -> reader.reopenCapturedReview(
+            fixture.packet(), fixture.profile(), fixture.draft(), changedOrigin))
+        .hasMessage("ACTIVITY_CAPTURED_REVIEW_INVALID");
+  }
+
+  @Test
+  void preparesOnlyOneExactCurrentSliceWithoutStartingEitherStage(@TempDir Path journal) {
+    RecoveryFixture fixture = recoveryFixture(journal);
+    ActivityReadingPlan plan = ActivityReadingCoordinator.reopenSaved(
+        new ActivityMaterialProjector().project(fixture.packet(), fixture.profile()),
+        fixture.draft().savedReadingPlan());
+    ActivityExplainer reader = fixture.destination(ignored -> {
+      throw new AssertionError("preparation must not dispatch");
+    });
+    var preparation = reader.prepareContinuationSlice(plan, fixture.profile());
+    StructuredModelRequest request = preparation.draftRequest();
+    String jobKey = preparation.jobKey();
+    int reviewUpper = preparation.reviewInputUpperBound();
+    assertThat(request.taskKind()).isEqualTo("ACTIVITY_DRAFT");
+    assertThat(request.taskId()).isEqualTo("activity:" + jobKey + ":activity_draft:attempt-1");
+    assertThat(request.untrustedInputJson()).isEqualTo(new CanonicalJsonCodec().encodeCanonical(
+        fixture.draft().savedDraftRequest().path("input")));
+    assertThat(request.outputJsonSchema()).isEqualTo(new CanonicalJsonCodec().encodeCanonical(
+        fixture.draft().savedDraftRequest().path("outputSchema")));
+    assertThat(reviewUpper).isGreaterThanOrEqualTo(fixture.originalReview().untrustedInputJson().size());
+    assertThat(new PrivateModelJobResultStore(journal, fixture.currentRun(), "activity")
+        .readStageAttemptRecord(jobKey, "DRAFT", 1, "request")).isEmpty();
+    ActivityExplanationProfile narrow = new ActivityExplanationProfile(
+        reviewUpper - 1, fixture.profile().maxModelOutputBytes(),
+        fixture.profile().maxActivitiesPerMaterial(), fixture.profile().maxValuesPerField(),
+        fixture.profile().maxTextCharsPerValue(), fixture.profile().compactReviewJson());
+    assertThatThrownBy(() -> reader.prepareContinuationSlice(plan, narrow))
+        .hasMessage("ACTIVITY_REVIEW_INPUT_BUDGET");
+  }
+
+  @Test
+  void continuationScopeRebuildsTheOriginalDraftIdentityAfterChangingProfileAndProvider(
+      @TempDir Path journal) {
+    RecoveryFixture fixture = recoveryFixture(journal);
+    ActivityExplanationProfile originalProfile = fixture.profile();
+    var view = new ActivityMaterialProjector().project(fixture.packet(), originalProfile);
+    var historicalReading = new ActivityReadingProfile(128_000, 16_000, 3, 3, 4);
+    var currentReading = new ActivityReadingProfile(160_000, 16_000, 3, 3, 4);
+    var saved = fixture.draft().savedReadingPlan();
+    String sliceKey = saved.path("finalSliceKeys").get(0).asText();
+    var scoped = ActivityReadingCoordinator.prepareContinuationSliceScope(
+        view, historicalReading, currentReading, saved, sliceKey);
+    assertThat(scoped.historical()).isNotNull();
+    assertThat(scoped.current().slices()).isEqualTo(scoped.historical().slices());
+    var fromSuccessor = ActivityReadingCoordinator.prepareContinuationSliceScopeFromSelection(
+        scoped.current(), currentReading, sliceKey, historicalReading, saved);
+    assertThat(fromSuccessor.historical().readingPackets()).isEqualTo(scoped.historical().readingPackets());
+
+    StructuredModelProvider denied = request -> {
+      throw new AssertionError("both historical and current request preparation must be read only");
+    };
+    var originalExecutor = ActivityExplainer.forExecution(
+        denied, new ActivityJobExecutionConfiguration(
+            1, "test", "old", journal, AnalysisRunId.parse(fixture.draft().origin().path("runId").asText()),
+            fixture.draft().runtimeIdentity()));
+    var history = originalExecutor.historicalContinuationDrafts(scoped.historical(), originalProfile);
+    ObjectNode savedDraft = fixture.draft().savedDraftRequest();
+    assertThat(history.jobKey()).isEqualTo(savedDraft.path("jobKey").asText());
+    assertThat(history.requests()).isNotEmpty();
+    var codec = new CanonicalJsonCodec();
+    StructuredModelRequest originalDraft = history.requests().get(0);
+    assertThat(originalDraft.taskId()).isEqualTo(savedDraft.path("taskId").asText());
+    assertThat(originalDraft.untrustedInputJson())
+        .isEqualTo(codec.encodeCanonical(savedDraft.path("input")));
+    assertThat(originalDraft.outputJsonSchema())
+        .isEqualTo(codec.encodeCanonical(savedDraft.path("outputSchema")));
+    assertThat(fixture.historical().readStageSuccess(history.jobKey(), "DRAFT")).isPresent();
+
+    var currentProfile = new ActivityExplanationProfile(
+        160_000, originalProfile.maxModelOutputBytes(), originalProfile.maxActivitiesPerMaterial(),
+        originalProfile.maxValuesPerField(), originalProfile.maxTextCharsPerValue(),
+        originalProfile.compactReviewJson());
+    var current = fixture.destination(denied).prepareContinuationSlice(scoped.current(), currentProfile);
+    assertThat(current.jobKey()).isNotEqualTo(history.jobKey());
+    assertThat(current.draftRequest().untrustedInputJson()).isEqualTo(originalDraft.untrustedInputJson());
+    assertThat(fixture.historical().readStageSuccess(current.jobKey(), "DRAFT")).isEmpty();
+  }
+
+  private static RecoveryFixture recoveryFixture(Path journal) {
+    ActivityMaterialView view = historicalPagedView();
+    ActivityExplanationProfile profile = new ActivityExplanationProfile(128_000, 16_000, 3, 3, 100);
+    ActivityReadingPlan selected = new ActivityReadingCoordinator(request -> {
+      throw new AssertionError("the fixture already fits as a single complete reading scope");
+    }).coordinate(view, new ActivityReadingProfile(128_000, 16_000, 3, 3, 4));
+    ObjectNode plan = selected.toPrivateRecord();
+    CanonicalJsonCodec codec = new CanonicalJsonCodec();
+    ObjectNode response = JsonNodeFactory.instance.objectNode();
+    ObjectNode activity = response.putArray("activities").addObject();
+    activity.put("activityLocalId", "a1");
+    activity.putArray("entryKeys").add("E1");
+    activity.put("name", "Validate entry");
+    activity.put("businessPurpose", "Verify supplied value");
+    activity.put("certainty", "DIRECT_CODE_BEHAVIOR");
+    for (String field : List.of(
+        "participants", "businessObjects", "triggerOrInput", "conditions", "businessRules",
+        "formulasOrMetrics", "terms", "questions", "scopeLimitations")) {
+      activity.putArray(field);
+    }
+    activity.putArray("activitySteps").add("Require value");
+    activity.putArray("codeDefinedResults").add("Validate input");
+    activity.putArray("sourceRefs").add("S1");
+    ImmutableBytes raw = codec.encodeCanonical(response);
+    response.putArray("unexplainedEntries");
+    ImmutableBytes review = codec.encodeCanonical(response);
+    List<StructuredModelRequest> original = new ArrayList<>();
+    ModelRuntimeIdentityV1 historicalRuntime = ActivityStageAttemptStoreTest.IDENTITY;
+    AnalysisRunId sourceRun = AnalysisRunId.parse("analysis-run:" + "1".repeat(64));
+    ActivityExplainer.forExecution(
+        request -> {
+          original.add(request);
+          return new StructuredModelResponse(
+              request.taskKind().equals("ACTIVITY_DRAFT") ? raw : review, historicalRuntime);
+        },
+        new ActivityJobExecutionConfiguration(
+            1, "test", "old", journal, sourceRun, historicalRuntime))
+        .explain(selected, profile);
+    PrivateModelJobResultStore historical =
+        new PrivateModelJobResultStore(journal, sourceRun, "activity");
+    String job = original.get(0).taskId().split(":")[1];
+    ObjectNode request = historical.readStageAttemptRecord(job, "DRAFT", 1, "request").orElseThrow();
+    ActivityExplainer.RecoveredDraft draft = new ActivityExplainer.RecoveredDraft(
+        plan, request, raw, historicalRuntime,
+        JsonNodeFactory.instance.objectNode().put("runId", sourceRun.value()).put("capture", "fixture"));
+    return new RecoveryFixture(
+        journal, view.packet(), profile, draft, historical, original.get(1), review,
+        new ModelRuntimeIdentityV1("scripted-normal", "retry-fixture", "xhigh", "read-only"),
+        AnalysisRunId.parse("analysis-run:" + "2".repeat(64)));
+  }
+
+  private record RecoveryFixture(
+      Path journal,
+      CodeReadingMaterialSet.Packet packet,
+      ActivityExplanationProfile profile,
+      ActivityExplainer.RecoveredDraft draft,
+      PrivateModelJobResultStore historical,
+      StructuredModelRequest originalReview,
+      ImmutableBytes reviewResponse,
+      ModelRuntimeIdentityV1 normalRuntime,
+      AnalysisRunId currentRun) {
+    ActivityExplainer destination(StructuredModelProvider provider) {
+      return ActivityExplainer.forExecution(
+          provider, new ActivityJobExecutionConfiguration(
+              1, "test", "normal", journal, currentRun, normalRuntime));
+    }
+  }
+
+  @Test
   void preservesAndValidatesFullCallFieldsInHistoricalV1SavedPacket() {
     ActivityMaterialView view = historicalPagedView();
     ActivityReadingProfile profile = new ActivityReadingProfile(10_000, 1_000, 3, 3, 4);
@@ -565,6 +1229,27 @@ class ActivityReadingPlanPersistenceTest {
             entryBody.length() + helperBody.length() + targetBody.length() + unreadBody.length());
     return new ActivityMaterialProjector()
         .project(packet, new ActivityExplanationProfile(10_000, 1_000, 3, 3, 4));
+  }
+
+  private static ActivityMaterialView twoPageContinuationView() {
+    ActivityMaterialView base = historicalPagedView();
+    var packet = base.packet();
+    var methods = new ArrayList<>(packet.methods());
+    var sources = new ArrayList<>(packet.sourceReferences());
+    long bytes = packet.selfContainedUtf8Bytes();
+    for (int index = 1; index <= 15; index++) {
+      String key = "method:z-navigation-" + index;
+      String name = "extra" + index;
+      String body = "void " + name + "() {}";
+      methods.add(historicalMethod(key, name, body));
+      sources.add(historicalSource("source:navigation-" + index, key));
+      bytes += body.length();
+    }
+    return new ActivityMaterialProjector().project(
+        new CodeReadingMaterialSet.Packet(
+            packet.packetId(), packet.entries(), methods, packet.calls(), packet.persistence(),
+            sources, packet.unselectedUnits(), packet.limitations(), bytes),
+        base.profile());
   }
 
   private static ObjectNode historicalPagedV1Record(

@@ -40,6 +40,7 @@ import org.sourceanalysis.app.artifact.AnalysisStepKey;
 import org.sourceanalysis.app.artifact.AnalysisStepModuleAddress;
 import org.sourceanalysis.app.artifact.AnalysisStepPublicationReference;
 import org.sourceanalysis.app.analysis.knowledge.OntologyCitationLifecycleContract;
+import org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff;
 import org.sourceanalysis.app.artifact.ArtifactControls;
 import org.sourceanalysis.app.artifact.ArtifactDescriptor;
 import org.sourceanalysis.app.artifact.ArtifactId;
@@ -59,6 +60,15 @@ import org.sourceanalysis.app.artifact.VerifiedCanonicalPayload;
 public final class OntologyArtifactReader implements CompletedBusinessArtifactReader {
   /** Bounded whole-artifact routes determined solely from a verified producer receipt. */
   public static List<BusinessOutputArtifactKey> receiptVisibleKeys(String moduleVersion) {
+    if (OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER.equals(moduleVersion))
+      return List.of(BusinessOutputArtifactKey.ONTOLOGY_CATALOG, BusinessOutputArtifactKey.ONTOLOGY_COVERAGE,
+          BusinessOutputArtifactKey.ONTOLOGY_SOURCE_MAP, BusinessOutputArtifactKey.ONTOLOGY_ADMISSION,
+          BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML, BusinessOutputArtifactKey.ONTOLOGY_VIEW_MARKDOWN,
+          BusinessOutputArtifactKey.ONTOLOGY_CANDIDATE_VIEW_HTML);
+    if (OntologyNativeReadingHandoff.PRODUCER.equals(moduleVersion))
+      return List.of(BusinessOutputArtifactKey.ONTOLOGY_CATALOG, BusinessOutputArtifactKey.ONTOLOGY_COVERAGE,
+          BusinessOutputArtifactKey.ONTOLOGY_SOURCE_MAP, BusinessOutputArtifactKey.ONTOLOGY_ADMISSION,
+          BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML, BusinessOutputArtifactKey.ONTOLOGY_VIEW_MARKDOWN);
     if (Set.of("v4", "v5", "v9", OntologyUsePublicationContract.PRODUCER).contains(moduleVersion))
       return List.of(BusinessOutputArtifactKey.ONTOLOGY_CATALOG, BusinessOutputArtifactKey.ONTOLOGY_COVERAGE,
           BusinessOutputArtifactKey.ONTOLOGY_SOURCE_MAP, BusinessOutputArtifactKey.ONTOLOGY_ADMISSION);
@@ -68,6 +78,65 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
           BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML, BusinessOutputArtifactKey.ONTOLOGY_BUSINESS_READING);
     return List.of();
   }
+  private java.util.function.Supplier<org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews>
+      nativeReviewVerifier;
+  private ArtifactReference nativeReviewInput;
+
+  private java.util.function.Supplier<org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeContinuation>
+      nativeContinuationVerifier;
+  private ArtifactReference nativeContinuationInput;
+
+  private java.util.function.Supplier<org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedCumulativeNative>
+      cumulativeNativeVerifier;
+  private ArtifactReference cumulativeNativeInput;
+
+  /** Reauthenticates both owners and reconstructs the cumulative five-file publication. */
+  public static OntologyArtifactReader forCumulativeNative(CanonicalModuleArtifactStore modules,
+      CanonicalAnalysisStepArtifactStore steps,
+      java.util.function.Supplier<org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedCumulativeNative> verifier,
+      ArtifactReference privateInput) {
+    OntologyArtifactReader reader = new OntologyArtifactReader(modules, steps);
+    reader.cumulativeNativeVerifier = java.util.Objects.requireNonNull(verifier);
+    reader.cumulativeNativeInput = java.util.Objects.requireNonNull(privateInput);
+    return reader;
+  }
+
+  /** Explicit continuation contract; the supplier reauthenticates both native and retained sources. */
+  public static OntologyArtifactReader forNativeContinuation(CanonicalModuleArtifactStore modules,
+      CanonicalAnalysisStepArtifactStore steps,
+      java.util.function.Supplier<org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeContinuation> verifier,
+      ArtifactReference privateInput) {
+    OntologyArtifactReader reader = new OntologyArtifactReader(modules, steps);
+    reader.nativeContinuationVerifier = java.util.Objects.requireNonNull(verifier);
+    reader.nativeContinuationInput = java.util.Objects.requireNonNull(privateInput);
+    return reader;
+  }
+
+  private java.util.function.Supplier<org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedSavedReferenceCore>
+      savedReferenceCoreVerifier;
+  private ArtifactReference savedReferenceCoreInput;
+
+  public static OntologyArtifactReader forSavedReferenceCore(CanonicalModuleArtifactStore modules,
+      CanonicalAnalysisStepArtifactStore steps,
+      java.util.function.Supplier<org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedSavedReferenceCore> verifier,
+      ArtifactReference privateInput) {
+    OntologyArtifactReader reader = new OntologyArtifactReader(modules, steps);
+    reader.savedReferenceCoreVerifier = java.util.Objects.requireNonNull(verifier);
+    reader.savedReferenceCoreInput = java.util.Objects.requireNonNull(privateInput);
+    return reader;
+  }
+
+  /** Rebuilds from authenticated native parents and actual READ/CHECK receipts on every independent read. */
+  public static OntologyArtifactReader forNativeFirstReadingReviews(CanonicalModuleArtifactStore modules,
+      CanonicalAnalysisStepArtifactStore steps,
+      java.util.function.Supplier<org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews> verifier,
+      ArtifactReference privateInput) {
+    OntologyArtifactReader reader = new OntologyArtifactReader(modules, steps);
+    reader.nativeReviewVerifier = java.util.Objects.requireNonNull(verifier);
+    reader.nativeReviewInput = java.util.Objects.requireNonNull(privateInput);
+    return reader;
+  }
+
   private java.util.function.Supplier<org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedScopedRelations>
       scopedRelationVerifier;
   private ArtifactReference scopedRelationInput;
@@ -588,9 +657,9 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
             .deepCopy());
     result.set("outcome", selected.toJson());
     if (selected.response().isPresent()
-        && "urn:sourceanalysis:ontology-reference-response-v3".equals(selected.response().get().schemaVersion())) {
+        && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseResponse.hasProgramResolvedEndpoints(selected.response().get().schemaVersion())) {
       ObjectNode resolution = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseResponse
-          .resolveReferenceV3(selected.response().get(), selected.sourceMap()).toJson();
+          .resolveReferenceEndpoints(selected.response().get(), selected.sourceMap()).toJson();
       result.set("programResolution", resolution);
       result.put("programResolutionSha256", OntologyPublicationSupport.sha256Hex(json.encodeCanonical(resolution).copyToByteArray()));
       result.put("actualInputFingerprint", selected.inputFingerprint());
@@ -737,13 +806,70 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
   @Override
   public ArtifactView read(
       AnalysisRunId runId, AnalysisRunOutput output, BusinessOutputArtifactKey key, int maxBytes) {
+    return read(runId, output, key, maxBytes, null);
+  }
+
+  /** An operation-local parent value, issued only after the normal five-file verification. */
+  public static final class VerifiedCatalogRead {
+    private final OntologyArtifactReader owner;
+    private final AnalysisRunId run;
+    private final AnalysisRunOutput output;
+    private final ArtifactReference reference;
+    private ObjectNode catalog;
+    private VerifiedCatalogRead(OntologyArtifactReader owner, AnalysisRunId run,
+        AnalysisRunOutput output, ArtifactReference reference, ObjectNode catalog) {
+      this.owner = owner; this.run = run; this.output = output;
+      this.reference = reference; this.catalog = catalog;
+    }
+    public ArtifactReference reference() { return reference; }
+    private ObjectNode require(OntologyArtifactReader owner, AnalysisRunId run,
+        AnalysisRunOutput output, String sha) {
+      if (catalog == null || this.owner != owner || !this.run.equals(run)
+          || !this.output.equals(output) || !reference.sha256().value().equals(sha)) throw invalid();
+      return catalog;
+    }
+    /** Transfers ownership once; no mutable tree remains in the verification capability. */
+    public ObjectNode consume(OntologyArtifactReader owner, AnalysisRunId run,
+        AnalysisRunOutput output, String sha) {
+      ObjectNode value = require(owner, run, output, sha); catalog = null; return value;
+    }
+  }
+
+  private static final class CatalogCapture {
+    private ObjectNode catalog;
+    private ArtifactReference reference;
+    private void accept(VerifiedCanonicalPayload saved, ObjectNode catalog, int maxBytes) {
+      if (this.catalog != null || saved.canonicalUtf8().size() > maxBytes) throw invalid();
+      this.reference = OntologyArtifactReader.reference(saved); this.catalog = catalog;
+    }
+  }
+
+  public VerifiedCatalogRead readVerifiedCatalog(AnalysisRunId run, AnalysisRunOutput output, int maxBytes) {
+    CatalogCapture capture = new CatalogCapture();
+    ArtifactView legacy = read(run, output, BusinessOutputArtifactKey.ONTOLOGY_CATALOG, maxBytes, capture);
+    // Older producers retain their exact authenticated reading contract. Only the recent
+    // five-file branches can hand their already parsed catalog across without re-encoding.
+    if (capture.catalog == null) {
+      if (legacy == null) throw invalid();
+      capture.reference = legacy.immutableReference();
+      capture.catalog = object(ImmutableBytes.copyOf(legacy.contentUtf8().getBytes(StandardCharsets.UTF_8)));
+    }
+    return new VerifiedCatalogRead(this, run, output, capture.reference, capture.catalog);
+  }
+
+  private ArtifactView read(AnalysisRunId runId, AnalysisRunOutput output,
+      BusinessOutputArtifactKey key, int maxBytes, CatalogCapture capture) {
     if (runId == null || output == null || !ontologyKey(key) || maxBytes <= 0) throw invalid();
     OntologyRunOutput ontology = output.ontologyOutput();
     if (ontology != null && ontology.kind() == OntologyRunOutput.Kind.ONTOLOGY_SCOPED_SINGLE) {
       if (steps == null || (key != BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML
           && key != BusinessOutputArtifactKey.ONTOLOGY_VIEW_MARKDOWN)) throw invalid();
       var verified = verifyScopedLocal(runId, ontology);
-      if (!"v9".equals(verified.verifiedCheckpointReceipt().moduleVersion())) throw invalid();
+      boolean sharedMaterials = OntologyUsePublicationContract.PRODUCER.equals(
+              verified.verifiedCheckpointReceipt().moduleVersion())
+          && OntologyUsePublicationContract.SHARED_MATERIALS_MANIFEST_SCHEMA.equals(
+              verified.manifest().storageSchemaVersion());
+      if (!"v9".equals(verified.verifiedCheckpointReceipt().moduleVersion()) && !sharedMaterials) throw invalid();
       ReopenedModulePublication publication = modules.reopen(ontology.singleCheckpoint());
       VerifiedCanonicalPayload payload = publication.payloads().stream()
           .filter(value -> "ontology-single-results.jsonl".equals(value.descriptor().fileName()))
@@ -769,9 +895,17 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
       if (ontology.singleCheckpoint() != null) throw invalid();
       ReopenedModulePublication publication = modules.reopen(ontology.catalogCheckpoint());
       if (!ontology.catalogCheckpoint().equals(publication.reference())) throw invalid();
+      if (cumulativeNativeVerifier != null)
+        return readCumulativeNative(runId, ontology.catalogCheckpoint(), key, maxBytes, publication, output, capture);
+      if (nativeContinuationVerifier != null)
+        return readNativeContinuation(runId, ontology.catalogCheckpoint(), key, maxBytes, publication, output, capture);
+      if (savedReferenceCoreVerifier != null)
+        return readSavedReferenceCore(runId, ontology.catalogCheckpoint(), key, maxBytes, publication, output);
+      if (Set.of(OntologyNativeReadingHandoff.PRODUCER, OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER).contains(publication.receipt().moduleVersion()))
+        return readNativeFirstReadingReviews(runId, ontology.catalogCheckpoint(), key, maxBytes, publication, output);
       if (Set.of("v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v27", "v28", "v29", "v30", "v31", "v32", OntologyCitationLifecycleContract.PRODUCER).contains(publication.receipt().moduleVersion())) {
         return readSeparatedBusinessView(
-            runId, ontology.catalogCheckpoint(), key, maxBytes, publication, output);
+            runId, ontology.catalogCheckpoint(), key, maxBytes, publication, output, capture);
       }
       if (steps == null) throw invalid();
       if (publication.payloads().stream().anyMatch(p -> OntologyCatalogPublisher.CATALOG_FILE.equals(p.descriptor().fileName())
@@ -1112,6 +1246,14 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
         || address.analysisStepKey() != AnalysisStepKey.REPOSITORY_KNOWLEDGE
         || address.moduleNumber() != 6
         || !"ontology-catalog-publisher".equals(address.moduleKey())) throw invalid();
+    if (cumulativeNativeVerifier != null)
+      return readCumulativeNative(runId, checkpoint, key, maxBytes, publication, null, null);
+    if (nativeContinuationVerifier != null)
+      return readNativeContinuation(runId, checkpoint, key, maxBytes, publication, null, null);
+    if (savedReferenceCoreVerifier != null)
+      return readSavedReferenceCore(runId, checkpoint, key, maxBytes, publication, null);
+    if (Set.of(OntologyNativeReadingHandoff.PRODUCER, OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER).contains(publication.receipt().moduleVersion()))
+      return readNativeFirstReadingReviews(runId, checkpoint, key, maxBytes, publication, null);
     if (Set.of("v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v27", "v28", "v29", "v30", "v31", "v32", OntologyCitationLifecycleContract.PRODUCER).contains(publication.receipt().moduleVersion())) {
       return readSeparatedBusinessView(runId, checkpoint, key, maxBytes, publication, null);
     }
@@ -1789,12 +1931,18 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
       int maxBytes,
       ReopenedModulePublication publication,
       AnalysisRunOutput output) {
+    return readSeparatedBusinessView(runId, checkpoint, key, maxBytes, publication, output, null);
+  }
+
+  private ArtifactView readSeparatedBusinessView(AnalysisRunId runId, ModulePublicationReference checkpoint,
+      BusinessOutputArtifactKey key, int maxBytes, ReopenedModulePublication publication,
+      AnalysisRunOutput output, CatalogCapture capture) {
     if (Set.of("v28","v29","v30","v31","v32",OntologyCitationLifecycleContract.PRODUCER).contains(publication.receipt().moduleVersion()))
-      return readScopedRelationView(runId, checkpoint, key, maxBytes, publication, output);
+      return readScopedRelationView(runId, checkpoint, key, maxBytes, publication, output, capture);
     if ("v27".equals(publication.receipt().moduleVersion()))
-      return readReviewedCompositionView(runId, checkpoint, key, maxBytes, publication, output);
+      return readReviewedCompositionView(runId, checkpoint, key, maxBytes, publication, output, capture);
     if ("v25".equals(publication.receipt().moduleVersion()))
-      return readCurrentRecordBusinessView(runId, checkpoint, key, maxBytes, publication, output);
+      return readCurrentRecordBusinessView(runId, checkpoint, key, maxBytes, publication, output, capture);
     boolean view = Set.of("v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24").contains(publication.receipt().moduleVersion());
     if ("v24".equals(publication.receipt().moduleVersion()))
       return readCompactBusinessView(runId, checkpoint, key, maxBytes, publication, output);
@@ -1914,15 +2062,21 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
       AnalysisRunId baseRun, AnalysisRunOutput baseOutput, ModulePublicationReference handoffCheckpoint,
       String expectedBaseSha256, ArrayNode recordRefs, ArrayNode correctionRefs, ArrayNode scopedGroups,
       ObjectNode replacementDeclaration) {
+    return openLiveSecondLayerScope(baseReader, handoffReader, baseRun, baseOutput,
+        handoffCheckpoint, expectedBaseSha256, recordRefs, correctionRefs, scopedGroups,
+        replacementDeclaration, baseReader.readVerifiedCatalog(baseRun, baseOutput, 32 * 1048576));
+  }
+
+  public static VerifiedLiveScope openLiveSecondLayerScope(
+      OntologyArtifactReader baseReader, OntologyArtifactReader handoffReader,
+      AnalysisRunId baseRun, AnalysisRunOutput baseOutput, ModulePublicationReference handoffCheckpoint,
+      String expectedBaseSha256, ArrayNode recordRefs, ArrayNode correctionRefs, ArrayNode scopedGroups,
+      ObjectNode replacementDeclaration, VerifiedCatalogRead parent) {
     if (baseReader == null || handoffReader == null || baseRun == null || baseOutput == null
         || baseOutput.ontologyOutput() == null || handoffCheckpoint == null) throw invalid();
     if (replacementDeclaration != null && (!"ontology-scoped-live-scope-v3".equals(replacementDeclaration.path("schemaVersion").asText())
         || scopedGroups == null || !scopedGroups.equals(replacementDeclaration.path("scopes")))) throw invalid();
-    ArtifactView saved = baseReader.read(baseRun, baseOutput, BusinessOutputArtifactKey.ONTOLOGY_CATALOG, 32 * 1048576);
-    if (!saved.immutableReference().sha256().value().equals(expectedBaseSha256)) throw invalid();
-    JsonNode parsed = new CanonicalJsonCodec().parseCanonical(
-        ImmutableBytes.copyOf(saved.contentUtf8().getBytes(StandardCharsets.UTF_8)));
-    if (!(parsed instanceof ObjectNode catalog)) throw invalid();
+    ObjectNode catalog = parent.require(baseReader, baseRun, baseOutput, expectedBaseSha256);
     var handoff = handoffReader.reopenSemanticHandoff(handoffCheckpoint);
     if (!handoff.sourceBasis().equals(baseOutput.selectedSourceBasis())
         || !OntologyPublicationSupport.metadataNode(handoff.sourceBasis()).equals(catalog.path("sourceBasis"))) throw invalid();
@@ -2215,18 +2369,165 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
     return result;
   }
 
-  private ArtifactView readScopedRelationView(AnalysisRunId runId,
-      ModulePublicationReference checkpoint, BusinessOutputArtifactKey key, int maxBytes,
-      ReopenedModulePublication publication, AnalysisRunOutput output) {
-    if (scopedRelationVerifier == null || scopedRelationInput == null
-        || !checkpoint.equals(publication.reference())
+  private ArtifactView readNativeContinuation(AnalysisRunId runId, ModulePublicationReference checkpoint,
+      BusinessOutputArtifactKey key, int maxBytes, ReopenedModulePublication publication,
+      AnalysisRunOutput output, CatalogCapture capture) {
+    if (nativeContinuationVerifier == null || nativeContinuationInput == null || !checkpoint.equals(publication.reference())
+        || !OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER.equals(publication.receipt().moduleVersion())
         || publication.receipt().status() != org.sourceanalysis.app.artifact.ModuleCompletionStatus.SUCCEEDED_WITH_GAPS
         || !publication.receipt().gapRefs().equals(List.of("ONTOLOGY_REFINEMENT_FORMAL_ADMISSION_WITHHELD"))) throw invalid();
-    var verified = scopedRelationVerifier.get();
-    if (verified == null || !verified.producerVersion().equals(publication.receipt().moduleVersion())
-        || !verified.upstream(scopedRelationInput).equals(publication.receipt().upstreamArtifacts())) throw invalid();
+    if (Set.of(BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML, BusinessOutputArtifactKey.ONTOLOGY_CANDIDATE_VIEW_HTML,
+        BusinessOutputArtifactKey.ONTOLOGY_VIEW_MARKDOWN, BusinessOutputArtifactKey.ONTOLOGY_BUSINESS_READING).contains(key))
+      throw new IllegalArgumentException("PARTIAL_VALUE_NOT_SUPPORTED");
+    var verified = nativeContinuationVerifier.get();
+    if (verified == null || !verified.upstream(nativeContinuationInput).equals(publication.receipt().upstreamArtifacts())) throw invalid();
     Map<String, JsonNode> expected = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition
-        .documentsScopedRelations(runId, verified, scopedRelationInput);
+        .documentsNativeContinuation(runId, verified, nativeContinuationInput);
+    JsonNode catalog = expected.get(OntologyCatalogPublisher.CATALOG_FILE);
+    if (catalog == null || !org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.isNativeContinuationPublication(
+        catalog.path("recipeVersion").asText(), catalog.at("/derivedView/schemaVersion").asText())) throw invalid();
+    return readNativeReviewDocuments(runId, checkpoint, key, maxBytes, publication, output, capture, expected,
+        catalog, () -> verified.outputFor(checkpoint));
+  }
+
+  private ArtifactView readCumulativeNative(AnalysisRunId runId, ModulePublicationReference checkpoint,
+      BusinessOutputArtifactKey key, int maxBytes, ReopenedModulePublication publication,
+      AnalysisRunOutput output, CatalogCapture capture) {
+    if (cumulativeNativeVerifier == null || cumulativeNativeInput == null || !checkpoint.equals(publication.reference())
+        || !OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER.equals(publication.receipt().moduleVersion())
+        || publication.receipt().status() != org.sourceanalysis.app.artifact.ModuleCompletionStatus.SUCCEEDED_WITH_GAPS
+        || !publication.receipt().gapRefs().equals(List.of("ONTOLOGY_REFINEMENT_FORMAL_ADMISSION_WITHHELD"))) throw invalid();
+    if (Set.of(BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML, BusinessOutputArtifactKey.ONTOLOGY_CANDIDATE_VIEW_HTML,
+        BusinessOutputArtifactKey.ONTOLOGY_VIEW_MARKDOWN, BusinessOutputArtifactKey.ONTOLOGY_BUSINESS_READING).contains(key))
+      throw new IllegalArgumentException("PARTIAL_VALUE_NOT_SUPPORTED");
+    var verified = cumulativeNativeVerifier.get();
+    if (verified == null || !OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER.equals(verified.producerVersion())
+        || !verified.upstream(cumulativeNativeInput).equals(publication.receipt().upstreamArtifacts())) throw invalid();
+    Map<String, JsonNode> expected = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition
+        .documentsCumulativeNative(runId, verified, cumulativeNativeInput);
+    JsonNode catalog = expected.get(OntologyCatalogPublisher.CATALOG_FILE);
+    if (catalog == null
+        || !org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.CUMULATIVE_NATIVE_RECIPE.equals(catalog.path("recipeVersion").asText())
+        || !org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.CUMULATIVE_NATIVE_VIEW.equals(catalog.at("/derivedView/schemaVersion").asText())) throw invalid();
+    return readNativeReviewDocuments(runId, checkpoint, key, maxBytes, publication, output, capture, expected,
+        catalog, () -> verified.outputFor(checkpoint));
+  }
+
+  private ArtifactView readNativeReviewDocuments(AnalysisRunId runId, ModulePublicationReference checkpoint,
+      BusinessOutputArtifactKey key, int maxBytes, ReopenedModulePublication publication,
+      AnalysisRunOutput output, CatalogCapture capture, Map<String, JsonNode> expected, JsonNode catalog,
+      java.util.function.Supplier<OntologyRunOutput> expectedOutput) {
+    Map<String, VerifiedCanonicalPayload> payloads = refinedPayloads(publication.payloads());
+    if (!payloads.keySet().equals(expected.keySet())
+        || !expected.keySet().equals(Set.of(OntologyCatalogPublisher.CATALOG_FILE, OntologyCatalogPublisher.COVERAGE_FILE,
+            OntologyCatalogPublisher.ADMISSION_FILE, OntologyCatalogPublisher.REFINEMENT_FILE, OntologyCatalogPublisher.SOURCE_MAP_FILE))) throw invalid();
+    for (String file : expected.keySet()) {
+      JsonNode value = expected.get(file); boolean rows = file.endsWith(".jsonl");
+      String type = switch (file) {
+        case OntologyCatalogPublisher.CATALOG_FILE -> OntologyCatalogPublisher.CATALOG_TYPE;
+        case OntologyCatalogPublisher.COVERAGE_FILE -> OntologyCatalogPublisher.COVERAGE_TYPE;
+        case OntologyCatalogPublisher.ADMISSION_FILE -> OntologyCatalogPublisher.ADMISSION_TYPE;
+        case OntologyCatalogPublisher.REFINEMENT_FILE -> OntologyCatalogPublisher.REFINEMENT_TYPE;
+        case OntologyCatalogPublisher.SOURCE_MAP_FILE -> OntologyCatalogPublisher.SOURCE_MAP_TYPE;
+        default -> throw invalid();
+      };
+      String schema = (rows ? value.get(0) : value).path("schemaVersion").asText();
+      var policy = modules.resolveArtifactPolicy(new org.sourceanalysis.app.artifact.ArtifactPolicyKey(type, schema));
+      if (policy.publicContentExposure() != (rows ? org.sourceanalysis.app.artifact.PublicContentExposure.METADATA_ONLY
+          : org.sourceanalysis.app.artifact.PublicContentExposure.PATH_FREE_COMPLETE_UTF8)) throw invalid();
+      VerifiedCanonicalPayload saved = require(payloads, file, type, schema,
+          rows ? CanonicalMediaType.APPLICATION_X_NDJSON : CanonicalMediaType.APPLICATION_JSON);
+      JsonNode actual;
+      if (rows) {
+        ArrayNode array = JsonNodeFactory.instance.arrayNode();
+        OntologyPublicationSupport.parseCanonicalJsonl(saved.canonicalUtf8()).forEach(array::add); actual = array;
+      } else {
+        ObjectNode envelope = object(saved.canonicalUtf8()); requireEnvelope(envelope, saved, schema, type); actual = withoutEnvelope(envelope);
+      }
+      if (!sameCanonical(actual, value)) throw invalid();
+    }
+    if (output != null && !expectedOutput.get().equals(output.ontologyOutput())) throw invalid();
+    String file = switch (key) {
+      case ONTOLOGY_CATALOG -> OntologyCatalogPublisher.CATALOG_FILE;
+      case ONTOLOGY_COVERAGE -> OntologyCatalogPublisher.COVERAGE_FILE;
+      case ONTOLOGY_ADMISSION -> OntologyCatalogPublisher.ADMISSION_FILE;
+      case ONTOLOGY_SOURCE_MAP -> OntologyCatalogPublisher.SOURCE_MAP_FILE;
+      default -> throw invalid();
+    };
+    VerifiedCanonicalPayload selected = payloads.get(file);
+    if (selected.canonicalUtf8().size() > maxBytes) throw invalid();
+    if (capture != null && key == BusinessOutputArtifactKey.ONTOLOGY_CATALOG)
+      capture.accept(selected, (ObjectNode) catalog, maxBytes);
+    return new ArtifactView(runId, key, reference(selected), selected.descriptor().schemaVersion(),
+        selected.descriptor().mediaType().wireValue(), new String(selected.canonicalUtf8().copyToByteArray(), StandardCharsets.UTF_8));
+  }
+
+  private ArtifactView readSavedReferenceCore(AnalysisRunId runId, ModulePublicationReference checkpoint,
+      BusinessOutputArtifactKey key, int maxBytes, ReopenedModulePublication publication, AnalysisRunOutput output) {
+    if (savedReferenceCoreVerifier == null || savedReferenceCoreInput == null || !checkpoint.equals(publication.reference())
+        || !OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER.equals(publication.receipt().moduleVersion())
+        || publication.receipt().status() != org.sourceanalysis.app.artifact.ModuleCompletionStatus.SUCCEEDED_WITH_GAPS
+        || !publication.receipt().gapRefs().equals(List.of("ONTOLOGY_REFINEMENT_FORMAL_ADMISSION_WITHHELD"))) throw invalid();
+    if (Set.of(BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML, BusinessOutputArtifactKey.ONTOLOGY_CANDIDATE_VIEW_HTML,
+        BusinessOutputArtifactKey.ONTOLOGY_VIEW_MARKDOWN, BusinessOutputArtifactKey.ONTOLOGY_BUSINESS_READING).contains(key))
+      throw new IllegalArgumentException("PARTIAL_VALUE_NOT_SUPPORTED");
+    var verified = savedReferenceCoreVerifier.get();
+    if (verified == null || !verified.upstream(savedReferenceCoreInput).equals(publication.receipt().upstreamArtifacts())) throw invalid();
+    Map<String, JsonNode> expected = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition
+        .documentsSavedReferenceCore(runId, verified, savedReferenceCoreInput);
+    Map<String, VerifiedCanonicalPayload> payloads = refinedPayloads(publication.payloads());
+    if (!payloads.keySet().equals(expected.keySet())) throw invalid();
+    for (String file : expected.keySet()) {
+      JsonNode value = expected.get(file); boolean rows = file.endsWith(".jsonl");
+      String type = switch (file) {
+        case OntologyCatalogPublisher.CATALOG_FILE -> OntologyCatalogPublisher.CATALOG_TYPE;
+        case OntologyCatalogPublisher.COVERAGE_FILE -> OntologyCatalogPublisher.COVERAGE_TYPE;
+        case OntologyCatalogPublisher.ADMISSION_FILE -> OntologyCatalogPublisher.ADMISSION_TYPE;
+        case OntologyCatalogPublisher.REFINEMENT_FILE -> OntologyCatalogPublisher.REFINEMENT_TYPE;
+        case OntologyCatalogPublisher.SOURCE_MAP_FILE -> OntologyCatalogPublisher.SOURCE_MAP_TYPE;
+        default -> throw invalid();
+      };
+      String schema = (rows ? value.get(0) : value).path("schemaVersion").asText();
+      var policy = modules.resolveArtifactPolicy(new org.sourceanalysis.app.artifact.ArtifactPolicyKey(type, schema));
+      if (policy.publicContentExposure() != (rows ? org.sourceanalysis.app.artifact.PublicContentExposure.METADATA_ONLY
+          : org.sourceanalysis.app.artifact.PublicContentExposure.PATH_FREE_COMPLETE_UTF8)) throw invalid();
+      VerifiedCanonicalPayload saved = require(payloads, file, type, schema,
+          rows ? CanonicalMediaType.APPLICATION_X_NDJSON : CanonicalMediaType.APPLICATION_JSON);
+      JsonNode actual;
+      if (rows) { ArrayNode array = JsonNodeFactory.instance.arrayNode();
+        OntologyPublicationSupport.parseCanonicalJsonl(saved.canonicalUtf8()).forEach(array::add); actual = array;
+      } else { ObjectNode envelope = object(saved.canonicalUtf8()); requireEnvelope(envelope, saved, schema, type); actual = withoutEnvelope(envelope); }
+      if (!sameCanonical(actual, value)) throw invalid();
+    }
+    if (output != null && !verified.outputFor(checkpoint).equals(output.ontologyOutput())) throw invalid();
+    String file = switch (key) {
+      case ONTOLOGY_CATALOG -> OntologyCatalogPublisher.CATALOG_FILE;
+      case ONTOLOGY_COVERAGE -> OntologyCatalogPublisher.COVERAGE_FILE;
+      case ONTOLOGY_ADMISSION -> OntologyCatalogPublisher.ADMISSION_FILE;
+      case ONTOLOGY_SOURCE_MAP -> OntologyCatalogPublisher.SOURCE_MAP_FILE;
+      default -> throw invalid();
+    };
+    VerifiedCanonicalPayload selected = payloads.get(file);
+    String body = new String(selected.canonicalUtf8().copyToByteArray(), StandardCharsets.UTF_8);
+    if (selected.canonicalUtf8().size() > maxBytes) throw invalid();
+    return new ArtifactView(runId, key, reference(selected), selected.descriptor().schemaVersion(),
+        selected.descriptor().mediaType().wireValue(), body);
+  }
+
+  private ArtifactView readNativeFirstReadingReviews(AnalysisRunId runId,
+      ModulePublicationReference checkpoint, BusinessOutputArtifactKey key, int maxBytes,
+      ReopenedModulePublication publication, AnalysisRunOutput output) {
+    if (nativeReviewVerifier == null || nativeReviewInput == null
+        || !checkpoint.equals(publication.reference())
+        || !Set.of(OntologyNativeReadingHandoff.PRODUCER, OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER).contains(publication.receipt().moduleVersion())
+        || publication.receipt().status() != org.sourceanalysis.app.artifact.ModuleCompletionStatus.SUCCEEDED_WITH_GAPS
+        || !publication.receipt().gapRefs().equals(List.of("ONTOLOGY_REFINEMENT_FORMAL_ADMISSION_WITHHELD"))) throw invalid();
+    var verified = nativeReviewVerifier.get();
+    if (verified == null || !verified.producerVersion().equals(publication.receipt().moduleVersion())
+        || !verified.upstream(nativeReviewInput).equals(publication.receipt().upstreamArtifacts())) throw invalid();
+    if (key == BusinessOutputArtifactKey.ONTOLOGY_CANDIDATE_VIEW_HTML && !verified.issueGuided()) throw invalid();
+    Map<String, JsonNode> expected = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition
+        .documentsNativeFirstReadingReviews(runId, verified, nativeReviewInput);
     Map<String, VerifiedCanonicalPayload> payloads = refinedPayloads(publication.payloads());
     if (!payloads.keySet().equals(expected.keySet())) throw invalid();
     for (String file : expected.keySet()) {
@@ -2256,6 +2557,132 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
       }
       if (!sameCanonical(actual, value)) throw invalid();
     }
+    if (output != null && !verified.outputFor(checkpoint).equals(output.ontologyOutput())) throw invalid();
+    String file = switch (key) {
+      case ONTOLOGY_CATALOG, ONTOLOGY_VIEW_HTML, ONTOLOGY_CANDIDATE_VIEW_HTML, ONTOLOGY_VIEW_MARKDOWN -> OntologyCatalogPublisher.CATALOG_FILE;
+      case ONTOLOGY_COVERAGE -> OntologyCatalogPublisher.COVERAGE_FILE;
+      case ONTOLOGY_ADMISSION -> OntologyCatalogPublisher.ADMISSION_FILE;
+      case ONTOLOGY_SOURCE_MAP -> OntologyCatalogPublisher.SOURCE_MAP_FILE;
+      default -> throw invalid();
+    };
+    VerifiedCanonicalPayload selected = payloads.get(file);
+    boolean html = key == BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML || key == BusinessOutputArtifactKey.ONTOLOGY_CANDIDATE_VIEW_HTML;
+    boolean markdown = key == BusinessOutputArtifactKey.ONTOLOGY_VIEW_MARKDOWN;
+    String body;
+    if (html || markdown) {
+      ObjectNode catalog = (ObjectNode) expected.get(OntologyCatalogPublisher.CATALOG_FILE);
+      body = nativeReviewPresentation(catalog, key, verified.issueGuided());
+    } else body = new String(selected.canonicalUtf8().copyToByteArray(), StandardCharsets.UTF_8);
+    if (body.getBytes(StandardCharsets.UTF_8).length > maxBytes) throw invalid();
+    return new ArtifactView(runId, key, reference(selected), html ? "ontology-native-view-html"
+        : markdown ? "ontology-native-view-markdown" : selected.descriptor().schemaVersion(),
+        html ? "text/html" : markdown ? "text/markdown" : selected.descriptor().mediaType().wireValue(), body);
+  }
+
+  /** Presentation follows the authenticated exact contract; ordinary records have no membership projection. */
+  private static String nativeReviewPresentation(ObjectNode catalog, BusinessOutputArtifactKey key, boolean issueGuided) {
+    boolean html = key == BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML || key == BusinessOutputArtifactKey.ONTOLOGY_CANDIDATE_VIEW_HTML;
+    if (!html && key != BusinessOutputArtifactKey.ONTOLOGY_VIEW_MARKDOWN) throw invalid();
+    if (org.sourceanalysis.app.analysis.knowledge.OntologyReviewedCompositionPresentation.usesReadingDrivenView(catalog))
+      return html ? org.sourceanalysis.app.analysis.knowledge.OntologyReviewedCompositionPresentation.readingDrivenHtml(catalog)
+          : org.sourceanalysis.app.analysis.knowledge.OntologyReviewedCompositionPresentation.readingDrivenMarkdown(catalog);
+    if (issueGuided) {
+      catalog = catalog.deepCopy(); catalog.set("derivedView", org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition
+          .issueGuidedViewForMembership((ObjectNode) catalog.path("derivedView"), key == BusinessOutputArtifactKey.ONTOLOGY_CANDIDATE_VIEW_HTML));
+    }
+    return html ? nativeReviewHtml(catalog) : new OntologyCatalogRenderer().markdownBusinessView(catalog);
+  }
+
+  /** Display-only adaptation after native publication authentication; never changes accepted values. */
+  private static String nativeReviewHtml(ObjectNode catalog) {
+    ObjectNode source = (ObjectNode) catalog.path("derivedView");
+    ObjectNode view = JsonNodeFactory.instance.objectNode().setAll(source);
+    if (!view.has("sourceBasis") && catalog.has("sourceBasis"))
+      view.set("sourceBasis", catalog.get("sourceBasis"));
+    ObjectNode effective = JsonNodeFactory.instance.objectNode()
+        .setAll((ObjectNode) source.path("effectiveCatalog"));
+    view.set("effectiveCatalog", effective);
+    ObjectNode presentation = JsonNodeFactory.instance.objectNode();
+    if (source.path("presentationData") instanceof ObjectNode existing) presentation.setAll(existing);
+    ObjectNode normalized = presentation.putObject("normalizedRecords");
+    for (String category : List.of("objects", "relations", "properties", "actions", "rules",
+        "measures", "metrics", "dimensions", "processes", "effects")) normalized.putArray(category);
+    ArrayNode records = JsonNodeFactory.instance.arrayNode();
+    for (JsonNode original : source.path("effectiveCatalog").path("records")) {
+      JsonNode display = original;
+      if (original instanceof ObjectNode object
+          && object.path("name").asText().isBlank()
+          && object.path("businessQuestion").isTextual()
+          && !object.path("businessQuestion").asText().isBlank()) {
+        ObjectNode labelled = JsonNodeFactory.instance.objectNode().setAll(object);
+        labelled.set("name", object.get("businessQuestion"));
+        display = labelled;
+      }
+      records.add(display);
+      JsonNode category = normalized.get(original.path("kind").asText());
+      if (category instanceof ArrayNode rows) rows.add(display);
+    }
+    effective.set("records", records);
+    view.set("presentationData", presentation);
+    String html = new OntologyCatalogRenderer().htmlFreshCandidateView(view);
+    String purpose = source.path("viewPurpose").asText();
+    if (!purpose.isEmpty()) {
+      boolean candidate;
+      if ("CANDIDATE_DIAGNOSTIC".equals(purpose)) candidate = true;
+      else if ("EFFECTIVE_BUSINESS".equals(purpose)) candidate = false;
+      else throw invalid();
+      String title = candidate ? "候选诊断图" : "有效业务本体";
+      String explanation = candidate ? "查看尚未解决的候选及必要上下文；上下文不重复计为待审对象。" : "查看已满足当前采用及依赖检查的业务定义；完整语义验收状态以正式目录为准。";
+      html = html.replace("<title>业务本体全景</title>", "<title>" + title + "</title>")
+          .replace("<h1>业务本体全景</h1>", "<h1>" + title + "</h1>")
+          .replace("按业务对象、联系和已有定义阅读当前目录。", explanation);
+    }
+    return html;
+  }
+
+  private ArtifactView readScopedRelationView(AnalysisRunId runId,
+      ModulePublicationReference checkpoint, BusinessOutputArtifactKey key, int maxBytes,
+      ReopenedModulePublication publication, AnalysisRunOutput output, CatalogCapture capture) {
+    if (scopedRelationVerifier == null || scopedRelationInput == null
+        || !checkpoint.equals(publication.reference())
+        || publication.receipt().status() != org.sourceanalysis.app.artifact.ModuleCompletionStatus.SUCCEEDED_WITH_GAPS
+        || !publication.receipt().gapRefs().equals(List.of("ONTOLOGY_REFINEMENT_FORMAL_ADMISSION_WITHHELD"))) throw invalid();
+    var verified = scopedRelationVerifier.get();
+    if (verified == null || !verified.producerVersion().equals(publication.receipt().moduleVersion())
+        || !verified.upstream(scopedRelationInput).equals(publication.receipt().upstreamArtifacts())) throw invalid();
+    Map<String, JsonNode> expected = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition
+        .documentsScopedRelations(runId, verified, scopedRelationInput);
+    ObjectNode capturedCatalog = null;
+    Map<String, VerifiedCanonicalPayload> payloads = refinedPayloads(publication.payloads());
+    if (!payloads.keySet().equals(expected.keySet())) throw invalid();
+    for (String file : expected.keySet()) {
+      JsonNode value = expected.get(file); boolean rows = file.endsWith(".jsonl");
+      JsonNode header = rows ? value.get(0) : value;
+      String type = switch (file) {
+        case OntologyCatalogPublisher.CATALOG_FILE -> OntologyCatalogPublisher.CATALOG_TYPE;
+        case OntologyCatalogPublisher.COVERAGE_FILE -> OntologyCatalogPublisher.COVERAGE_TYPE;
+        case OntologyCatalogPublisher.ADMISSION_FILE -> OntologyCatalogPublisher.ADMISSION_TYPE;
+        case OntologyCatalogPublisher.REFINEMENT_FILE -> OntologyCatalogPublisher.REFINEMENT_TYPE;
+        case OntologyCatalogPublisher.SOURCE_MAP_FILE -> OntologyCatalogPublisher.SOURCE_MAP_TYPE;
+        default -> throw invalid();
+      };
+      String schema = header.path("schemaVersion").asText();
+      var policy = modules.resolveArtifactPolicy(new org.sourceanalysis.app.artifact.ArtifactPolicyKey(type, schema));
+      if (policy.publicContentExposure() != (rows ? org.sourceanalysis.app.artifact.PublicContentExposure.METADATA_ONLY
+          : org.sourceanalysis.app.artifact.PublicContentExposure.PATH_FREE_COMPLETE_UTF8)) throw invalid();
+      VerifiedCanonicalPayload saved = require(payloads, file, type, schema,
+          rows ? CanonicalMediaType.APPLICATION_X_NDJSON : CanonicalMediaType.APPLICATION_JSON);
+      JsonNode actual;
+      if (rows) {
+        ArrayNode array = JsonNodeFactory.instance.arrayNode();
+        OntologyPublicationSupport.parseCanonicalJsonl(saved.canonicalUtf8()).forEach(array::add); actual = array;
+      } else {
+        ObjectNode envelope = object(saved.canonicalUtf8()); requireEnvelope(envelope, saved, schema, type);
+        if (capture != null && file.equals(OntologyCatalogPublisher.CATALOG_FILE)) capturedCatalog = envelope;
+        actual = withoutEnvelope(envelope);
+      }
+      if (!sameCanonical(actual, value)) throw invalid();
+    }
     if (output != null) requireSeparatedOutput(checkpoint, output.ontologyOutput(), verified.originalOutput());
     ObjectNode catalog = (ObjectNode) expected.get(OntologyCatalogPublisher.CATALOG_FILE);
     String file = switch (key) {
@@ -2265,6 +2692,10 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
       default -> throw invalid();
     };
     VerifiedCanonicalPayload selected = payloads.get(file);
+    if (capture != null) {
+      if (key != BusinessOutputArtifactKey.ONTOLOGY_CATALOG || capturedCatalog == null) throw invalid();
+      capture.accept(selected, capturedCatalog, maxBytes); return null;
+    }
     String body;
     if (key == BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML)
       body = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedCompositionPresentation.scopedHtml(catalog);
@@ -2284,7 +2715,7 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
 
   private ArtifactView readReviewedCompositionView(AnalysisRunId runId,
       ModulePublicationReference checkpoint, BusinessOutputArtifactKey key, int maxBytes,
-      ReopenedModulePublication publication, AnalysisRunOutput output) {
+      ReopenedModulePublication publication, AnalysisRunOutput output, CatalogCapture capture) {
     if (reviewedCompositionVerifier == null || reviewedCompositionInput == null
         || !checkpoint.equals(publication.reference())
         || publication.receipt().status() != org.sourceanalysis.app.artifact.ModuleCompletionStatus.SUCCEEDED_WITH_GAPS
@@ -2293,6 +2724,7 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
     if (verified == null || !verified.upstream(reviewedCompositionInput).equals(publication.receipt().upstreamArtifacts())) throw invalid();
     Map<String, JsonNode> expected = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition
         .documents(runId, verified, reviewedCompositionInput);
+    ObjectNode capturedCatalog = null;
     Map<String, VerifiedCanonicalPayload> payloads = refinedPayloads(publication.payloads());
     if (!payloads.keySet().equals(expected.keySet())) throw invalid();
     for (String file : expected.keySet()) {
@@ -2318,6 +2750,7 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
         OntologyPublicationSupport.parseCanonicalJsonl(saved.canonicalUtf8()).forEach(array::add); actual = array;
       } else {
         ObjectNode envelope = object(saved.canonicalUtf8()); requireEnvelope(envelope, saved, schema, type);
+        if (capture != null && file.equals(OntologyCatalogPublisher.CATALOG_FILE)) capturedCatalog = envelope;
         actual = withoutEnvelope(envelope);
       }
       if (!sameCanonical(actual, value)) throw invalid();
@@ -2331,6 +2764,10 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
       default -> throw invalid();
     };
     VerifiedCanonicalPayload selected = payloads.get(file);
+    if (capture != null) {
+      if (key != BusinessOutputArtifactKey.ONTOLOGY_CATALOG || capturedCatalog == null) throw invalid();
+      capture.accept(selected, capturedCatalog, maxBytes); return null;
+    }
     String body;
     if (key == BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML)
       body = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedCompositionPresentation.html(catalog);
@@ -2351,11 +2788,12 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
   /** Reauthenticates current PATCH provenance and recomputes all five persisted documents. */
   private ArtifactView readCurrentRecordBusinessView(AnalysisRunId runId,
       ModulePublicationReference checkpoint, BusinessOutputArtifactKey key, int maxBytes,
-      ReopenedModulePublication publication, AnalysisRunOutput output) {
+      ReopenedModulePublication publication, AnalysisRunOutput output, CatalogCapture capture) {
     if (byTargetVerifier == null || !checkpoint.equals(publication.reference())
         || !"v25".equals(publication.receipt().moduleVersion())
         || publication.receipt().status() != org.sourceanalysis.app.artifact.ModuleCompletionStatus.SUCCEEDED_WITH_GAPS)
       throw invalid();
+    ObjectNode capturedCatalog = null;
     Map<String, VerifiedCanonicalPayload> payloads = refinedPayloads(publication.payloads());
     Map<String, com.fasterxml.jackson.databind.JsonNode> saved = new LinkedHashMap<>();
     for (String part : List.of("catalog", "coverage", "admission", "log", "source-map")) {
@@ -2391,6 +2829,7 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
       } else {
         ObjectNode document = object(payload.canonicalUtf8());
         requireEnvelope(document, payload, schema, type);
+        if (capture != null && file.equals(OntologyCatalogPublisher.CATALOG_FILE)) capturedCatalog = document;
         saved.put(file, withoutEnvelope(document));
       }
     }
@@ -2417,6 +2856,10 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
       default -> throw invalid();
     };
     var selected = payloads.get(file);
+    if (capture != null) {
+      if (key != BusinessOutputArtifactKey.ONTOLOGY_CATALOG || capturedCatalog == null) throw invalid();
+      capture.accept(selected, capturedCatalog, maxBytes); return null;
+    }
     ObjectNode catalog = (ObjectNode) recomputed.get(OntologyCatalogPublisher.CATALOG_FILE);
     String body;
     if (html) body = new OntologyCatalogRenderer().htmlBusinessView(catalog);
@@ -4840,6 +5283,7 @@ public final class OntologyArtifactReader implements CompletedBusinessArtifactRe
         || key == BusinessOutputArtifactKey.ONTOLOGY_ADMISSION
         || key == BusinessOutputArtifactKey.ONTOLOGY_VIEW_MARKDOWN
         || key == BusinessOutputArtifactKey.ONTOLOGY_VIEW_HTML
+        || key == BusinessOutputArtifactKey.ONTOLOGY_CANDIDATE_VIEW_HTML
         || key == BusinessOutputArtifactKey.ONTOLOGY_BUSINESS_READING;
   }
 

@@ -16,7 +16,9 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import org.sourceanalysis.app.analysis.inventory.DirectorySourceOrigin;
@@ -293,6 +295,33 @@ public final class PreparedSourceArchive {
             .filter(candidate -> candidate.relativePath().equals(entry.relativePath()))
             .findFirst()
             .orElseThrow(() -> new IOException("prepared source entry is missing"));
+    return openMatched(sourceVersionId, entry, archived);
+  }
+
+  /**
+   * Authenticates one operation's metadata and returns a reader that verifies every opened blob.
+   * A new operation must obtain a fresh reader; no caller-supplied capture grants this authority.
+   */
+  public SourcePreparationBlobReader openVerifiedBlobs(ArtifactId sourceVersionId) throws IOException {
+    StoredCapture stored = reopenMetadata(sourceVersionId);
+    Map<String, SourceEntry> indexed = new HashMap<>();
+    for (SourceEntry entry : stored.result().entries()) {
+      indexed.put(entry.relativePath(), entry);
+    }
+    Map<String, SourceEntry> entriesByPath = Map.copyOf(indexed);
+    return entry -> {
+      if (!accepted(entry)) {
+        throw new IOException("source entry has no accepted bytes");
+      }
+      return openMatched(sourceVersionId, entry, entriesByPath.get(entry.relativePath()));
+    };
+  }
+
+  private InputStream openMatched(
+      ArtifactId sourceVersionId, SourceEntry entry, SourceEntry archived) throws IOException {
+    if (archived == null) {
+      throw new IOException("prepared source entry is missing");
+    }
     if (!archived.equals(entry)) {
       throw new IOException("prepared source entry does not match the archive");
     }

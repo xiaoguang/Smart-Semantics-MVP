@@ -891,6 +891,30 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
 
   private AnalysisRunOutput sourceBoundAnalysisOutputFromJson(AnalysisRunId runId, ObjectNode value) {
     SelectedSourceBasis basis = selectedSourceBasis(value.path("selectedSourceBasis"));
+    String kind = requiredText(value, "outputKind");
+    if (basis.kind() == SelectedSourceBasis.Kind.PREPARED_V1
+        && (STEP05_ACTIVITIES_OUTPUT.equals(kind)
+            || PROCESS_CATALOG_OUTPUT.equals(kind) && value.has("readingMaterialCheckpoint"))) {
+      requireFields(value, withSelectedSourceBasis(STEP05_ACTIVITIES_OUTPUT.equals(kind)
+          ? STEP05_ACTIVITIES_OUTPUT_FIELDS : STEP05_PROCESS_OUTPUT_FIELDS));
+      if (!runId.value().equals(requiredText(value, "runId")) || !value.path("activityBatchComplete").isBoolean())
+        throw failure("ANALYSIS_RUN_OUTPUT_INVALID", null);
+      AnalysisRunId source = AnalysisRunId.parse(requiredText(value, "sourceRunId"));
+      AnalysisRunOutput restored = STEP05_ACTIVITIES_OUTPUT.equals(kind)
+          ? AnalysisRunOutput.codeReadingActivities(basis, source,
+              analysisStepCheckpointFromWire(value.path("readingMaterialCheckpoint")),
+              nullableCheckpointFromWire(value.path("activityCheckpoint")), value.path("activityBatchComplete").booleanValue())
+          : AnalysisRunOutput.codeReadingProcesses(basis, source,
+              analysisStepCheckpointFromWire(value.path("readingMaterialCheckpoint")),
+              nullableCheckpointFromWire(value.path("activityCheckpoint")), nullableCheckpointFromWire(value.path("knowledgeCheckpoint")));
+      if (PROCESS_CATALOG_OUTPUT.equals(kind) && !value.path("activityBatchComplete").booleanValue())
+        throw failure("ANALYSIS_RUN_OUTPUT_INVALID", null);
+      if (STEP05_ACTIVITIES_OUTPUT.equals(kind)
+          ? !restored.hasActivityCheckpoint() || !runId.equals(runId(restored.activityCheckpoint()))
+          : !restored.hasCompletedProcesses() || !runId.equals(runId(restored.knowledgeCheckpoint())))
+        throw failure("ANALYSIS_RUN_OUTPUT_INVALID", null);
+      return restored;
+    }
     ObjectNode historical = value.deepCopy();
     historical.remove("selectedSourceBasis");
     String outputKind = requiredText(historical, "outputKind");
@@ -1050,7 +1074,10 @@ final class FileSystemAnalysisRunRegistry implements AnalysisRunRegistry {
       return false;
     }
     if (output.hasReadingMaterials()) {
-      return output.sourceRunId().equals(output.readingMaterialCheckpoint().address().runId())
+      boolean sameMaterialOwner = output.sourceRunId().equals(output.readingMaterialCheckpoint().address().runId());
+      boolean preparedMaterial = output.hasUsablePreparedSource() && output.hasActivityCheckpoint()
+          && output.sourceRunId().equals(output.selectedSourceBasis().preparedSource().publication().address().runId());
+      return (sameMaterialOwner || preparedMaterial)
           && (output.hasCompletedProcesses()
               ? runId.equals(runId(output.knowledgeCheckpoint()))
               : output.hasActivityCheckpoint()

@@ -29,6 +29,134 @@ class OntologyUseRequestFactoryTest {
   private static final OntologyRequestFactory FACTORY = new OntologyRequestFactory();
   private static final String MODEL_EVIDENCE_PROJECTION_V1 =
       "ontology-model-evidence-projection-v1";
+  private static final String READING_PROJECTION = "ontology-model-reading-with-shared-navigation";
+
+  @Test
+  void compactReferenceMeasuresActualModelInputWhenDiagnosticsShareLargeTemplates() {
+    OntologyScopedRelationRequestTest.ReferenceCase reference =
+        OntologyScopedRelationRequestTest.sourceSelectionCase(true);
+    List<OntologyUsePrerequisites.Snapshot> original = reference.prerequisites().snapshots();
+    assertThat(original).isNotEmpty();
+    List<OntologyUsePrerequisites.Snapshot> expanded = new ArrayList<>();
+    for (OntologyUsePrerequisites.Snapshot snapshot : original) {
+      ObjectNode diagnostics = snapshot.diagnostics();
+      ArrayNode rows = diagnostics.putArray("diagnostics");
+      for (int index = 0; index < 1500; index++) {
+        ObjectNode row = rows.addObject();
+        row.put("code", "NEUTRAL_REPEAT").put("layer", "evidence").put("severity", "ERROR")
+            .put("actual", "actual ".repeat(100)).put("expected", "expected ".repeat(100))
+            .put("targetRef", "/neutral/" + index);
+        row.putArray("sourceRefs");
+      }
+      expanded.add(new OntologyUsePrerequisites.Snapshot(snapshot.taskRef(), snapshot.kind(),
+          snapshot.response(), diagnostics, snapshot.validReferences()));
+    }
+    OntologyUsePrerequisites prerequisites = OntologyUsePrerequisites.of(expanded);
+    OntologyRequestFactory factory = new OntologyRequestFactory(READING_PROJECTION);
+    PreparedOntologyUseRequest prepared = factory.prepareScopedRelationUse(
+        reference.manifest(), reference.task().taskRef(), reference.fixture().corpus(),
+        reference.fixture().materials(), prerequisites, OntologyUseTaskPlannerTest.profile(),
+        OntologyUseTestFixture.executionIdentity(), "a".repeat(64), "b".repeat(64),
+        OntologyUseKind.REFERENCE, "urn:sourceanalysis:ontology-reference-response-v2");
+
+    ObjectNode basis = prepared.packet().validationBasis();
+    ObjectNode model = prepared.packet().modelEvidence();
+    CanonicalJsonCodec codec = new CanonicalJsonCodec();
+    long bodyBytes = codec.encodeCanonical(model.path("bodyStore")).size();
+    long prerequisiteBytes = codec.encodeCanonical(model.path("taskPrerequisites")).size();
+    long inputBytes = prepared.request().untrustedInputJson().size();
+    long organizationBytes = prepared.measurements().path("modelOrganizationJsonUtf8Bytes").asLong(-1);
+    assertThat(prepared.request().untrustedInputJson()).isEqualTo(codec.encodeCanonical(model));
+    assertThat(prepared.measurements().path("bodyStoreJsonUtf8Bytes").asLong()).isEqualTo(bodyBytes);
+    assertThat(prepared.measurements().path("taskPrerequisitesJsonUtf8Bytes").asLong()).isEqualTo(prerequisiteBytes);
+    assertThat(organizationBytes).isGreaterThanOrEqualTo(0);
+    assertThat(bodyBytes + prerequisiteBytes + organizationBytes).isEqualTo(inputBytes);
+    assertThat((long) codec.encodeCanonical(basis.path("taskPrerequisites")).size())
+        .as("the old A1 prerequisite measurement exceeds the complete compact request")
+        .isGreaterThan(inputBytes);
+    for (OntologyUsePrerequisites.Snapshot expected : expanded) {
+      JsonNode actual = findSnapshot(basis.path("taskPrerequisites"), expected.taskRef());
+      assertThat(actual.path("diagnostics")).isEqualTo(expected.diagnostics());
+      assertThat(actual.path("response")).isEqualTo(expected.response().toJson());
+      assertThat(actual.path("validReferences")).hasSize(expected.validReferences().size());
+    }
+  }
+
+  @Test
+  void explicitReadingProjectionPreservesQualifiedBasisAcrossAllFourKinds() throws Exception {
+    OntologyUseTaskPlannerTest.Fixture fixture = OntologyUseTestFixture.p03();
+    Map<OntologyUseKind, PreparedOntologyUseRequest> baseline =
+        prepareFourScopedProjectionRequests(fixture,
+            new OntologyRequestFactory(MODEL_EVIDENCE_PROJECTION_V1));
+    Map<OntologyUseKind, PreparedOntologyUseRequest> compact =
+        prepareFourScopedProjectionRequests(fixture, new OntologyRequestFactory(READING_PROJECTION));
+    CanonicalJsonCodec canonical = new CanonicalJsonCodec();
+    String readingInstructions;
+    try (var stream = OntologyUseRequestFactoryTest.class.getClassLoader().getResourceAsStream(
+        "prompts/evidence-ontology/compact-reading/common.zh.txt")) {
+      assertThat(stream).isNotNull();
+      readingInstructions = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+    }
+    assertThat(readingInstructions).contains("readingColumnShapes", "sourceFacts", "navigationFacts");
+    for (OntologyUseKind kind : OntologyUseKind.values()) {
+      PreparedOntologyUseRequest before = baseline.get(kind), after = compact.get(kind);
+      ObjectNode qualified = before.packet().input();
+      ObjectNode model = packetView(after.packet(), "modelEvidence");
+      ObjectNode basis = packetView(after.packet(), "validationBasis");
+      var expected = OntologyModelEvidenceProjection.projectReading(qualified, after.packet().sourceMap());
+      assertThat(after.packet().input()).as("%s input", kind).isEqualTo(qualified);
+      assertThat(basis).as("%s validation basis", kind).isEqualTo(qualified);
+      assertThat(model).as("%s model view", kind).isEqualTo(expected.input());
+      assertThat(canonical.parseCanonical(after.request().untrustedInputJson())).isEqualTo(model);
+      assertThat(model.path("bodyStore")).isEqualTo(qualified.path("bodyStore"));
+      assertThat(model.path("taskPrerequisites")).isEqualTo(qualified.path("taskPrerequisites"));
+      assertThat(after.schema()).isEqualTo(before.schema());
+      assertThat(after.request().maxOutputBytes()).isEqualTo(before.request().maxOutputBytes());
+      assertThat(after.request().systemInstructions())
+          .isEqualTo(before.request().systemInstructions() + "\n\n" + readingInstructions);
+      assertThat(after.measurements().path("instructionsUtf8Bytes").asLong())
+          .isEqualTo(after.request().systemInstructions().getBytes(StandardCharsets.UTF_8).length);
+      assertThat(after.measurements().path("inputJsonUtf8Bytes").asLong())
+          .isEqualTo(after.request().untrustedInputJson().size());
+      assertThat(after.measurements().path("presentedUtf8Bytes").asLong())
+          .isEqualTo(after.request().presentedUtf8Bytes());
+      assertThat(after.fingerprint()).isNotEqualTo(before.fingerprint());
+      assertThat(after.packet().sourceMap().path("readingProjectionReceipt"))
+          .as("bounded private reading receipt for %s", kind).isEqualTo(expected.receipt());
+      assertThat(after.packet().sourceMap().path("readingProjectionReceiptSha256").asText())
+          .isEqualTo(UseTaskManifest.sha256(canonical.encodeCanonical(expected.receipt())));
+      assertThat(canonical.encodeCanonical(expected.receipt()).size()).isLessThan(2048);
+      ObjectNode fixtureResponse = switch (kind) {
+        case REFERENCE -> OntologyScopedReferenceValidationTest.sourceResponse(before);
+        case BUSINESS_BINDING -> OntologyScopedBindingValidationTest.businessV2Response(before);
+        default -> OntologyUseP06Fixture.validResponse(before);
+      };
+      ImmutableBytes sameResponse = bytes(fixtureResponse);
+      OntologyResultValidator validator = new OntologyResultValidator();
+      OntologyUseValidationReport originalReport = validator.validate(before, sameResponse);
+      OntologyUseValidationReport compactReport = validator.validate(after, sameResponse);
+      assertThat(originalReport.structureValid()).as("%s original response", kind).isTrue();
+      assertThat(compactReport.toJson())
+          .as("%s same-answer validation, isolation and derived records", kind)
+          .isEqualTo(originalReport.toJson());
+      assertThat(OntologyUsePrerequisites.of(List.of(compactReport.snapshot().orElseThrow())).toJson())
+          .as("%s downstream prerequisite snapshot", kind)
+          .isEqualTo(OntologyUsePrerequisites.of(List.of(originalReport.snapshot().orElseThrow())).toJson());
+      basis.removeAll();
+      model.removeAll();
+      assertThat(packetView(after.packet(), "validationBasis")).isEqualTo(qualified);
+      assertThat(packetView(after.packet(), "modelEvidence")).isEqualTo(expected.input());
+      assertThat(after.packet().input()).isEqualTo(qualified);
+    }
+  }
+
+  private static ObjectNode packetView(PreparedUse packet, String name) {
+    try {
+      return (ObjectNode) PreparedUse.class.getMethod(name).invoke(packet);
+    } catch (ReflectiveOperationException failure) {
+      throw new AssertionError("missing prepared-use view: " + name, failure);
+    }
+  }
 
   @Test
   void explicitScopedProjectionRunsThroughAllFourKindsWithRealPreparedPrerequisites() {

@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -51,8 +52,8 @@ final class OntologyUseTaskPlanner {
       recipe.put("rootRole", use.role());
       recipe.put("currentUseRef", use.ref());
       recipe.set("gaps", index.gapsFor(scope));
-      recipe.set("sourceSet", index.sourceSet(scope));
-      TaskDraft local = TaskDraft.create(OntologyUseKind.LOCAL, scope, List.of(use.ref()), recipe);
+      TaskDraft local = TaskDraft.create(OntologyUseKind.LOCAL, scope, List.of(use.ref()), recipe,
+          index.sourceSet(scope), index.sharedBodies);
       if (localsByUse.put(use.ref(), local) != null) {
         throw new IllegalArgumentException("duplicate local use root: " + use.ref());
       }
@@ -76,8 +77,8 @@ final class OntologyUseTaskPlanner {
         value.set("unitRefs", strings(member.scope().unitRefs()));
       }
       recipe.set("gaps", index.gapsFor(scope));
-      recipe.set("sourceSet", index.backendSourceSet(scope));
-      TaskDraft computation = TaskDraft.create(OntologyUseKind.COMPUTATION, scope, recipe);
+      TaskDraft computation = TaskDraft.create(OntologyUseKind.COMPUTATION, scope, recipe,
+          index.backendSourceSet(scope), index.sharedBodies);
       drafts.add(computation);
       for (BackendScope member : group) {
         if (computationsByRoot.put(member.rootUseRef(), computation) != null) {
@@ -111,8 +112,8 @@ final class OntologyUseTaskPlanner {
       recipe.set("sourceParameters", source.parametersJson());
       recipe.set("candidates", source.candidatesJson());
       recipe.set("gaps", source.gapsJson(index.gapsFor(scope)));
-      recipe.set("sourceSet", index.sourceSet(scope));
-      TaskDraft reference = TaskDraft.create(OntologyUseKind.REFERENCE, scope, recipe);
+      TaskDraft reference = TaskDraft.create(OntologyUseKind.REFERENCE, scope, recipe,
+          index.sourceSet(scope), index.sharedBodies);
       reference.dependsOn(localsFor(localsByUse, source.relevantRootUses()));
       drafts.add(reference);
       sourceTasksByEntry.computeIfAbsent(source.entryId(), ignored -> new ArrayList<>()).add(reference.taskRef());
@@ -136,9 +137,9 @@ final class OntologyUseTaskPlanner {
         candidate.addLegacySingleFieldFacts(bindingRecipe);
         bindingRecipe.set("computationTaskRefs", taskRefs(candidateComputations));
         bindingRecipe.set("gaps", index.gapsFor(bindingScope));
-        bindingRecipe.set("sourceSet", index.sourceSet(bindingScope));
         TaskDraft binding =
-            TaskDraft.create(OntologyUseKind.BUSINESS_BINDING, bindingScope, bindingRecipe);
+            TaskDraft.create(OntologyUseKind.BUSINESS_BINDING, bindingScope, bindingRecipe,
+                index.sourceSet(bindingScope), index.sharedBodies);
         binding.dependsOn(localsFor(localsByUse, source.bindingRootUses(candidate)));
         binding.dependsOn(List.of(reference));
         binding.dependsOn(candidateComputations);
@@ -267,9 +268,9 @@ final class OntologyUseTaskPlanner {
           .put("detail", "The fixed technical pair has no complete related backend source group.");
     }
     recipe.set("gaps", gaps);
-    recipe.set("sourceSet", index.sourceSet(scope));
     TaskDraft reference =
-        TaskDraft.create(OntologyUseKind.REFERENCE, scope, plan.endpointUseRefs(), recipe);
+        TaskDraft.create(OntologyUseKind.REFERENCE, scope, plan.endpointUseRefs(), recipe,
+            index.sourceSet(scope), index.sharedBodies);
     reference.dependsOn(localsFor(localsByUse, plan.endpointUseRefs()));
     return reference;
   }
@@ -299,13 +300,14 @@ final class OntologyUseTaskPlanner {
     }
     recipe.set("computationTaskRefs", taskRefs(computations));
     recipe.set("gaps", index.gapsFor(bindingScope));
-    recipe.set("sourceSet", index.sourceSet(bindingScope));
     TaskDraft binding =
         TaskDraft.create(
             OntologyUseKind.BUSINESS_BINDING,
             bindingScope,
             plan.endpointUseRefs(),
-            recipe);
+            recipe,
+            index.sourceSet(bindingScope),
+            index.sharedBodies);
     binding.dependsOn(localsFor(localsByUse, plan.endpointUseRefs()));
     binding.dependsOn(List.of(reference));
     binding.dependsOn(computations);
@@ -328,9 +330,9 @@ final class OntologyUseTaskPlanner {
     recipe.set("unpairedLeftUseRefs", strings(plan.leftUnpairedUseRefs()));
     recipe.set("unpairedRightUseRefs", strings(plan.rightUnpairedUseRefs()));
     recipe.set("gaps", gaps);
-    recipe.set("sourceSet", index.sourceSet(scope));
     TaskDraft reference =
-        TaskDraft.create(OntologyUseKind.REFERENCE, scope, plan.unpairedUseRefs(), recipe);
+        TaskDraft.create(OntologyUseKind.REFERENCE, scope, plan.unpairedUseRefs(), recipe,
+            index.sourceSet(scope), index.sharedBodies);
     reference.dependsOn(localsFor(localsByUse, plan.unpairedUseRefs()));
     return reference;
   }
@@ -377,36 +379,33 @@ final class OntologyUseTaskPlanner {
 
   private static final class TaskDraft {
     private final String taskRef;
-    private final OntologyUseKind kind;
     private final SourceScope scope;
-    private final List<String> taskUseRefs;
-    private final ObjectNode recipe;
+    private UseTaskManifest.Task task;
     private final LinkedHashSet<String> dependencies = new LinkedHashSet<>();
 
-    private TaskDraft(
-        String taskRef,
-        OntologyUseKind kind,
-        SourceScope scope,
-        List<String> taskUseRefs,
-        ObjectNode recipe) {
-      this.taskRef = taskRef;
-      this.kind = kind;
+    private TaskDraft(UseTaskManifest.Task task, SourceScope scope) {
+      this.taskRef = task.taskRef();
       this.scope = scope;
-      this.taskUseRefs = taskUseRefs;
-      this.recipe = recipe;
-    }
-
-    static TaskDraft create(OntologyUseKind kind, SourceScope scope, ObjectNode recipe) {
-      return create(kind, scope, scope.useRefs(), recipe);
+      this.task = task;
     }
 
     static TaskDraft create(
-        OntologyUseKind kind, SourceScope scope, Collection<String> taskUseRefs, ObjectNode recipe) {
+        OntologyUseKind kind, SourceScope scope, ObjectNode recipe, SourceSet sourceSet,
+        UseTaskManifest.BodyDictionary bodies) {
+      return create(kind, scope, scope.useRefs(), recipe, sourceSet, bodies);
+    }
+
+    static TaskDraft create(
+        OntologyUseKind kind, SourceScope scope, Collection<String> taskUseRefs, ObjectNode recipe,
+        SourceSet sourceSet, UseTaskManifest.BodyDictionary bodies) {
       List<String> normalizedUseRefs = SourceScope.sortedDistinct(taskUseRefs);
-      String taskRef =
-          UseTaskManifest.taskRefFor(
-              scope.sourceKey(), kind, scope.entryIds(), normalizedUseRefs, recipe);
-      return new TaskDraft(taskRef, kind, scope, normalizedUseRefs, recipe);
+      recipe.set("sourceSet", sourceSet.metadata());
+      UseTaskManifest.FrozenRecipe frozen =
+          UseTaskManifest.FrozenRecipe.fromCompact(recipe, bodies, sourceSet.navigation());
+      UseTaskManifest.Task task =
+          UseTaskManifest.Task.computed(
+              scope.sourceKey(), kind, scope.entryIds(), normalizedUseRefs, frozen);
+      return new TaskDraft(task, scope);
     }
 
     String taskRef() {
@@ -422,15 +421,15 @@ final class OntologyUseTaskPlanner {
     }
 
     UseTaskManifest.Task freeze() {
-      return new UseTaskManifest.Task(
-          taskRef,
-          kind,
-          scope.entryIds(),
-          taskUseRefs,
-          dependencies.stream().sorted().toList(),
-          recipe);
+      if (task == null) throw new IllegalStateException("task draft is already frozen");
+      UseTaskManifest.Task result = task.withDependencies(dependencies.stream().sorted().toList());
+      // Ownership moves as compact immutable bytes; dependency drafts retain only identity/scope.
+      task = null;
+      return result;
     }
   }
+
+  private record SourceSet(ObjectNode metadata, UseTaskManifest.Navigation navigation) {}
 
   private record SourceScope(
       String sourceKey,
@@ -490,23 +489,24 @@ final class OntologyUseTaskPlanner {
 
   private static final class Index {
     private final String sourceKey;
-    private final ObjectNode input;
-    private final ObjectNode sourceMap;
     private final Map<String, Use> usesByRef;
     private final Map<String, List<Use>> rootsByEntry;
     private final Map<String, Unit> unitsByRef;
     private final Map<String, SourceLocator> sourceLocatorsByUnit;
     private final Map<String, ObjectNode> bodiesByRef;
+    private final Map<String, String> bodyFingerprints = new LinkedHashMap<>();
+    private final UseTaskManifest.BodyDictionary sharedBodies = new UseTaskManifest.BodyDictionary();
+    private final Map<Unit, Map<UnitMembership, UseTaskManifest.NavigationRow>> unitRows =
+        new IdentityHashMap<>();
+    private final Map<Link, UseTaskManifest.NavigationRow> linkRows = new IdentityHashMap<>();
     private final List<Link> links;
     private final Map<String, Selection> selectionsByRef;
     private final List<LiteralFact> literals;
-    private final ArrayNode technicalGaps;
+    private final List<GapMetadata> technicalGaps;
     private final Set<String> verifiedPageUseRefs;
 
     private Index(
         String sourceKey,
-        ObjectNode input,
-        ObjectNode sourceMap,
         Map<String, Use> usesByRef,
         Map<String, List<Use>> rootsByEntry,
         Map<String, Unit> unitsByRef,
@@ -518,8 +518,6 @@ final class OntologyUseTaskPlanner {
         ArrayNode technicalGaps,
         Set<String> verifiedPageUseRefs) {
       this.sourceKey = sourceKey;
-      this.input = input;
-      this.sourceMap = sourceMap;
       this.usesByRef = usesByRef;
       this.rootsByEntry = rootsByEntry;
       this.unitsByRef = unitsByRef;
@@ -528,17 +526,21 @@ final class OntologyUseTaskPlanner {
       this.links = links;
       this.selectionsByRef = selectionsByRef;
       this.literals = literals;
-      this.technicalGaps = technicalGaps;
+      List<GapMetadata> gapRows = new ArrayList<>();
+      for (JsonNode gap : technicalGaps) {
+        if (gap instanceof ObjectNode object) gapRows.add(new GapMetadata(object));
+      }
+      this.technicalGaps = List.copyOf(gapRows);
       this.verifiedPageUseRefs = Set.copyOf(verifiedPageUseRefs);
     }
 
     static Index from(OntologyEvidenceCorpus corpus, OntologyUseMaterials materials) {
-      ObjectNode input = materials.input();
-      ObjectNode sourceMap = materials.sourceMap();
+      ObjectNode input = materials.plannerInput();
+      ObjectNode sourceMap = materials.plannerSourceMap();
       if (!corpus.sourceKey().equals(text(sourceMap, "sourceKey"))) {
         throw new IllegalArgumentException("P02 source map basis does not match evidence corpus");
       }
-      Set<String> corpusEntries = new TreeSet<>(corpus.entries().keySet());
+      Set<String> corpusEntries = new TreeSet<>(corpus.entryIds());
       Map<String, String> useEntries = aliases(sourceMap, "uses", "alias", corpusEntries);
       Map<String, String> unitEntries = aliases(sourceMap, "sourceUnits", "alias", corpusEntries);
       Map<String, SourceLocator> sourceLocators = sourceLocators(sourceMap);
@@ -555,8 +557,6 @@ final class OntologyUseTaskPlanner {
       List<LiteralFact> literals = literals(sourceMap, bodies, units, uses, selections);
       return new Index(
           corpus.sourceKey(),
-          input,
-          sourceMap,
           uses,
           roots,
           units,
@@ -745,15 +745,15 @@ final class OntologyUseTaskPlanner {
       return result;
     }
 
-    ObjectNode sourceSet(SourceScope supplied) {
+    SourceSet sourceSet(SourceScope supplied) {
       return sourceSet(supplied, true);
     }
 
-    ObjectNode backendSourceSet(SourceScope supplied) {
+    SourceSet backendSourceSet(SourceScope supplied) {
       return sourceSet(supplied, false);
     }
 
-    private ObjectNode sourceSet(SourceScope supplied, boolean includeUseMembership) {
+    private SourceSet sourceSet(SourceScope supplied, boolean includeUseMembership) {
       SourceScope scope = supplied.withSourceKey(sourceKey);
       LinkedHashSet<String> included = new LinkedHashSet<>(scope.unitRefs());
       if (includeUseMembership) {
@@ -767,40 +767,74 @@ final class OntologyUseTaskPlanner {
       if (includeUseMembership) closeLinks(included);
       else closeBackendLinks(included);
       ObjectNode result = JSON.objectNode();
-      ArrayNode units = result.putArray("sourceUnits");
+      List<UseTaskManifest.NavigationRow> units = new ArrayList<>();
       for (String unitRef : included.stream().sorted().toList()) {
-        units.add(unitsByRef.get(unitRef).modelJson(scope.useRefs(), scope.selectionRefs()));
+        Unit unit = unitsByRef.get(unitRef);
+        UnitMembership membership =
+            new UnitMembership(
+                intersection(unit.useRefs(), scope.useRefs()),
+                intersection(unit.selectionRefs(), scope.selectionRefs()));
+        units.add(unitRows.computeIfAbsent(unit, ignored -> new LinkedHashMap<>())
+            .computeIfAbsent(membership, ignored -> sharedBodies.navigationRows.add(
+                unit.modelJson(scope.useRefs(), scope.selectionRefs()))));
       }
       TreeSet<String> bodyRefs = new TreeSet<>();
       for (String unitRef : included) bodyRefs.add(unitsByRef.get(unitRef).bodyRef());
-      ArrayNode bodies = result.putArray("bodies");
+      ArrayNode bodies = result.putArray("bodyRefs");
       for (String bodyRef : bodyRefs) {
         ObjectNode body = bodiesByRef.get(bodyRef);
         if (body == null) throw new IllegalArgumentException("source unit body is unavailable: " + bodyRef);
-        ObjectNode copy = bodies.addObject();
-        copy.put("bodyRef", bodyRef);
-        copy.put("language", text(body, "language"));
-        copy.put("text", textAllowEmpty(body, "text"));
+        sharedBodies.add(bodyRef, text(body, "language"), textAllowEmpty(body, "text"));
+        bodies.add(bodyRef);
       }
-      ArrayNode linkValues = result.putArray("necessaryLinks");
+      List<UseTaskManifest.NavigationRow> linkValues = new ArrayList<>();
       for (Link link : links) {
         if (included.contains(link.fromUnitRef()) && included.contains(link.toUnitRef())) {
-          linkValues.add(link.modelJson());
+          linkValues.add(linkRows.computeIfAbsent(
+              link, value -> sharedBodies.navigationRows.add(value.modelJson())));
         }
+      }
+      return new SourceSet(result, new UseTaskManifest.Navigation(units, linkValues));
+    }
+
+    private record UnitMembership(List<String> useRefs, List<String> selectionRefs) {}
+
+    ArrayNode gapsFor(SourceScope scope) {
+      ArrayNode result = JSON.arrayNode();
+      for (GapMetadata gap : technicalGaps) {
+        if (!intersects(gap.useRefs(), scope.useRefs())
+            && !intersects(gap.selectionRefs(), scope.selectionRefs())
+            && !intersects(gap.sourceUnitRefs(), scope.unitRefs())) continue;
+        result.add(copyGap(gap.row));
       }
       return result;
     }
 
-    ArrayNode gapsFor(SourceScope scope) {
-      ArrayNode result = JSON.arrayNode();
-      for (JsonNode gap : technicalGaps) {
-        if (!(gap instanceof ObjectNode object)) continue;
-        if (!intersects(textList(optionalArray(object, "useRefs")), scope.useRefs())
-            && !intersects(textList(optionalArray(object, "selectionRefs")), scope.selectionRefs())
-            && !intersects(textList(optionalArray(object, "sourceUnitRefs")), scope.unitRefs())) continue;
-        result.add(copyGap(object));
+    /** Lazily decode each field so skipped malformed fields retain their legacy behavior. */
+    private static final class GapMetadata {
+      private final ObjectNode row;
+      private List<String> useRefs;
+      private List<String> selectionRefs;
+      private List<String> sourceUnitRefs;
+
+      private GapMetadata(ObjectNode row) {
+        this.row = row;
       }
-      return result;
+
+      private List<String> useRefs() {
+        if (useRefs == null) useRefs = textList(optionalArray(row, "useRefs"));
+        return useRefs;
+      }
+
+      private List<String> selectionRefs() {
+        if (selectionRefs == null) selectionRefs = textList(optionalArray(row, "selectionRefs"));
+        return selectionRefs;
+      }
+
+      private List<String> sourceUnitRefs() {
+        if (sourceUnitRefs == null) sourceUnitRefs = textList(optionalArray(row, "sourceUnitRefs"));
+        return sourceUnitRefs;
+      }
     }
 
     private SourceSelectionPlan sourceSelectionPlan(Use selectionUse, Selection selection) {
@@ -1033,26 +1067,31 @@ final class OntologyUseTaskPlanner {
       List<Unit> units = unitRefs.stream().map(unitsByRef::get).sorted(Comparator.comparing(Unit::ref)).toList();
       Map<String, String> physical = new LinkedHashMap<>();
       List<ObjectNode> descriptors = new ArrayList<>();
+      Map<ObjectNode, String> sortKeys = new java.util.IdentityHashMap<>();
       for (Unit unit : units) {
         ObjectNode descriptor = JSON.objectNode();
         descriptor.put("role", unit.role());
         descriptor.put("technicalState", unit.technicalState());
         descriptor.put("physicalIdentity", unit.physicalIdentity());
-        descriptor.put("bodyFingerprint", UseTaskManifest.sha256(CODEC.encodeCanonical(bodiesByRef.get(unit.bodyRef()))));
+        descriptor.put("bodyFingerprint", bodyFingerprints.computeIfAbsent(
+            unit.bodyRef(), ref -> UseTaskManifest.sha256(CODEC.encodeCanonical(bodiesByRef.get(ref)))));
         String key = canonicalHash(descriptor);
+        sortKeys.put(descriptor, key);
         descriptors.add(descriptor);
         physical.put(unit.ref(), key);
       }
-      descriptors.sort(Comparator.comparing(OntologyUseTaskPlanner::canonicalHash));
+      descriptors.sort(Comparator.comparing(sortKeys::get));
       ObjectNode signature = JSON.objectNode();
       ArrayNode unitValues = signature.putArray("units");
       descriptors.forEach(unitValues::add);
       List<ObjectNode> linkValues = new ArrayList<>();
       for (Link link : links) {
         if (!unitRefs.contains(link.fromUnitRef()) || !unitRefs.contains(link.toUnitRef())) continue;
-        linkValues.add(normalizedLinkContext(link, physical));
+        ObjectNode value = normalizedLinkContext(link, physical);
+        sortKeys.put(value, canonicalHash(value));
+        linkValues.add(value);
       }
-      linkValues.sort(Comparator.comparing(OntologyUseTaskPlanner::canonicalHash));
+      linkValues.sort(Comparator.comparing(sortKeys::get));
       ArrayNode connections = signature.putArray("necessaryLinks");
       linkValues.forEach(connections::add);
       return UseTaskManifest.sha256(CODEC.encodeCanonical(signature));
@@ -1832,6 +1871,14 @@ final class OntologyUseTaskPlanner {
 
   private static boolean intersects(Collection<String> left, Collection<String> right) {
     if (left.isEmpty() || right.isEmpty()) return false;
+    Collection<String> smallerValues = left.size() <= right.size() ? left : right;
+    Collection<String> largerValues = left.size() <= right.size() ? right : left;
+    if (smallerValues.size() <= 4) {
+      for (String candidate : smallerValues)
+        for (String value : largerValues)
+          if (java.util.Objects.equals(candidate, value)) return true;
+      return false;
+    }
     Set<String> smaller = left.size() <= right.size() ? new LinkedHashSet<>(left) : new LinkedHashSet<>(right);
     Collection<String> larger = left.size() <= right.size() ? right : left;
     for (String value : larger) if (smaller.contains(value)) return true;

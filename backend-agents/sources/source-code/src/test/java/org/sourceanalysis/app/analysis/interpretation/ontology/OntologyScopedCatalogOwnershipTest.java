@@ -40,6 +40,59 @@ class OntologyScopedCatalogOwnershipTest {
   private static Kernel cached;
 
   @Test
+  void catalogLocalDirectoryDoesNotExpandUnselectedRecipesAndKeepsOwners() throws Exception {
+    Kernel kernel = kernel();
+    List<UseTaskManifest.Task> tasks = new ArrayList<>(kernel.manifest.tasks());
+    ObjectNode recipe = JSON.createObjectNode().put("kindVariant", "ROOT_USE")
+        .put("rootRole", "BACKEND_OPERATION").put("currentUseRef", "use:unselected");
+    ObjectNode source = recipe.putObject("sourceSet");
+    source.putArray("bodies").addObject().put("bodyRef", "body:unselected")
+        .put("language", "java").put("text", "class Neutral {}\n");
+    source.putArray("sourceUnits").addObject().put("unitRef", "unit:unselected");
+    source.putArray("necessaryLinks");
+    List<String> entries = List.of("entry:unselected"), uses = List.of("use:unselected");
+    String extraRef = UseTaskManifest.taskRefFor(kernel.manifest.sourceKey(), OntologyUseKind.LOCAL,
+        entries, uses, recipe);
+    tasks.add(new UseTaskManifest.Task(extraRef, OntologyUseKind.LOCAL, entries, uses, List.of(), recipe));
+    UseTaskManifest extended = new UseTaskManifest(kernel.manifest.sourceKey(),
+        kernel.manifest.materialFingerprint(), kernel.manifest.oldManifestFingerprint(), tasks,
+        Map.of(), Map.of());
+    Object originalInputs = kernel.catalogInputs();
+    Object extendedInputs = newCatalogInputs(kernel, kernel.rPublished, kernel.bPublished, extended);
+    OntologyRecordRef relation = kernel.sourceRelationRefs().get(0);
+    assertThat(ownerAvailable(kernel, originalInputs, kernel.rPublished, relation)).isTrue();
+    assertThat(ownerAvailable(kernel, extendedInputs, kernel.rPublished, relation)).isTrue();
+
+    Map<String, String> expected = new TreeMap<>();
+    for (UseTaskManifest.Task task : extended.tasks()) {
+      if (task.kind() == OntologyUseKind.LOCAL) {
+        String use = task.recipe().path("currentUseRef").asText();
+        assertThat(expected.put(use, task.taskRef())).isNull();
+      }
+    }
+    assertThat(expected.get("use:unselected")).isEqualTo(extraRef);
+    UseTaskManifest.Task unselected = extended.task(extraRef);
+    long before = taskExpansionCount(unselected);
+    Class<?> consumer = Class.forName(CONSUMER);
+    Method localDirectory = consumer.getDeclaredMethod("localTasksByUse", nested(consumer, "CatalogInputs"));
+    localDirectory.setAccessible(true);
+    @SuppressWarnings("unchecked")
+    Map<String, UseTaskManifest.Task> actual =
+        (Map<String, UseTaskManifest.Task>) localDirectory.invoke(null, extendedInputs);
+    Map<String, String> actualRefs = new TreeMap<>();
+    actual.forEach((use, task) -> actualRefs.put(use, task.taskRef()));
+    assertThat(actualRefs).isEqualTo(expected);
+    assertThat(taskExpansionCount(unselected)).isEqualTo(before);
+    assertThat(ownerAvailable(kernel, extendedInputs, kernel.rPublished, relation)).isTrue();
+  }
+
+  private static long taskExpansionCount(UseTaskManifest.Task task) throws Exception {
+    var field = UseTaskManifest.Task.class.getDeclaredField("recipeExpansions");
+    field.setAccessible(true);
+    return ((java.util.concurrent.atomic.AtomicLong) field.get(task)).get();
+  }
+
+  @Test
   void actualSourceAndBusinessBindingsUseEachConcreteOwner() throws Exception {
     Kernel kernel = kernel();
     assertThat(kernel.bindingKeys()).containsExactly("binding-1", "binding-2");
@@ -1199,6 +1252,12 @@ class OntologyScopedCatalogOwnershipTest {
   private static Object newCatalogInputs(
       Kernel kernel, OntologyUsePublishedOutcome rOutcome, OntologyUsePublishedOutcome bOutcome)
       throws Exception {
+    return newCatalogInputs(kernel, rOutcome, bOutcome, kernel.manifest);
+  }
+
+  private static Object newCatalogInputs(
+      Kernel kernel, OntologyUsePublishedOutcome rOutcome, OntologyUsePublishedOutcome bOutcome,
+      UseTaskManifest manifest) throws Exception {
     Class<?> consumer = Class.forName(CONSUMER);
     Class<?> inputsType = nested(consumer, "CatalogInputs");
     Class<?> outcomeType = nested(consumer, "Outcome");
@@ -1238,7 +1297,7 @@ class OntologyScopedCatalogOwnershipTest {
     inputsConstructor.setAccessible(true);
     return inputsConstructor.newInstance(
         null,
-        kernel.manifest,
+        manifest,
         outcomes,
         records,
         Map.of(),

@@ -724,6 +724,23 @@ class OntologyScopedBindingRequestTest {
         .hasMessageContaining("invalid scoped");
   }
 
+  static PreparedOntologyUseRequest bindingForDispatchGuard(boolean empty, ObjectNode identity) {
+    var reference = OntologyScopedRelationRequestTest.multipleConcreteDefinitionsCase();
+    var prepared = OntologyScopedRelationRequestTest.prepareScopedRelationUse(reference);
+    var binding = bindingTask(reference);
+    String comparison = bindingComparisonKey(reference, binding, prepared.packet().input());
+    ObjectNode raw = OntologyScopedReferenceValidationTest.sourceResponse(prepared);
+    if (empty) raw.at("/comparisons/" + pointerToken(comparison) + "/sourceMatches")
+        .fields().forEachRemaining(entry -> ((ObjectNode) entry.getValue()).put("matchesSelectedSource", "NO"));
+    var actual = sourceFixture(reference, raw);
+    var prerequisites = OntologyUsePrerequisites.withReferenceEndpointProofs(
+        bindingSnapshots(actual, binding), List.of(actual.outcome()));
+    return FACTORY.prepareScopedRelationUse(reference.manifest(), binding.taskRef(),
+        reference.fixture().corpus(), reference.fixture().materials(), prerequisites,
+        OntologyUseTaskPlannerTest.profile(), identity, sha256("binding-scope"),
+        sha256("binding-final-task-refs"), OntologyUseKind.BUSINESS_BINDING, BUSINESS_PROTOCOL);
+  }
+
   private static PreparedOntologyUseRequest prepareBinding(ReferenceFixture reference) {
     UseTaskManifest.Task binding = bindingTask(reference.reference());
     OntologyUsePrerequisites prerequisites =

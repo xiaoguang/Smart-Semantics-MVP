@@ -25,6 +25,28 @@ final class SourceAnalysisCliCommandResult {
 
   private SourceAnalysisCliCommandResult() {}
 
+  static String nativeReviewJson(String base, ObjectNode report) throws JsonProcessingException {
+    ObjectNode result = (ObjectNode) JSON.readTree(base);
+    result.put("stage", "ONTOLOGY_SECOND_READING").put("admission", "WITHHELD");
+    result.withObject("/scope").put("mode", "NATIVE_READING_SELECTED_DUTIES")
+        .put("requiredScopeCompleteMeaning", "THIS_READING_SCOPE_COMPLETION_NOT_SEMANTIC_ADMISSION");
+    ObjectNode current = result.putObject("nativeSecondReading");
+    ObjectNode counts = result.withObject("/counts");
+    if (report == null) current.put("state", "NOT_RECORDED");
+    else {
+      current.put("state", "RECORDED");
+      for (String field : List.of("modelStarts", "newModelStarts", "startAttempts", "unknownStarts"))
+        current.set(field, report.path(field).deepCopy());
+      counts.set("physicalStarts", report.path("modelStarts").deepCopy());
+      counts.set("newPhysicalStarts", report.path("newModelStarts").deepCopy());
+      counts.put("stageTasks", report.path("tasks").size());
+      if (report.path("dispositions").isArray()) current.set("dispositions",
+          org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.publicLiveDispositionSummary(
+              (ArrayNode) report.path("dispositions")));
+    }
+    return JSON.writeValueAsString(result);
+  }
+
   static String json(String operation, AnalysisRunRequest request, AnalysisRunReference run,
       AnalysisRunOutput output) throws JsonProcessingException {
     return json(operation, request, run, output, Set.of());

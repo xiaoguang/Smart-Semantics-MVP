@@ -1,16 +1,84 @@
 # 原文优先的正式输入合同
 
-本文件拥有 ontology-use-input-v1 的准备、选材和容量要求；当前实现与版本见[主设计](README.md)。历史私有v8与公共request-v8的L/C有限交付保持；后继私有v12已接scoped REFERENCE／BUSINESS_BINDING、准确多主体端点和共享预算的正式消费者，不能再描述为尚未接通。各阶段实际语义与容量仍由所属收据限定，历史740个L/C准备结果不作当前全系统结论。模型只读原文及必要连接，完整技术分析结构留在已有材料产物。旧input-v2／response-v5 reader不自动接收本合同；源码保真、选材充分和业务语义分别验收。
+## 当前输入职责：准确组织证据并驱动有限阅读
+
+程序依据真实冻结源码、用途、调用/实参/条件和来源组织材料；保留精细取证、连续阅读块、去重复和准确定位。模型从材料识别本体、关系及其约束、指标、维度、规则和它们声明作用的对象，可以读错、未知或没有结果。程序只做最简单JSON/字段基本类型、实际引用、来源/权限及预算保护，不预定业务对象、公式、角色或数量。
+
+第二轮只需实际首轮原答、本范围必要原文和已有意见；完整机器审计仍在程序侧。允许在既定预算内缩小单次证据、改善粒度/提示或多组织几次阅读，不因一次错答自动追加任务。新生成不执行旧固定量族、元数、阶段完整性、实体类别或特定诊断重核资格规则；旧格式仍按原冻结只读认证，不能把文档目标写成代码已移除。
+
+输入/提示/响应改变时准确形成新请求身份，保存实际原答和意见；旧原答、Schema、来源和摘要保持。后续实施须同时覆盖Assembler、RequestFactory、Runtime/Executor、Prerequisites/Validator、Publisher及checkpoint/artifact Reader；不另建业务修复框架。
+
+## 历史只读认证／既有首轮实现与待移除规则
+
+### 最小共同机制修复：保留已发现的全部不同问题
+
+以下记录清理前共同机制工作及实物，不构成本轮代码实施或新调用授权。追加最多22次的许可保留为上限，尚未启动；模型调用仅用于根因修复后的必要差异验证。旧32次研究结果、失败和原账本不改。
+
+新的零模型探针使用两份本次新原答与原正式JAR，保存于`.workspace/reading-responsibilities-controlled-trial-20261110/root-mechanism-minimal/probe-results.json`。两份原历史回答的验证报告均精确复现。采购的正常全检查只保留该关系的QUOTE_MISMATCH；单独执行同一真实端点检查得到BINDING_INVALID，说明不是“没有端点检查”，而是已有检查发现的问题被同记录首次invalid规则遮蔽。财务同一指标先验引文只报错引、先验引用只报不存在的量。这是跨类别的同一程序断点，不是业务ID规则。
+
+既有首轮整改在Validator及规则冻结接线中新增`ontology-use-validation-with-distinct-record-issues`，保留旧`ontology-use-validation-v2`及null规则原行为。新规则的invalid记录集合仍唯一；issues收集所有实际执行检查发现的不同问题，按完整Issue值去重并保留发现顺序。不得宣称发现所有语义错误。其中曾沿用公式元数及依赖等旧检查；元数及业务形状限制现列为待移除，新生成不再运行，真实引用与来源检查保留。
+
+RequestFactory、Runtime、FrozenSourceRouting、UseExecutionContext和PersistedExecutor共同支持精确规则值。新准备冻结新规则并形成新指纹；恢复／独立读取从旧冻结准确取原规则，不按当前默认重算。未知规则拒绝。模型输入、提示、Schema、原文和引用权限均不改变；旧原答不冒充新指纹下的调用。五文件及公开接口形状不新增，诊断数组已有表达能力。
+
+验收先用中性小夹具证明同记录的错引和不存在引用都能报告、重复问题不重复、正确兄弟与有效／隔离记录集合保持；再用上述真实原答对比旧／新规则。必须先观察反例失败再最小实施。旧配置／报告／指纹兼容另验；定向编译测试串行，不运行全仓、不启模型、不改运行状态。
+
+直接反例已完成RED→GREEN；完整诊断及下述归属交接合计73项直接检查通过，含共享配置准备、发布与新JVM读取的小夹具。相对本单元前冻结SHA，十个已有生产文件合计新增119行、删除24行，其他既有改动不计入。当前为正式target/classes定向编译验证，发布JAR仍为此前版本，尚未宣称完整生产交付。固定相同前置时，请求正文、提示、Schema与原规则逐值相同，规则进入新指纹；新首轮报告增加真实问题后，其前置诊断及后继指纹可能改变，不能混淆这两种比较。
+
+后续边界：二层已知问题生成与关闭主要支持引文修复，完整问题送达不等于权限与整记录复核已接通。当前目标不再为每种业务错答补齐该语义闭环；一般阅读意见可保存，来源、引用和实际传递问题按真实断点处理，不新增第三层或恢复全量历史树。
+
+#### 同一根因链的必要归属交接
+
+新报告复核暴露出Owner与Field混用：Validator在`invalidate(relation, ..., bindingPath, ...)`中知道准确关系owner，但只保存问题位置bindingPath。Handoff按问题位置与记录路径做前缀匹配，bindingPath在关系记录上层，不能找到该owner；另一方面子记录问题也可能被误挂给其父记录。不能为此猜业务归属或把问题指针改成更方便匹配的位置。
+
+新规则报告另存程序侧`recordDiagnosticOwners:[{diagnosticIndex,recordRef}]`，保留准确owner和真实问题位置；无准确owner的全局诊断仍无归属，不强配。old/null规则不写此字段。索引绑定去重后的诊断顺序，owner必须是同任务、确实存在且在本报告隔离目录内的正式记录；重复索引、越界、跨任务或未知记录拒绝。私有结果及正式source-map保留并由重开复验，不能外部自造已验证标记。
+
+Handoff消费此准确映射；有声明则只送该记录，不再向父记录前缀扩散；没有声明的旧报告沿旧读取规则，不改旧结果。映射不存在／无效不能回退猜配，仍明确隔离。程序归属索引不进入LLM：在现有Prerequisites.Snapshot拥有者处统一排除此纯机器侧字段，完整原报告在Store保留；published-reference证明比较使用同一投影。不能每个调用方另写一套删字段，也不能删除实际问题内容。
+
+为闭合这条直接断点，必要接点追加UseValidationReport、UseJobOutcome、UsePrerequisites、NativeReadingHandoff四个已有职责（总计十个生产文件，不另建模块）。先扩直接反例验证准确owner能跨保存重开交给二轮且正确兄弟保持，再实现。新诊断子形状由新冻结规则选择；旧报告形状严格保持，新私有Reader显式识别两个形状。正式发布和独立重开验证前不算生产通过。
+
+真实模块复验见本批`root-mechanism-minimal/probe-results-after-code.json`：采购绑定问题保留原位置`bindings/0`，准确owner为其下`relation`；财务缺量分别归于实际基础量和指标。两份旧原答的原验证报告精确重现，新规则下有效／隔离记录集合保持。采购程序报告4129→9238B、财务15627→43897B，包含新增问题和程序owner索引；owner索引不进入模型前置。此测量不是完整模型请求或生产性能结果，也不证明二轮已经纠正这些问题。
+
+#### 普通关系只选择一次端点，保留原引用方式
+
+实际同一采购原答的alias选择与完整typed引用矛盾。程序已有检查，但让模型维护两套地址本身仍是可消除的输出负担。已有SOURCE_UNITS／GROUPED能力同时捆绑单次端点选择、单元式引文及候选佐证，不能为修第一件事直接启用全部能力。真实组装模块探针中，启用整组会给本例未压缩输入增加192853B、Schema增加10707B，主要是新增引用目录；不是最终出站测量，不能直接外推token或识别率。
+
+薄改只分离端点表达：新语义能力`SELECTED_ENDPOINTS_WITH_QUOTES`使用原scoped输入、原候选状态、原引文结构及权限。模型只输出已发菜单的双方key及`FIRST_TO_SECOND`／`SECOND_TO_FIRST`；关系内不再重复填写`fromEntityRef`／`toEntityRef`。程序从准确私有端点目录解析方向，复用已有ReferenceResolution载体及下游typed引用，不按名称或业务表推断。新回答使用独立语义Schema身份，不能把这种raw冒充旧双地址回答；旧Schema、原答及冻结按原协议重开。
+
+生产接线先沿ReferenceReadingCapability、UseWireContract、RequestFactory、UseResponse、ResultValidator、UsePrerequisites核模型请求及解析，再沿Runtime／Executor／ExecutionContext核正常准备、冻结和执行。ArtifactReader、CheckpointReader及目录／派生消费者中现有v3判断逐处区分“程序解析端点”和“单元引文”，只改实际需要解析端点的接点，不扩大证据权限，不整体替换所有版本判断。提示只说明选择和方向，不预填任何业务选择。新写入绑定新协议、Schema及提示摘要；旧产物不能因当前默认切换而改变。
+
+独立读取补充门：新回答沿现有携带outputSchema的多态OUTCOME保存，不新增五文件字段；读取器不能仅凭已知URN接受它。既有ScopedProjectionVerifier须认证所属run及准确冻结；有界FrozenSourceRouting保留modelProtocol、validationPolicy两个小值，正常批次以二者区分新旧Schema。新语义回答没有该认证器、协议不对应、旧冻结或重算Schema不等时必须拒绝。程序端点解析与引用权限分开，不能把该分支接入专用于单元式引文的旧关系替换授权；新关系纠正仍须已有具名权限与独立核对。
+
+正式零模型纵切必须覆盖协议选择的全部拥有者：正常Runtime准备、Executor派发、Publisher重新认证都从同一ReferenceReadingCapability规则取得普通关系协议，不能从发布行布局或配置年代猜测。真实中性CLI反例先后定位到资源核验只认旧普通分支、Publisher把普通分支重算为旧双地址请求；两者属于本轮新能力接线缺口，不是新的模型错答根因。通过该最小正式门前，不派发真实业务调用；不靠放宽来源、指纹或请求比较通过。
+
+直接验收：同一两端选择不可能生成互相矛盾的第二套地址；非法key、错误固定场景和越权引用仍拒绝；反向关系、自环及不同角色保持。正文、用途、调用、前置及来源不变；不新增单元目录或正文读取。实际Factory出站与Schema须计量，新请求指纹必须改变。先用中性反例及真实材料的模块I/O验证，再在最小正式目标上做新Luna阅读和独立核对。此机制仅消除表示矛盾，不保证模型会选择正确业务对象，后者仍须独立业务核对。
+
+当前整记录重核探针也有明确边界：真实财务Luna已采用PATCH回填旧首轮后，引文仍被拒绝。原首轮前端正文包含19段物理保留区和NON_SOURCE_GAP，新PATCH引用同源原文件的完整连续范围；不得仅反转源编号就宣称已经重核。后续重核必须分别认证旧未改依据和本轮准确补文／引文，不能扩大旧出处权限，也不必重做源码采集。现阶段只有隔离探针，不是新增业务采用。
+
+2026-11-10已批准[对照先行实施计划](../../plans/reading-responsibilities-evidence-validation-implementation.md)。先冻结事实及四业务32次以内真实对照，不先展开整套二轮补救。该批准不恢复6819整批运行，也不重做源码采集。
+
+实际[有限对照](../../reviews/reading-responsibilities-controlled-trial-20261110.md)未满足推广门：10 READ＋10 CHECK新答，另6次环境失败计账未重发，完整两次重复未达。B采购漏答、财务悬空及库存同输入不同结果均保留；A和B都改善主单边界不能归因于B。邻接源编号不进入生产默认请求。已确定的引用问题与单次端点表示差额分别保留；计算业务规则不再列为程序保证正确的待修门，不以更清楚索引声称模型语义已改善。研究CHECK错误索要recordType/jsonPointer不属于真实首轮证据合同；代码引用实际使用category/path，确定性引用存在性由程序检查。
+
+首轮从一个具体用途及必要调用链识别局部对象、关系、属性、规则、量／公式，输出候选、明确未知、完整问题和出处。局部识别、引用核对、计算解释、业务绑定均属首轮；第二轮在此基础上核跨用途边界、联系与口径，定向纠正、独立核对、采用，不再恢复全部源码与历史。
+
+已核实首轮程序缺口：UseCheck.invalidate仅在invalid集合首次加入该记录时追加issue，错引先发生会遮住后续不存在量的引用。原93份回答中31份有本答不存在的实体／量引用；92份含错引检查不能据此算业务错误率，145条数量完整性诊断也须另核契约与业务语义。正式修改须新规则、新指纹，旧报告按旧规则保留；invalid记录与不同问题列表分开，不因同记录重复而吞错，正确兄弟保持。
+
+普通关系阅读同时填写别名／完整端点会发生互相矛盾；既有单次选择、程序解析能力应沿正常配置接入，旧冻结保留。程序消除地址矛盾不能替模型判断具体业务角色。邻接源编号仅是候选呈现：正文不变、索引来自准确sourceUnits，旧投影拒绝新增字段，因此先真实对照再决定迁入，不能修改旧映射迁就错引。
+
+完整程序台账留程序侧，模型只读必要用途、问题和出处。旧业务完整性约束及valueSummary阶段标签从新生成要求移除；保留实际原值、未知和来源，不为凑标签虚构阶段。当前阶段只证明机械断点及I/O可达性，尚未证明新Luna理解改善。
+
+本文件拥有证据准备、选材和容量职责；下文具体`ontology-use-input-v1`及后继版本保留各自历史合同，业务资格门不作为新目标。当前实现与版本见[主设计](README.md)。历史私有v8与公共request-v8的L/C有限交付保持；后继私有v12已接scoped REFERENCE／BUSINESS_BINDING、准确多主体端点和共享预算的正式消费者，不能再描述为尚未接通。各阶段实际语义与容量仍由所属收据限定，历史740个L/C准备结果不作当前全系统结论。模型只读原文及必要连接，完整技术分析结构留在已有材料产物。旧input-v2／response-v5 reader不自动接收本合同；源码保真、选材充分和业务语义分别验收。
 
 第二大层还必须交接准确原答、原审阅／采用范围、历史处置和来源，不能只传精简显示记录；数据及实际消费要求见[业务视图推导§三](business-view-derivation.md#三交接数据每个结论能找到原答状态与来源)。这些状态主要供程序核验，不要求把全部审计／原答树再次喂给模型。新一次补读仅装配本目标的必要材料、current与待修面向，实际出站只出现一次；不能用追加全库台账替代缺少的具体调用／异常依赖。
+
+**待实施的后继合同：**[模型证据与程序审计分离](model-evidence-and-memory-separation.md)将“完整前置/诊断原件保持”与“模型实际可见表示”分开。本文现行四kind仍把完整前置诊断放入input，Validator与Schema也消费该input；不能按新设计直接删旧字段。只有新规则完成发送、目录授权、校验、保存及独立重开后，才可用简洁投影替代出站中的机器台账。原件保持不变不意味着每个模型请求必须重复全文；状态的业务/证据边界不能随诊断文字一起消失。当前原全链暂停，不启用新表示。
 
 版本分支说明：本文scoped四kind的private config-v12仍按原合同读取；新的零阅读业务视图派生使用独立private config-v13／具名plan-v5，核完整历史输入及已审决定后发布producer-v7。v13不放宽v12／旧plan-v4的privateImport限制，也不重派原395职责。新material／response-v2的固定槽只发送目标面向、请求类别和来源角色，准确目标引用留私有source-map；完整历史状态用于程序核验而非重复作为模型阅读材料。具体闭合字段与成熟度见[业务视图推导](business-view-derivation.md)。
 
 ## 1. 输入、拥有者与输出
 
-新R请求在`task`明确登记`correctionPolicy=REPORT_ONLY`；新B登记`correctionPolicy=DEFERRED_TO_DIAGNOSTICS`且纠错提案数组为空，五量族、指标、状态和完整前置保持，与对应提示和动态Schema共同冻结；保留真实原文、完整前置和问题报告，不要求本次生成旧记录的完整replacement。缺字段的历史输入保持FULL_REVISION，策略未知则拒绝。修复发送不重跑已完成的12GB全局证据准备：实际已保存请求复核来源、任务和证据字节后，只更新明确记录的策略、提示、Schema与新请求指纹；尚未具备真实前置的B不得伪造回答。详细边界由[阅读补充](nonfatal-reading-continuation.md)拥有。
+历史有限续跑R请求在`task`明确登记`correctionPolicy=REPORT_ONLY`；新B登记`correctionPolicy=DEFERRED_TO_DIAGNOSTICS`且纠错提案数组为空；旧五量族、指标、状态和完整前置当时保持，与对应提示和动态Schema共同冻结；保留真实原文、完整前置和问题报告，不要求本次生成旧记录的完整replacement。缺字段的历史输入保持FULL_REVISION，策略未知则拒绝。修复发送不重跑已完成的12GB全局证据准备：实际已保存请求复核来源、任务和证据字节后，只更新明确记录的策略、提示、Schema与新请求指纹；尚未具备真实前置的B不得伪造回答。详细边界由[阅读补充](nonfatal-reading-continuation.md)拥有。
 
-非致命继续阅读已接入`OntologyUseRequestAssembler`、动态Schema与验证消费者，范围见[阅读补充](nonfatal-reading-continuation.md)：R/B可读取固定端点中真实存在、结构合法但尚未通过局部校验的具体CURRENT和准确来源观察，输入以`pendingReadingCandidates`登记原诊断；完整前置与`validReferenceCatalog`保持。不存在、歧义或GENERAL不自动选取；唯一CURRENT门仍是旧R/B的局限。阅读候选不是有效引用或正式接受，不能把这一有限接通写成全面多主体已实现。
+非致命继续阅读的既有Assembler、动态Schema及验证消费者以`pendingReadingCandidates`登记原诊断，原`validReferenceCatalog`保持。旧CURRENT/类别/诊断资格只供历史分派认证；新阅读按实际存在、来源、范围和权限组织原记录，不因GENERAL、多主体或旧业务校验失败而失去阅读资格，也不按名称猜选端点。可读不等于语义正确或正式接受，详见[阅读补充](nonfatal-reading-continuation.md)。
 
 输入必须明确绑定 Step05 publication、冻结源basis、Java索引、可选持久化索引及其准确版本、前端请求目录、有效排除配置。不猜文件形状，不从本机任意checkout补文，不由坏源运行自动触发重扫。
 
@@ -43,7 +111,7 @@
 5. 后端入口没有前端时形成 BACKEND_OPERATION LOCAL，保留“未观察到前端”的限制。unsupported来源独立记Gap，不伪造页面。
 6. 记录每个原前端阅读项到用途根的映射；遗漏、重复冲突、未处理页都保留。登记覆盖不代表源码语义全集。
 
-实验中的14个 PAGE_OPERATION 根、53项前端阅读、后台I54只是固定E116输入的实际数量；不得写死在算法或Schema里。每用途中保留局部明细和参与者，但主交接必须引用已识别具体主实体，不让“主表／明细／保存服务”占据业务主线。
+实验中的14个 PAGE_OPERATION 根、53项前端阅读、后台I54只是固定E116输入的实际数量；不得写死在算法或Schema里。每用途中保留局部明细和参与者，主交接采用模型实际识别及其条件；程序不强制主实体标签或业务名称，泛化可作为识别效果问题如实报告。
 
 #### 2.1.1 页面驱动的已存任务选区
 
@@ -170,11 +238,11 @@ SELECT／WHERE不算写；字段名同不证明值相同。算术SET、nested ch
 
 不以“框架类／工具／异常／缓存／Spring／MyBatis”整类删正文。注入壳可能机械，事务、校验、权限、默认、拒绝分支则可能有业务意义。压缩必须报告实际净收益；已有小构造正文不能宣称是主要减量源。不新建分析框架，不再把已移出的诊断换名重新发给模型。
 
-## 5. 四种实际模型包
+## 5. 四种已有模型包与当前证据组织
 
 **阅读边界：** 第一层默认`prepare`保留历史拼接表示；显式`prepareSourceAligned`才在物理删段处插入可见的非源码分隔，相邻保留段无分隔。Validator按既有CRLF归一化及原UTF-16坐标核对完整`contextBefore + quote + contextAfter`窗口：窗口必须处于同一物理连续保留块，分隔不可作为引文或消歧上下文；投影坐标和来源坐标均连续且bodyRef、path、SHA相同的多个段可构成一个块。无投影段的原文沿用既有规则。此检查只验证物理证据，不证明语义，也不追认旧答；显式模式的物理分块与完整引用窗口19+22项直接检查已通过，scoped LOCAL实际准备、指纹及v4保存纵切也已通过。该有限核验不证明全体来源充分或业务语义正确。版本及容量边界见[整改设计](../../plans/evidence-ontology-audit-remediation-design.md)。
 
-共同模型输入只有 task、bodyStore、sourceUnits、uses、necessaryLinks、technicalGaps 和该kind需要的字段。短ref不含宿主路径、hash、runId或Provider控制；源码内真实字符串原样保留。私有source map保存完整来源和精确span。
+已有四kind模型输入使用task、bodyStore、sourceUnits、uses、necessaryLinks、technicalGaps及其专属字段；下表记录旧精确形状，不能用其中固定端点/有效目录排除新阅读的实际原答。当前继续保留正文、必要连接及精确来源，业务字段按模型实际结果表达。短ref不含宿主路径、hash、runId或Provider控制；源码内真实字符串原样保留。私有source map保存完整来源和精确span。
 
 | kind | 专属输入 | 明确排除 |
 | --- | --- | --- |
@@ -183,13 +251,13 @@ SELECT／WHERE不算写；字段名同不证明值相同。算术SET、nested ch
 | COMPUTATION | 完整后端组、queryCandidates、methodCandidates、真实技术边及状态 | 业务实体、人工原量／累计量标签、验收目标SQL答案 |
 | BUSINESS_BINDING | 两方完整LOCAL、对应完整R、相关完整C及全部诊断；可用记录目录；本场景原文 | 仅摘要、隔离记录作为合法operand、另一个场景的关系或量 |
 
-LOCAL与BUSINESS_BINDING对实际注册的量阶段及摘要共用机械校验：阶段绑定与执行上下文一致，覆盖引用指向同任务、同量、同绑定和上下文的实际后续数组项（按整数序号）；摘要只引用同量实际阶段，COMPLETE须包含必要的DEFAULT／OVERRIDE且至少引用一个实际阶段。公式及记录依赖沿用现有规则，B的量比较等规则仍限于B。数组顺序和guard文字不证明控制流支配、真实覆盖、异步先后或完整算法；未知及条件guard仍未证。
+**历史只读认证／旧实现待移除：** LOCAL/B旧Validator曾共用阶段绑定、覆盖先后、COMPLETE必要DEFAULT/OVERRIDE、公式和量比较检查。这些不能当作最简单结构检查，现从新生成要求移除。新模型只保存实际计算/条件/阶段解释和引用，缺阶段或未知可保留；程序仍准确核实际地址和来源。数组顺序/guard文字不证明控制流或完整算法，本轮未改旧代码。
 
 候选方法/SQL目录从已保存身份、SQL结构及可解释词法线索产生。正文包含SUM等只代表LEXICAL_CANDIDATE；DIRECT_MAPPER必须有直接调用依据，INDIRECT_SERVICE保留中间调用，无法闭合为UNRESOLVED。实验的17查询／15方法不是正式固定数量，也不证明通用依赖闭包。
 
-两份LOCAL分别保留 task/category/record 地址。旧材料ref→本请求source ref，与旧结果record→priorRef是两张不同映射，不能按同名B1或E1拼接。完整原答包括错误项和诊断，仅有效记录进入本次可选目录。
+两份LOCAL分别保留 task/category/record 地址。旧材料ref→本请求source ref，与旧结果record→priorRef是两张不同映射，不能按同名B1或E1拼接。完整原答包括错误项和原诊断。旧可选目录曾仅纳valid记录；新阅读保留实际存在的未核记录及原状态，目录资格不代替来源/权限检查。
 
-**多主体待审目标，非当前v1字段：** 程序在既有固定用途／来源槽内保留各side的具体实体地址允许集，R在同一次请求中给出准确关联及证据，B只引用真实R关联的端点；不再用全用途只有一个CURRENT替代逐关系归属。原选择观察与候选类型的对应仍单独核对，不能改成比较来源和当前实体是否相同。L定义不重写、不按名称选端点、不新增全排列任务；Assembler、Wire、记录目录、Validator、P10、source-map及Reader需同版本迁移。旧门尚在，不能只改本段即称已支持；完整待审边界见[整改设计第4步](../../plans/evidence-ontology-audit-remediation-design.md)。
+**多主体历史目标及旧字段边界：** 原设计在固定用途/来源槽内登记各side实体地址，R提供关联而B消费该关联；新生成只要求这些引用实际存在、来源/权限准确，不要求具体类别或固定关系形状。不再用全用途只有一个CURRENT替代逐关系归属。原选择观察与候选类型的对应仍单独核对，不能改成比较来源和当前实体是否相同。L定义不重写、不按名称选端点、不新增全排列任务；Assembler、Wire、记录目录、Validator、P10、source-map及Reader需同版本迁移。旧冻结及实际多主体消费者按各自已有收据读取；文档清理不等于代码语义门已移除，原设计边界见[整改设计第4步](../../plans/evidence-ontology-audit-remediation-design.md)。
 
 **现有页面固定对的独立接线缺口：** Assembler已按recipe.leftUseRef／rightUseRef和EXACT_PAGE_PATH核具体PAGE_OPERATION用途，P10.expectedOwners的GENERAL_LINK分支却按entry另找BACKEND_OPERATION。两侧各一具体实体时也可能失配，不能全部解释成多CURRENT。待修目标是P10消费同一准确固定用途，旧无页面端点技术对才保留原backend回退；固定字段缺失、side或依赖错配不允许借回退绕过。此项与多主体新协议分开验收，尚未实施。
 
@@ -277,7 +345,7 @@ sourceSelection的inclusionReason只能是已有成员／已保存调用／声�
 
 首批正式迁移保留实验已验证的共享后端集合及其“调用闭合／补充候选”区别；不能为了变小悄删旧实验证据，再把旧成功结论当新输入验收。后续确定性缩小须有变更回执、字节差异及受影响断言复测。也不能把这一集合的359数目写成通用取材规则或认定它们每项对每个页面都有业务作用。
 
-完整请求冻结时，taskSourceSets必须与实际序列化bodyStore核对：少源、错用途、重复正文、补文只存未发送均拒绝。原文保真、必要依赖齐全、识别语义分别报告；这三项一起构成“证据重新组织已完成”的验收，不能只检查一份JSON可解析。
+完整请求冻结时，taskSourceSets必须与实际序列化bodyStore核对：少源、错用途、重复正文、补文只存未发送均拒绝。原文保真、实际已知依赖交接和识别效果分别报告。证据组织按真实映射及实际请求验收，模型识别可失败或未知；不能把JSON可解析当证据准确，也不能要求程序补救到语义全对才结束。
 
 ### 8.1 全量原材料守恒，不只核前端
 
@@ -294,6 +362,8 @@ originalInventory须覆盖该冻结输入的全部前端阅读项、后台核心
 定向Hydrator返回的新增Java、Mapper、XML材料是本次实际取材集合的一部分，须单列补齐身份和字节；原清单仍只登记原输入。原persistence为空不能跳过恢复出的新持久化材料。XML依赖、必需正文或归属未闭合时，准备状态必须反映对应缺口；一般提示不一律升级全局阻断，但未分类缺口不得默认READY。记录缺口的状态影响与受影响范围，后续任务只阻断真实依赖。
 
 ### 8.2 REFERENCE判别变体及定义对应输入
+
+**已有字段与旧合同只读认证：** 以下SOURCE_SELECTION/GENERAL_LINK及definitionPairs记录已有配方和消费者，不要求新模型用固定CURRENT或业务类别获得资格。
 
 SOURCE_SELECTION：task.kindVariant固定此值，含sourceScope、fixedComparisons（selectedSource对candidateCurrent）、currentContext、writeBindings及可空definitionPairs；禁止fixedLinkPairs。来源选择仍按原候选，不把definitionPairs等价判断当来源对应的替代。
 
@@ -313,7 +383,7 @@ GENERAL_LINK：task.kindVariant固定此值，只含fixedLinkPairs（pairKey→l
 P05的invalid-SHA路径（原2026-10-19记录；不将其当时待验状态替代当前代码）：PAGE_OPERATION没有实际通过的源定位器时，规划器仅在已有的精确作用域内接受`MISSING_REQUIRED_SOURCE`，或`SOURCE_SHA_MISMATCH`+
 `INVALID_SOURCE_SHA`这一对已产生的缺口/准备影响。它仍要精确匹配页面路径与SHA、entry、use及相关selection或source unit；该页不进入已核验页面集，因此不参与页面配对。当前`OntologyUseRequestAssembler`在局部请求准备时以`INVALID_SOURCE_SHA`阻断任务，实际请求工厂为`OntologyRequestFactory`，没有另一个`OntologyUseRequestFactory`类。其他缺口、畸形定位器或配置漂移仍失败关闭。
 
-definitionPairs仅容纳本任务固定双方LOCAL中待核对的不同具体CURRENT定义。当前程序只对businessName规范空白后字面完全相同者生成`EXACT_NAME_LITERAL_NOT_PROOF`候选；名称相同只是邀请核对，模型仍须独立判断业务同型，不自动建立同型决定。不把SOURCE观察直接与CURRENT列作同型，不扫描全部首轮，不另启全局合并调用。其它真实身份或共享实例线索不据本字段宣称已有自动候选生成能力。
+旧definitionPairs实际只容纳本任务固定双方LOCAL中不同具体CURRENT定义；该业务筛选不迁入新生成。既有程序只对businessName规范空白后字面完全相同者生成`EXACT_NAME_LITERAL_NOT_PROOF`候选；名称相同只是邀请核对，模型仍须独立判断业务同型，不自动建立同型决定。不把SOURCE观察直接与CURRENT列作同型，不扫描全部首轮，不另启全局合并调用。其它真实身份或共享实例线索不据本字段宣称已有自动候选生成能力。
 
 P10有限可达入口及其当前状态见[响应合同§12](source-first-response-contract.md#12-目录修订和展示的有限消费者设计)：当前`OntologyUseRequestAssembler.definitionPairs`已生成上述有限候选，写入本次R输入；entityCatalog及逐comparison/pair的固定owner、definitionPairs同时保存在程序侧source map。没有候选时为空对象；不因同名自动合并，不把prepared packet递归保存或重复发给模型。第一层P10已接受对应与第二层新SAME正式采用是不同消费者，后者仍未开放。
 
@@ -408,7 +478,7 @@ methodKey是索引生成的不透明身份，真实JDT常为`method:sha256`；�
 
 闭包有明确方向：可补当前用途所需的后端／共享函数依赖，不因所有页面连到同一后端而反向把其他CURRENT页面一起塞入LOCAL。不同SOURCE选择及其条件保留；歧义成员不转换为确定归属。材料指纹、sourceKey或真实前置任务集合不一致时在Schema／Provider前拒绝。直接存储反例还暴露一个材料充分性边界：部分合成夹具`p03Scoped`虽可生成SOURCE R候选，owner LOCAL的实际`selectionInventory`却为空，正确的空观察回答无法产出该R后续所需的选择观察；带真实页面→picker `DIRECT_CALL`物理成员的完整夹具才提供对应LOCAL输入。正式全范围准备须用现有材料差集和具名GAP逐项核对SOURCE候选所需的LOCAL观察是否确实进入实际请求，缺项只阻断受影响依赖并记录原因；这一夹具发现本身不证明历史395或客户材料存在同类缺口，也不授权新建全面闭包框架。
 
-前置必须恰来自manifest声明的实际依赖，不足、额外或重复均拒绝。LOCAL和独立COMPUTATION不带伪前置；REFERENCE／BUSINESS_BINDING发送完整实际回答与完整诊断，每份一次。可用记录目录只从实际快照`validReferences`产生，完整纠错目录仍包含不可用记录。旧R装配从各LOCAL实际回答中寻找唯一具体`role=CURRENT`记录；该记录有效，或在具有原诊断时作为`pendingReadingCandidates`明确供待核阅读。后者不加入有效引用目录。不存在、多个CURRENT、GENERAL或角色不符仍阻断对应场景，不能按名称猜选或回退通用单据；这一唯一端点限制仍待逐关系槽迁移。固定比较项把SOURCE观察和候选CURRENT分开，定义同型候选另列。
+前置按manifest实际依赖及准确来源取得，不造LOCAL/COMPUTATION成功或伪前置；同一原答只交一次。新阅读目录登记实际存在记录和原状态，不以旧`validReferences`业务资格删掉可读内容，完整诊断留程序侧、模型只见本目标必要意见。旧R的唯一`role=CURRENT`、类别与GENERAL排除以及`pendingReadingCandidates`规则属于历史只读认证／旧实现待移除；后继多主体已有有限消费者的事实保留，但新路径也不再强制其业务类别。地址缺失或歧义如实记录，不按名称猜选。
 
 C的查询、方法、callee目录从当前完整后端组及已有技术身份／SQL分析／有限词法线索产生，保留候选等级；不从历史模型答案、HTML目标或固定行业函数名补键。目录是有限阅读导航，不新增逐变量或每个控制位置的作答义务；无法证明分支全集时明示`NOT_VERIFIED`。
 
@@ -417,6 +487,8 @@ C的查询、方法、callee目录从当前完整后端组及已有技术身份�
 实际六份提示资源位于`src/main/resources/prompts/evidence-ontology/use-first-v1/`；文档说明职责和初版文本，运行时从资源读取，每次只装配共同段、当前kind段、输出段。资源变更必须同步版本／摘要及实际请求，不在运行时从Markdown生成提示。准备类不得递归进入input。请求指纹域为`ontology-use-request-fingerprint-v2`，覆盖完整manifest canonical SHA、实际task及recipe、实际input、有限task source map及其中与packet私有receipt相同的`preparationReceipt`、完整真实前置、三段资源、Schema、profile、executionIdentity及实际presented prompt；旧指纹保留为历史，不冒充改变后程序快照的复用。正文、组织信息、LOCAL前置、R/C前置、提示、Schema、Provider附加包装、完整可见UTF-8字节和入口UTF-16字符分别计量；各分项按真实JSON位置计算，不使用零占位掩盖开销。先完成完整请求，再同时应用profile限额、可见输入严格小于1,000,000字节和已知入口字符门；超限零调用，不截断或换模型。
 
 分项字节的准确含义：`taskPrerequisitesJsonUtf8Bytes`为实际前置数组完整canonical字节（含括号／逗号，字段不存在时0）；LOCAL与R/C快照桶各计实际快照对象，桶和不冒充完整数组。`modelOrganizationJsonUtf8Bytes`为inputJson实际字节扣除完整bodyStore数组和完整前置数组后的余数，保留字段名／对象标点等包装开销。`privateOrganizationReceiptUtf8Bytes`只量程序侧回执，不计入模型上下文；旧`organizationReceiptUtf8Bytes`若保留只能作为此私有值的别名。完整可见大小直接取实际presentedPrompt加Schema，不把这些分项重复相加；指纹也须覆盖实际presentedPrompt的Provider附加包装。
+
+**容量目标与实现差异：**上段“严格小于1,000,000字节”是设计目标，当前`OntologyRequestFactory.enforceUseCapacity`仅执行profile字节限额及1,048,576 UTF-16门，且按`>`比较。当前及已核历史profile均为10,000,000B；不是本轮新临时放大。284份实发中20份超过十进制1MB。不得把设计目标写成已经执行的保护；后继应先落实完整请求减量及预检，再显式绑定所选容量策略，不能只调小阈值制造更多阻断。字节、UTF-16与服务token窗口分别计量。
 
 
 旧Java材料的source可能只有path／range／text而没有文件SHA。已有同basis Reader可以核得实际文件身份，不能把缺旧SHA直接当作源码不存在或Mapper身份不符。准入必须核Reader实际文本、保存范围、catalog方法和类型所属；显式提供但不符的SHA仍拒绝。不解析不透明methodKey，也不按类名／路径后缀猜所属。此真实wire差异已由五入口原生重开暴露，单测须覆盖缺SHA及错误显式SHA两个分支。
@@ -517,3 +589,7 @@ manifest、source-map、raw日志与JVM内存分别属于程序侧来源／复�
 `OntologyUseMaterials.requireExactOriginalEntries`在同一材料实例内同步执行：null先拒绝，仅`lastVerifiedCorpus == corpus`命中；不同corpus即使sourceKey／内容相同也全核。逐entry原文及完整ID集合全部通过才登记一个transient引用，失败不污染前次成功；不复制更多正文，不持久化、不建全局缓存。Assembler仍每任务核basis、选中source/body/用途与真实前置，不能把这一局部证明扩展成“所有材料永不重核”。正式Context本来持有材料和corpus；其它调用者单独长期持有材料时的生命周期继续列有限边界。
 
 36项直接检查及真实339份冻结入口读取逐项摘要已通过，[本批交付](read-verification-thin-delivery-20261025.md)区分首层受影响读取、零任务refinement发布控制和scripted CLI。实发模型材料、任务清单、输出及原答没有因此改变；源文本选齐与语义正确仍另验。
+
+### 历史只读认证：首轮公式原始字段
+
+首轮旧formula的原始表达式分支是`LITERAL.expression`，而非`LITERAL.value`；`repair-with-source-expressions`及旧错误编码policy保持其准确版本。读取旧原答仍核真实Schema、源码定位和表达式，不改旧摘要。此事实不要求新模型使用该公式树或程序验证元数/量义，也不授权继续扩展操作数纠正机制。

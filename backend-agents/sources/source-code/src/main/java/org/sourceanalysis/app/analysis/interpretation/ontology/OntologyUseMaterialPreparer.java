@@ -32,6 +32,7 @@ import org.w3c.dom.Element;
  */
 final class OntologyUseMaterialPreparer {
   private static final ObjectMapper JSON = new ObjectMapper();
+  private static final CanonicalJsonCodec CANONICAL = new CanonicalJsonCodec();
   private static final Set<String> PROVENANCE_FIELDS =
       Set.of(
           "entryId",
@@ -101,24 +102,28 @@ final class OntologyUseMaterialPreparer {
   private OntologyUseMaterials prepare(OntologyEvidenceCorpus corpus, boolean sourceAligned, boolean nestedRequests) {
     Objects.requireNonNull(corpus, "corpus");
     State state = new State(corpus, frontendSyntaxTool, sourceAligned, nestedRequests);
-    List<Map.Entry<String, JsonNode>> sourceEntries = new ArrayList<>(corpus.entries().entrySet());
-    sourceEntries.sort(Map.Entry.comparingByKey());
-    for (Map.Entry<String, JsonNode> sourceEntry : sourceEntries) {
-      String entryId = sourceEntry.getKey();
-      JsonNode original = sourceEntry.getValue();
+    List<String> entryIds = new ArrayList<>(corpus.entryIds());
+    entryIds.sort(String::compareTo);
+    OntologyEvidenceHydrator.DirectoryIndex hydrationIndex = null;
+    for (String entryId : entryIds) {
+      JsonNode original = corpus.entryForPreparation(entryId);
       state.beginEntry(entryId);
       try {
         state.recordOriginalEntry(entryId, original);
         JsonNode materialEntry = original;
         List<OntologyEvidenceHydrator.Gap> hydrationGaps = List.of();
         if (state.support != null) {
-          OntologyEvidenceHydrator.Result hydrated = hydrator.hydrate(original, state.support);
+          if (hydrationIndex == null && original.path("java").isObject()) {
+            hydrationIndex = OntologyEvidenceHydrator.buildIndex(state.support);
+          }
+          OntologyEvidenceHydrator.Result hydrated = hydrator.hydrate(original, state.support, hydrationIndex);
           materialEntry = hydrated.entry();
           hydrationGaps = hydrated.gaps();
           state.recordHydrationDiagnostics(entryId, hydrationGaps);
         }
         prepareEntry(state, entryId, original, materialEntry);
         state.compactHydrationState(entryId, hydrationGaps);
+        if (state.entryBytes != null) state.releaseEntryTrees(entryId);
       } finally {
         state.endEntry(entryId);
       }
@@ -126,14 +131,46 @@ final class OntologyUseMaterialPreparer {
     prepareExplicitDependencies(state);
     state.projectFrontendBodies();
     state.finish();
-    return new OntologyUseMaterials(
-        corpus.sourceKey(), state.input, state.receipt, state.sourceMap);
+    return state.entryBytes == null
+        ? OntologyUseMaterials.fromCompletedPreparation(
+            corpus.sourceKey(), state.input, state.receipt, state.sourceMap)
+        : OntologyUseMaterials.fromCompletedPreparation(
+            corpus.sourceKey(), state.input, state.receipt, state.sourceMap,
+            state.entryBytes, state.originalEntryIds);
+  }
+
+  /** Counts the existing canonical representation without retaining its encoded byte array. */
+  static long canonicalByteCount(JsonNode value) {
+    ByteCountSink sink = new ByteCountSink();
+    try {
+      CANONICAL.writeCanonical(value, sink);
+    } catch (java.io.IOException unavailable) {
+      throw new IllegalStateException("canonical material size unavailable", unavailable);
+    }
+    return sink.size;
+  }
+
+  private static final class ByteCountSink extends java.io.OutputStream {
+    private long size;
+
+    @Override
+    public void write(int value) {
+      size = Math.addExact(size, 1);
+    }
+
+    @Override
+    public void write(byte[] value, int offset, int length) {
+      Objects.checkFromIndexSize(offset, length, value.length);
+      size = Math.addExact(size, length);
+    }
   }
 
   private void prepareEntry(
       State state, String entryId, JsonNode original, JsonNode materialEntry) {
     Entry entry = new Entry(entryId);
-    entry.nestedRequests = state.nestedRequests && EntryEvidenceContract.hasFrontendRequestContext(text(original, "schemaVersion"));
+    entry.nestedRequests = state.nestedRequests && (EntryEvidenceContract.hasFrontendRequestContext(text(original, "schemaVersion"))
+        || OntologyMaterialAdapter.SAVED_FRONTEND_ENTRY_SCHEMA.equals(text(original, "schemaVersion")));
+    entry.savedPageRequestMembership = OntologyMaterialAdapter.SAVED_FRONTEND_ENTRY_SCHEMA.equals(text(original, "schemaVersion"));
     state.entries.put(entryId, entry);
     JsonNode originalFrontend = original.path("frontend");
     JsonNode materialFrontend = materialEntry.path("frontend");
@@ -489,10 +526,14 @@ final class OntologyUseMaterialPreparer {
       if (entry.nestedRequests) {
         List<Request> requests = entry.requestRecords.stream()
             .filter(request -> request.requestId().equals(requestId.textValue())).toList();
+        // A legacy page context includes requests served by other entries. Only its explicit
+        // local members contribute reading roots; it never gains exact instance ownership.
+        if (entry.savedPageRequestMembership && requests.isEmpty()) continue;
         if (requests.size() != 1
             || !text(requests.get(0).source(), "pagePath").equals(text(context.source, "pagePath"))
             || !text(requests.get(0).source(), "sourceSha256").equals(text(context.source, "sourceSha256"))
-            || !text(requests.get(0).source(), "instanceKey").equals(text(context.source, "instanceKey"))) {
+            || (!entry.savedPageRequestMembership
+                && !text(requests.get(0).source(), "instanceKey").equals(text(context.source, "instanceKey")))) {
           state.preparationGap("REQUEST_PAGE_IDENTITY_MISMATCH", context.contextId,
               "The saved request and page context do not identify the same page instance.");
           context.conflictingOwnership = true;
@@ -514,7 +555,8 @@ final class OntologyUseMaterialPreparer {
     for (Inventory inventory : context.inventories)
       for (String root : context.rootUses) {
         inventory.target(root);
-        state.membership(inventory, List.of(root), List.of(), "REQUEST_ID_MEMBERSHIP");
+        state.membership(inventory, List.of(root), List.of(), entry.savedPageRequestMembership
+            ? "SAVED_PAGE_REQUEST_MEMBERSHIP" : "REQUEST_ID_MEMBERSHIP");
       }
 
     for (JsonNode sourceUnit : context.source.path("sourceUnits")) {
@@ -1533,6 +1575,7 @@ final class OntologyUseMaterialPreparer {
   private static final class Entry {
     final String entryId;
     boolean nestedRequests;
+    boolean savedPageRequestMembership;
     final List<String> rootUses = new ArrayList<>();
     final Map<String, SourceUnit> frontendById = new LinkedHashMap<>();
     final Map<String, List<SourceUnit>> frontendByPhysical = new LinkedHashMap<>();
@@ -1698,6 +1741,8 @@ final class OntologyUseMaterialPreparer {
   private static final class State {
     private static final String SOURCE_GAP_SEPARATOR = "\n[[NON_SOURCE_GAP]]\n";
     final OntologyEvidenceCorpus corpus;
+    final OntologyEvidenceCorpus.EntryBytes entryBytes;
+    final List<String> originalEntryIds = new ArrayList<>();
     final OntologySourceSupport support;
     final NodeFrontendSyntaxTool frontendSyntaxTool;
     final boolean sourceAligned;
@@ -1777,14 +1822,45 @@ final class OntologyUseMaterialPreparer {
         NodeFrontendSyntaxTool frontendSyntaxTool,
         boolean sourceAligned, boolean nestedRequests) {
       this.corpus = corpus;
+      this.entryBytes = corpus.entryBytes();
       this.support = corpus.sourceSupport().orElse(null);
       this.frontendSyntaxTool = frontendSyntaxTool;
       this.sourceAligned = sourceAligned;
       this.nestedRequests = nestedRequests;
       sourceMap.put("sourceKey", corpus.sourceKey());
+      JsonNode savedFrontend = corpus.provenance().path("savedFrontendProjection");
+      if (savedFrontend.isObject()) {
+        ObjectNode origin = sourceMap.putObject("savedFrontendEvidence")
+            .put("schemaVersion", "ontology-saved-frontend-source-binding")
+            .put("projectionSha256", org.sourceanalysis.app.analysis.knowledge.OntologyPublicationSupport.sha256Hex(new org.sourceanalysis.app.artifact.CanonicalJsonCodec().encodeCanonical(savedFrontend).copyToByteArray()));
+        for (String field : List.of("materialModule", "frontendModule", "coverageArtifact", "frontendArtifact"))
+          origin.set(field, savedFrontend.path(field).deepCopy());
+      }
       receipt.put("sourceKey", corpus.sourceKey());
+      recordDiscoveryNotices(corpus.provenance());
       if (sourceAligned) receipt.put("frontendProjectionMode", "SOURCE_ALIGNED");
       if (support == null || !support.sources().repositoryCompletionEligible()) partial = true;
+    }
+
+    private void recordDiscoveryNotices(ObjectNode provenance) {
+      JsonNode header = provenance.path("entryDirectory").path("header");
+      if (!header.has("frontendDiagnostics")) return; // Older material did not record this coverage.
+      JsonNode diagnostics = header.path("frontendDiagnostics");
+      if (!diagnostics.isArray()) throw new IllegalArgumentException("frontend discovery diagnostics are invalid");
+      receipt.put("technicalDiscoveryScopeState", header.path("frontendStatus").asText("UNRECORDED"));
+      ArrayNode notices = receipt.putArray("technicalDiscoveryNotices");
+      Set<String> seen = new LinkedHashSet<>();
+      for (JsonNode diagnostic : diagnostics) {
+        if (!diagnostic.isObject() || diagnostic.path("code").asText().isBlank()
+            || diagnostic.path("sourcePath").asText().isBlank()
+            || !diagnostic.path("sourceSha256").asText().matches("[0-9a-f]{64}"))
+          throw new IllegalArgumentException("frontend discovery diagnostic identity is invalid");
+        ObjectNode notice = ((ObjectNode) diagnostic).deepCopy();
+        ObjectNode origin = notice.putObject("origin");
+        if (header.hasNonNull("frontendPublication")) origin.set("frontendPublication", header.get("frontendPublication").deepCopy());
+        if (provenance.has("step05Reference")) origin.set("step05Reference", provenance.get("step05Reference").deepCopy());
+        if (seen.add(notice.toString())) notices.add(notice);
+      }
     }
 
     void beginEntry(String entryId) {
@@ -1802,7 +1878,21 @@ final class OntologyUseMaterialPreparer {
     }
 
     void recordOriginalEntry(String entryId, JsonNode source) {
-      originalEntries.addObject().put("entryId", entryId).set("originalEvidence", source.deepCopy());
+      if (entryBytes == null) {
+        // Tree-backed corpus entries are borrowed read-only from their private owner.
+        originalEntries.addObject().put("entryId", entryId).set("originalEvidence", source);
+      } else {
+        originalEntryIds.add(entryId);
+      }
+    }
+
+    void releaseEntryTrees(String entryId) {
+      Entry entry = entries.get(entryId);
+      if (entry != null) {
+        entry.contexts.clear();
+        entry.requestRecords.clear();
+        entry.javaMethodsByKey.clear();
+      }
     }
 
     void recordHydrationDiagnostics(String entryId, List<OntologyEvidenceHydrator.Gap> diagnostics) {
@@ -2630,7 +2720,7 @@ final class OntologyUseMaterialPreparer {
           .put("metadataBytes", organizationMetadataBytes())
           .put("movedOutBytes", movedBytes)
           .put("layoutSavingsBytes", layoutSavingsBytes)
-          .put("modelInputBytes", new CanonicalJsonCodec().encodeCanonical(input).size());
+          .put("modelInputBytes", Math.toIntExact(canonicalByteCount(input)));
       fidelityChecks
           .addObject()
           .put("name", "BODY_STORE_SOURCE_UNIT_CLOSURE")
@@ -2659,9 +2749,11 @@ final class OntologyUseMaterialPreparer {
     }
 
     private long organizationMetadataBytes() {
-      ObjectNode organization = input.deepCopy();
-      organization.remove("bodyStore");
-      return new CanonicalJsonCodec().encodeCanonical(organization).size();
+      ObjectNode organization = JSON.createObjectNode();
+      input.fields().forEachRemaining(field -> {
+        if (!field.getKey().equals("bodyStore")) organization.set(field.getKey(), field.getValue());
+      });
+      return canonicalByteCount(organization);
     }
 
     private boolean everyUnitHasBody() {

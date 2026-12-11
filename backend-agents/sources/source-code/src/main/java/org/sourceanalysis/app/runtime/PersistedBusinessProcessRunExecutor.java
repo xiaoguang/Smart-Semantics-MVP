@@ -29,6 +29,7 @@ public final class PersistedBusinessProcessRunExecutor {
   private final ModelJobExecutionConfiguration modelJobs;
   private final ProcessDiscoveryProfile profile;
   private final boolean semanticPublication;
+  private final boolean boundedProcessReading;
 
   public PersistedBusinessProcessRunExecutor(
       CanonicalModuleArtifactStore artifacts,
@@ -41,6 +42,7 @@ public final class PersistedBusinessProcessRunExecutor {
     this.modelJobs = Objects.requireNonNull(modelJobs, "model job execution configuration");
     this.profile = Objects.requireNonNull(profile, "process discovery profile");
     this.semanticPublication = false;
+    this.boundedProcessReading = false;
   }
 
   /** Enables persisted Step05 material reopen while retaining one module store. */
@@ -57,6 +59,7 @@ public final class PersistedBusinessProcessRunExecutor {
     this.modelJobs = Objects.requireNonNull(modelJobs, "model job execution configuration");
     this.profile = Objects.requireNonNull(profile, "process discovery profile");
     this.semanticPublication = false;
+    this.boundedProcessReading = false;
   }
 
   public PersistedBusinessProcessRunExecutor(
@@ -72,6 +75,7 @@ public final class PersistedBusinessProcessRunExecutor {
     this.modelJobs = Objects.requireNonNull(modelJobs, "model job execution configuration");
     this.profile = Objects.requireNonNull(profile, "process discovery profile");
     this.semanticPublication = false;
+    this.boundedProcessReading = false;
   }
 
   /** Separates historical module/analysis-step inputs from current Step07 output controls. */
@@ -90,9 +94,11 @@ public final class PersistedBusinessProcessRunExecutor {
     this.modelJobs = Objects.requireNonNull(modelJobs, "model job execution configuration");
     this.profile = Objects.requireNonNull(profile, "process discovery profile");
     this.semanticPublication = false;
+    this.boundedProcessReading = false;
   }
 
-  private PersistedBusinessProcessRunExecutor(PersistedBusinessProcessRunExecutor source, boolean semanticPublication) {
+  private PersistedBusinessProcessRunExecutor(PersistedBusinessProcessRunExecutor source,
+      boolean semanticPublication, boolean boundedProcessReading) {
     this.inputArtifacts = source.inputArtifacts;
     this.inputStepArtifacts = source.inputStepArtifacts;
     this.outputArtifacts = source.outputArtifacts;
@@ -100,10 +106,15 @@ public final class PersistedBusinessProcessRunExecutor {
     this.modelJobs = source.modelJobs;
     this.profile = source.profile;
     this.semanticPublication = semanticPublication;
+    this.boundedProcessReading = boundedProcessReading;
   }
 
   public PersistedBusinessProcessRunExecutor withSemanticPublication(boolean enabled) {
-    return new PersistedBusinessProcessRunExecutor(this, enabled);
+    return new PersistedBusinessProcessRunExecutor(this, enabled, boundedProcessReading);
+  }
+
+  public PersistedBusinessProcessRunExecutor withBoundedProcessReading(boolean enabled) {
+    return new PersistedBusinessProcessRunExecutor(this, semanticPublication, enabled);
   }
 
   /** Discovers and publishes one repository process catalog without source or Activity work. */
@@ -146,6 +157,17 @@ public final class PersistedBusinessProcessRunExecutor {
 
   /** Executes the already frozen process-reading request for this exact model batch. */
   public BusinessProcessWorkflowResult execute(ProcessDiscoveryRequest request) {
+    verifyRequest(request);
+    return executePrepared(request);
+  }
+
+  /** Reopens the same inputs as execution without starting the Provider or publishing. */
+  public DefaultBusinessProcessDiscovery.ProcessCapacityPreparation prepareCapacity(ProcessDiscoveryRequest request) {
+    verifyRequest(request);
+    return discoverer().prepareCapacity(request);
+  }
+
+  private void verifyRequest(ProcessDiscoveryRequest request) {
     Objects.requireNonNull(request, "process discovery request");
     requireModelBatch(request.outputRunId());
     if (request.usesCodeReadingMaterials()) {
@@ -159,12 +181,15 @@ public final class PersistedBusinessProcessRunExecutor {
         throw new IllegalArgumentException("BUSINESS_PROCESS_STEP05_MATERIAL_MISMATCH");
       }
     }
-    return executePrepared(request);
+  }
+
+  private DefaultBusinessProcessDiscovery discoverer() {
+    var discoverer = DefaultBusinessProcessDiscovery.forExecution(modelJobs);
+    return boundedProcessReading ? discoverer.withBoundedProcessReading() : discoverer;
   }
 
   private BusinessProcessWorkflowResult executePrepared(ProcessDiscoveryRequest request) {
-    ProcessDiscoveryResult discovery =
-        DefaultBusinessProcessDiscovery.forExecution(modelJobs).discover(request);
+    ProcessDiscoveryResult discovery = discoverer().discover(request);
     CanonicalBusinessProcessPublisher publisher = publisher(request.usesCodeReadingMaterials())
         .withSemanticPublication(semanticPublication);
     var publication = publisher.publish(discovery);

@@ -143,6 +143,27 @@ public final class OntologySourceSupport {
     this.persistence = persistence;
     this.texts = Map.copyOf(decoded);
     this.documents = Map.copyOf(byPath);
+    this.frontendDependencies = validatedDependencies(frontendDependencies);
+    this.savedCallFacts = savedCallFacts;
+  }
+
+  /** Derives only from this class's already-authenticated immutable source owner. */
+  private OntologySourceSupport(
+      OntologySourceSupport original,
+      List<FrontendDependency> frontendDependencies,
+      Map<String, List<SavedCallFact>> savedCallFacts) {
+    this.basis = original.basis;
+    this.catalog = original.catalog;
+    this.sources = original.sources;
+    this.persistence = original.persistence;
+    this.texts = original.texts;
+    this.documents = original.documents;
+    this.frontendDependencies = validatedDependencies(frontendDependencies);
+    this.savedCallFacts = savedCallFacts;
+  }
+
+  private static List<FrontendDependency> validatedDependencies(
+      List<FrontendDependency> frontendDependencies) {
     Objects.requireNonNull(frontendDependencies, "frontendDependencies");
     LinkedHashSet<String> dependencyIdentities = new LinkedHashSet<>();
     for (FrontendDependency dependency : frontendDependencies) {
@@ -160,8 +181,7 @@ public final class OntologySourceSupport {
       if (!dependencyIdentities.add(identity))
         throw new IllegalArgumentException("frontend dependency identities must be unique");
     }
-    this.frontendDependencies = List.copyOf(frontendDependencies);
-    this.savedCallFacts = savedCallFacts;
+    return List.copyOf(frontendDependencies);
   }
 
   /** Projects only saved, nonempty argument facts for their exact owning entry. */
@@ -188,14 +208,12 @@ public final class OntologySourceSupport {
           }
           if (!facts.isEmpty()) projected.put(entryId, List.copyOf(facts));
         });
-    return new OntologySourceSupport(
-        basis, catalog, sources, persistence, frontendDependencies, Map.copyOf(projected));
+    return new OntologySourceSupport(this, frontendDependencies, Map.copyOf(projected));
   }
 
   /** Replaces frontend dependencies while retaining the saved physical facts. */
   public OntologySourceSupport withFrontendDependencies(List<FrontendDependency> dependencies) {
-    return new OntologySourceSupport(
-        basis, catalog, sources, persistence, dependencies, savedCallFacts);
+    return new OntologySourceSupport(this, dependencies, savedCallFacts);
   }
 
   List<SavedCallFact> savedCallFacts(String entryId) {

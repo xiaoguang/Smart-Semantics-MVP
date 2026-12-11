@@ -35,11 +35,15 @@ import org.sourceanalysis.app.artifact.ModuleReceiptId;
 import org.sourceanalysis.app.artifact.Sha256Digest;
 
 /**
- * Reads selected native v4 outcomes without reopening their manifest or unselected answer trees.
+ * Reads selected native v4 outcomes and source-selection semantic v3 results without reopening
+ * their manifest or unselected answer trees. The latter requires the exact authenticated
+ * source-selection producer, policy, and complete receipt inventory.
  * Each payload has two verified visits: two complete hash passes plus two streamed passes. This
  * authenticates saved publication values, not business meaning or the caller's source basis.
  * Unselected rows retain identity/version checks; only selected outcome/map subvalue hashes are
- * recomputed. Resource caps are 8 MiB per selected row and 64 MiB total; neither truncates content.
+ * recomputed. Selected v3 reference resolutions and input fingerprints are also recomputed;
+ * unselected semantic resolutions are not independently verified here. Resource caps are 8 MiB
+ * per selected row and 64 MiB total; neither truncates content.
  * Unselected native failure rows may retain null map/hash placeholders. Pair result/map declared
  * hashes and null membership agree for every task; required selected maps remain non-null.
  */
@@ -50,6 +54,7 @@ public final class OntologySelectedCanonicalOutcomeReader {
   private static final int ROW_LIMIT = 8 * 1024 * 1024;
   private static final long TOTAL_LIMIT = 64L * 1024 * 1024;
   private static final String RESULT_SCHEMA = "ontology-use-round-result-v2";
+  private static final String RESOLVED_RESULT_SCHEMA = "ontology-use-round-result-v3";
   private static final String LOCAL_TYPE = "FLOW_INTERPRETATION_ONTOLOGY_SINGLE_RESULTS";
   private static final String LOCAL_FILE = "ontology-single-results.jsonl";
   private static final String PAIR_FILE = "ontology-pair-results.jsonl";
@@ -66,6 +71,10 @@ public final class OntologySelectedCanonicalOutcomeReader {
           "recordKind",
           "schemaVersion",
           "sourceMapSha256");
+  private static final Set<String> RESOLVED_PAIR_OUTCOME_FIELDS =
+      Set.of("artifactType", "outcome", "outcomeSha256", "outcomeWireVersion", "recordKind",
+          "schemaVersion", "sourceMapSha256", "programResolution", "programResolutionSha256",
+          "actualInputFingerprint");
   private static final Set<String> MAP_FIELDS =
       Set.of(
           "artifactType", "recordKind", "schemaVersion", "taskRef", "sourceMap", "sourceMapSha256");
@@ -164,6 +173,19 @@ public final class OntologySelectedCanonicalOutcomeReader {
       Set<String> taskRefs,
       String expectedSourceKey,
       String expectedScopeReceipt) {
+    return openSelected(store, checkpoint, taskRefs, expectedSourceKey, expectedScopeReceipt, false);
+  }
+
+  /** Native orchestration preserves authenticated no-answer dispositions; they grant no source or semantic authority. */
+  public static VerifiedSelection openWithFailedDispositions(CanonicalModuleArtifactStore store,
+      ModulePublicationReference checkpoint, Set<String> taskRefs, String expectedSourceKey,
+      String expectedScopeReceipt) {
+    return openSelected(store, checkpoint, taskRefs, expectedSourceKey, expectedScopeReceipt, true);
+  }
+
+  private static VerifiedSelection openSelected(CanonicalModuleArtifactStore store,
+      ModulePublicationReference checkpoint, Set<String> taskRefs, String expectedSourceKey,
+      String expectedScopeReceipt, boolean includeFailedDispositions) {
     if (store == null
         || checkpoint == null
         || taskRefs == null
@@ -188,12 +210,19 @@ public final class OntologySelectedCanonicalOutcomeReader {
                     expectedSourceKey,
                     expectedScopeReceipt,
                     local,
-                    MAP_FILE.equals(descriptor.fileName())));
+                    MAP_FILE.equals(descriptor.fileName()), includeFailedDispositions));
     requireReceipt(indexed.receipt(), checkpoint, local);
     Map<String, Index> indexes = new LinkedHashMap<>();
     for (var v : indexed.payloads())
       if (indexes.put(v.descriptor().fileName(), v.value()) != null) throw invalid();
     if (!indexes.keySet().equals(selectedFiles)) throw invalid();
+    if (!local) {
+      boolean sourceSelection = OntologyCheckpointReader.isSourceSelectionReceipt(indexed.receipt());
+      boolean affected = "v9".equals(indexed.receipt().moduleVersion())
+          || sourceSelection;
+      requireCatalogPolicy(indexes.get(resultFile), affected, sourceSelection);
+      requireCatalogPolicy(indexes.get(MAP_FILE), affected, sourceSelection);
+    }
     long retained =
         indexes.values().stream()
             .flatMap(i -> i.rows().values().stream())
@@ -219,17 +248,19 @@ public final class OntologySelectedCanonicalOutcomeReader {
       if (values.put(v.descriptor().fileName(), v.value()) != null) throw invalid();
     if (!values.keySet().equals(selectedFiles)) throw invalid();
     Map<String, OntologyUsePublishedOutcome> outcomes = new LinkedHashMap<>();
+    boolean resolved = !local && OntologyUsePublicationContract.matchesSchema(RESOLVED_RESULT_SCHEMA,
+        text(indexes.get(resultFile).header(), "schemaVersion"));
     for (var row : values.get(resultFile).entrySet()) {
       ObjectNode value = row.getValue();
-      requireFields(value, local ? OUTCOME_FIELDS : PAIR_OUTCOME_FIELDS);
+      requireFields(value, local ? OUTCOME_FIELDS : resolved ? RESOLVED_PAIR_OUTCOME_FIELDS : PAIR_OUTCOME_FIELDS);
       requireText(value, "artifactType", local ? LOCAL_TYPE : PAIR_TYPE);
-      requireText(value, "schemaVersion", RESULT_SCHEMA);
+      requireText(value, "schemaVersion", resolved ? RESOLVED_RESULT_SCHEMA : RESULT_SCHEMA);
       requireText(value, "recordKind", "OUTCOME");
       requireText(value, "outcomeWireVersion", OntologyUsePublishedOutcome.VERSION);
       ObjectNode outcome = object(value.get("outcome"));
       requireHash(value, "outcomeSha256", outcome);
       ObjectNode map;
-      if (local) map = object(value.get("sourceMap"));
+      if (local) map = value.path("sourceMap").isNull() ? null : object(value.get("sourceMap"));
       else {
         ObjectNode mapRow = values.get(MAP_FILE).get(row.getKey());
         if (mapRow == null) throw invalid();
@@ -238,18 +269,41 @@ public final class OntologySelectedCanonicalOutcomeReader {
         requireText(mapRow, "schemaVersion", MAP_SCHEMA);
         requireText(mapRow, "recordKind", "SOURCE_MAP");
         requireText(mapRow, "taskRef", row.getKey());
-        map = object(mapRow.get("sourceMap"));
-        requireHash(mapRow, "sourceMapSha256", map);
-        requireText(value, "sourceMapSha256", text(mapRow, "sourceMapSha256"));
+        map = mapRow.path("sourceMap").isNull() ? null : object(mapRow.get("sourceMap"));
+        if (map == null) {
+          if (!mapRow.path("sourceMapSha256").isNull()) throw invalid();
+        } else {
+          requireHash(mapRow, "sourceMapSha256", map);
+          requireText(value, "sourceMapSha256", text(mapRow, "sourceMapSha256"));
+        }
       }
-      requireHash(value, "sourceMapSha256", map);
-      requireText(map, "sourceKey", expectedSourceKey);
+      if (map == null) {
+        if (!includeFailedDispositions || !value.path("sourceMapSha256").isNull()
+            || !outcome.path("outputSchema").isNull() || !outcome.path("response").isNull()
+            || !Set.of("BLOCKED_BY_DEPENDENCY", "CAPACITY_BLOCKED", "UNCERTAIN_STARTED", "PROVIDER_FAILED")
+                .contains(outcome.path("status").asText())) throw invalid();
+      } else {
+        requireHash(value, "sourceMapSha256", map);
+        requireText(map, "sourceKey", expectedSourceKey);
+      }
       OntologyUsePublishedOutcome opened = OntologyUsePublishedOutcome.reopen(outcome, map);
       if (!row.getKey().equals(opened.taskRef())
           || (local
               ? opened.kind() != OntologyUseKind.LOCAL
-              : !strings(indexes.get(resultFile).header().path("context").get("stageKinds"))
+              : !catalogKinds(object(indexes.get(resultFile).header().get("context")))
                   .contains(opened.kind().name()))) throw invalid();
+      if (resolved) {
+        if (opened.kind() == OntologyUseKind.REFERENCE && opened.response().isPresent()) {
+          if (map == null) throw invalid();
+          ObjectNode resolution = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseResponse
+              .resolveReferenceV3(opened.response().get(), map).toJson();
+          if (!resolution.equals(value.get("programResolution"))) throw invalid();
+          requireHash(value, "programResolutionSha256", resolution);
+          requireText(value, "actualInputFingerprint", opened.inputFingerprint());
+        } else if (!value.path("programResolution").isNull()
+            || !value.path("programResolutionSha256").isNull()
+            || !value.path("actualInputFingerprint").isNull()) throw invalid();
+      }
       outcomes.put(opened.taskRef(), opened);
     }
     if (!outcomes.keySet().equals(tasks)) throw invalid();
@@ -270,7 +324,10 @@ public final class OntologySelectedCanonicalOutcomeReader {
   private record Row(long offset, int length) {}
 
   private record Index(
-      ObjectNode header, Map<String, Row> rows, Map<String, Optional<String>> declaredMapHashes) {}
+      ObjectNode header, Map<String, Row> rows, Map<String, Optional<String>> declaredMapHashes,
+      Set<String> rowKinds) {}
+
+  private record OutcomeIdentity(String taskRef, String kind) {}
 
   private static Index locate(
       InputStream input,
@@ -278,16 +335,21 @@ public final class OntologySelectedCanonicalOutcomeReader {
       String source,
       String scope,
       boolean local,
-      boolean mapRows)
+      boolean mapRows, boolean includeFailedDispositions)
       throws IOException {
     byte[] headerBytes = headerBytes(input);
     ObjectNode header = object(JSON.parseCanonical(ImmutableBytes.copyOf(headerBytes)));
     Set<String> members = requireHeader(header, selected, source, scope, local, mapRows);
-    Set<String> rowFields = mapRows ? MAP_FIELDS : local ? OUTCOME_FIELDS : PAIR_OUTCOME_FIELDS;
+    boolean resolved = !mapRows && !local && OntologyUsePublicationContract.matchesSchema(
+        RESOLVED_RESULT_SCHEMA, text(header, "schemaVersion"));
+    String rowSchema = mapRows ? MAP_SCHEMA : resolved ? RESOLVED_RESULT_SCHEMA : RESULT_SCHEMA;
+    Set<String> rowFields = mapRows ? MAP_FIELDS : local ? OUTCOME_FIELDS
+        : resolved ? RESOLVED_PAIR_OUTCOME_FIELDS : PAIR_OUTCOME_FIELDS;
     String rowType = mapRows ? MAP_TYPE : local ? LOCAL_TYPE : PAIR_TYPE;
     Map<String, Row> rows = new LinkedHashMap<>();
     Map<String, Optional<String>> declaredMapHashes = new LinkedHashMap<>();
     Set<String> seen = new LinkedHashSet<>();
+    Set<String> rowKinds = new LinkedHashSet<>();
     long base = headerBytes.length + 1L;
     try (JsonParser parser = FACTORY.createParser(input)) {
       parser.disable(JsonParser.Feature.AUTO_CLOSE_SOURCE);
@@ -297,6 +359,7 @@ public final class OntologySelectedCanonicalOutcomeReader {
         String task = null;
         String mapHash = null;
         boolean sourceMapNull = false;
+        boolean resolutionPresent = false, resolutionHashPresent = false, fingerprintPresent = false;
         Set<String> fields = new HashSet<>();
         while (parser.nextToken() != JsonToken.END_OBJECT) {
           if (parser.currentToken() != JsonToken.FIELD_NAME) throw invalid();
@@ -306,7 +369,7 @@ public final class OntologySelectedCanonicalOutcomeReader {
           if (token == null) throw invalid();
           switch (key) {
             case "artifactType" -> requireTokenText(parser, rowType);
-            case "schemaVersion" -> requireTokenText(parser, mapRows ? MAP_SCHEMA : RESULT_SCHEMA);
+            case "schemaVersion" -> requireTokenText(parser, rowSchema);
             case "recordKind" -> requireTokenText(parser, mapRows ? "SOURCE_MAP" : "OUTCOME");
             case "outcomeWireVersion" ->
                 requireTokenText(parser, OntologyUsePublishedOutcome.VERSION);
@@ -318,7 +381,11 @@ public final class OntologySelectedCanonicalOutcomeReader {
                 mapHash = parser.getText();
               else if (token != JsonToken.VALUE_NULL) throw invalid();
             }
-            case "outcome" -> task = outcomeTask(parser);
+            case "outcome" -> {
+              OutcomeIdentity identity = outcomeIdentity(parser);
+              task = identity.taskRef();
+              rowKinds.add(identity.kind());
+            }
             case "taskRef" -> {
               if (!mapRows || token != JsonToken.VALUE_STRING || parser.getText().isBlank())
                 throw invalid();
@@ -329,14 +396,31 @@ public final class OntologySelectedCanonicalOutcomeReader {
               else if (token == JsonToken.START_OBJECT) parser.skipChildren();
               else throw invalid();
             }
+            case "programResolution" -> {
+              if (!resolved) throw invalid();
+              if (token == JsonToken.START_OBJECT) { resolutionPresent = true; parser.skipChildren(); }
+              else if (token != JsonToken.VALUE_NULL) throw invalid();
+            }
+            case "programResolutionSha256" -> {
+              if (!resolved) throw invalid();
+              if (token == JsonToken.VALUE_STRING && hashText(parser.getText())) resolutionHashPresent = true;
+              else if (token != JsonToken.VALUE_NULL) throw invalid();
+            }
+            case "actualInputFingerprint" -> {
+              if (!resolved) throw invalid();
+              if (token == JsonToken.VALUE_STRING && hashText(parser.getText())) fingerprintPresent = true;
+              else if (token != JsonToken.VALUE_NULL) throw invalid();
+            }
             default -> throw invalid();
           }
         }
         if (!fields.equals(rowFields) || task == null || !seen.add(task)) throw invalid();
+        if (resolved && (resolutionPresent != resolutionHashPresent || resolutionPresent != fingerprintPresent))
+          throw invalid();
         if ((local || mapRows) && sourceMapNull != (mapHash == null)) throw invalid();
         declaredMapHashes.put(task, Optional.ofNullable(mapHash));
         if (selected.contains(task)) {
-          if (mapHash == null) throw invalid();
+          if (mapHash == null && !includeFailedDispositions) throw invalid();
           long length = base + parser.currentLocation().getByteOffset() - offset;
           if (length <= 0 || length > ROW_LIMIT) throw limit("ROW");
           rows.put(task, new Row(offset, (int) length));
@@ -346,7 +430,7 @@ public final class OntologySelectedCanonicalOutcomeReader {
     if ((!mapRows && !seen.equals(members))
         || !rows.keySet().equals(selected)
         || seen.size() != header.path("context").path("outcomeCount").longValue()) throw invalid();
-    if (mapRows
+    if (mapRows && header.path("context").has("stageTaskRefsSha256")
         && !OntologyPublicationSupport.sha256Hex(
                 JSON.encodeCanonical(
                         com.fasterxml.jackson.databind.node.JsonNodeFactory.instance
@@ -357,7 +441,7 @@ public final class OntologySelectedCanonicalOutcomeReader {
                                     .toList()))
                     .copyToByteArray())
             .equals(text(object(header.get("context")), "stageTaskRefsSha256"))) throw invalid();
-    return new Index(header, Map.copyOf(rows), Map.copyOf(declaredMapHashes));
+    return new Index(header, Map.copyOf(rows), Map.copyOf(declaredMapHashes), Set.copyOf(rowKinds));
   }
 
   private static Map<String, ObjectNode> capture(InputStream input, Index index)
@@ -397,17 +481,21 @@ public final class OntologySelectedCanonicalOutcomeReader {
     requireFields(h, HEADER_FIELDS);
     requireText(h, "artifactType", mapRows ? MAP_TYPE : local ? LOCAL_TYPE : PAIR_TYPE);
     requireText(h, "recordKind", "HEADER");
-    requireText(h, "schemaVersion", mapRows ? MAP_SCHEMA : RESULT_SCHEMA);
+    if (!mapRows && !local && OntologyUsePublicationContract.matchesSchema(
+        RESOLVED_RESULT_SCHEMA, text(h, "schemaVersion"))) {
+      requireText(h, "schemaVersion", RESOLVED_RESULT_SCHEMA);
+    } else requireText(h, "schemaVersion", mapRows ? MAP_SCHEMA : RESULT_SCHEMA);
     ObjectNode c = object(h.get("context"));
     Set<String> expected = new HashSet<>(CONTEXT_FIELDS);
-    if (!local) {
+    boolean profiled = c.has("stageKinds") || c.has("stageProfile");
+    if (!local && profiled) {
       expected.add("stageKinds");
       expected.add("stageProfile");
     }
     if (mapRows) {
       expected.remove("selectedTaskRefs");
       expected.remove("executionComplete");
-      expected.add("stageTaskRefsSha256");
+      if (profiled || c.has("stageTaskRefsSha256")) expected.add("stageTaskRefsSha256");
       expected.add("firstCheckpoint");
     }
     requireFields(c, expected);
@@ -420,24 +508,34 @@ public final class OntologySelectedCanonicalOutcomeReader {
         || !c.path("outcomeCount").isIntegralNumber()
         || c.path("outcomeCount").longValue() < 0) throw invalid();
     if (local) {
-      if (!c.path("readingKind").isNull() || !c.path("prerequisiteRuns").isEmpty()) throw invalid();
-    } else {
+      JsonNode readingKind = c.path("readingKind");
+      if ((!readingKind.isNull()
+              && (!readingKind.isTextual() || !"LOCAL".equals(readingKind.textValue())))
+          || !c.path("prerequisiteRuns").isEmpty()) throw invalid();
+    } else if (profiled) {
       Set<String> kinds = strings(c.get("stageKinds"));
       Set<String> allowed = Set.of("REFERENCE", "COMPUTATION", "BUSINESS_BINDING");
       if (kinds.isEmpty() || !allowed.containsAll(kinds)) throw invalid();
       if (c.path("readingKind").isNull()) {
         requireText(c, "stageProfile", "MIXED_CATALOG");
-        if (!kinds.equals(allowed)) throw invalid();
       } else {
         String kind = text(c, "readingKind");
         requireText(c, "stageProfile", kind);
         if (!kinds.equals(Set.of(kind))) throw invalid();
       }
       requirePrerequisites(c, source);
+    } else {
+      // Existing publishers omit stage profiles for explicit kinds and standalone C.
+      catalogKinds(c);
+      requirePrerequisites(c, source);
+      if (c.path("readingKind").isNull() && !c.path("prerequisiteRuns").isEmpty()) throw invalid();
     }
     if (mapRows) {
-      if (!c.path("firstCheckpoint").isNull() || !hashText(text(c, "stageTaskRefsSha256")))
-        throw invalid();
+      if (!c.path("firstCheckpoint").isNull()) throw invalid();
+      if (c.has("stageTaskRefsSha256")) {
+        if (!hashText(text(c, "stageTaskRefsSha256"))) throw invalid();
+      } else if (profiled || !catalogKinds(c).equals(Set.of("COMPUTATION"))
+          || !c.path("prerequisiteRuns").isEmpty()) throw invalid();
       return null;
     }
     Set<String> members = strings(c.get("selectedTaskRefs"));
@@ -449,7 +547,7 @@ public final class OntologySelectedCanonicalOutcomeReader {
   private static void requireCrossHeaders(ObjectNode results, ObjectNode maps) {
     ObjectNode a = object(results.get("context")).deepCopy(),
         b = object(maps.get("context")).deepCopy();
-    requireText(
+    if (b.has("stageTaskRefsSha256")) requireText(
         b,
         "stageTaskRefsSha256",
         OntologyPublicationSupport.sha256Hex(
@@ -457,6 +555,46 @@ public final class OntologySelectedCanonicalOutcomeReader {
     a.remove(List.of("selectedTaskRefs", "executionComplete"));
     b.remove(List.of("firstCheckpoint", "stageTaskRefsSha256"));
     if (!JSON.encodeCanonical(a).equals(JSON.encodeCanonical(b))) throw invalid();
+  }
+
+  /** Receipt producer, not a self-declared header, authorizes the affected-stage shape. */
+  private static void requireCatalogPolicy(Index index, boolean affected, boolean sourceSelection) {
+    ObjectNode context = object(index.header().get("context"));
+    if (sourceSelection) {
+      if (!context.path("readingKind").isNull() || !context.has("stageKinds")
+          || !strings(context.get("stageKinds")).equals(Set.of("REFERENCE", "BUSINESS_BINDING"))
+          || context.path("outcomeCount").longValue() != 2) throw invalid();
+      boolean hasLocal = false;
+      for (JsonNode value : context.path("prerequisiteRuns")) {
+        ObjectNode address = object(object(object(value).get("checkpoint")).get("address"));
+        if (AnalysisStepKey.FLOW_INTERPRETATION.wireValue().equals(text(address, "analysisStepKey"))
+            && address.path("moduleNumber").intValue() == 12
+            && "ontology-single-recognizer".equals(text(address, "moduleKey"))) hasLocal = true;
+      }
+      if (!hasLocal) throw invalid();
+    }
+    if (context.has("stageKinds") && context.path("readingKind").isNull()) {
+      Set<String> kinds = strings(context.get("stageKinds"));
+      if (!affected && !kinds.equals(Set.of("REFERENCE", "COMPUTATION", "BUSINESS_BINDING")))
+        throw invalid();
+      if (affected && !index.rowKinds().isEmpty() && !kinds.equals(index.rowKinds())) throw invalid();
+    }
+    if (!affected) {
+      for (JsonNode value : context.path("prerequisiteRuns")) {
+        ObjectNode address = object(object(object(value).get("checkpoint")).get("address"));
+        if (!AnalysisStepKey.FLOW_INTERPRETATION.wireValue().equals(text(address, "analysisStepKey"))
+            || address.path("moduleNumber").intValue() != 12
+            || !"ontology-single-recognizer".equals(text(address, "moduleKey"))) throw invalid();
+      }
+    }
+  }
+
+  private static Set<String> catalogKinds(ObjectNode context) {
+    if (context.has("stageKinds")) return strings(context.get("stageKinds"));
+    if (context.path("readingKind").isNull()) return Set.of("COMPUTATION");
+    String kind = text(context, "readingKind");
+    if (!Set.of("REFERENCE", "COMPUTATION", "BUSINESS_BINDING").contains(kind)) throw invalid();
+    return Set.of(kind);
   }
 
   private static void requirePrerequisites(ObjectNode context, String source) {
@@ -484,7 +622,7 @@ public final class OntologySelectedCanonicalOutcomeReader {
               AnalysisStepKey.parse(text(address, "analysisStepKey")),
               address.path("moduleNumber").intValue(),
               text(address, "moduleKey"));
-      if (!localAddress(parsed) || !seen.add(text(p, "runId"))) throw invalid();
+      if ((!localAddress(parsed) && !pairAddress(parsed)) || !seen.add(text(p, "runId"))) throw invalid();
       ModuleArtifactRoot.parse(text(checkpoint, "moduleArtifactRoot"));
       ModuleReceiptId.parse(text(checkpoint, "moduleReceiptId"));
       Sha256Digest.parse(text(checkpoint, "moduleReceiptSha256"));
@@ -493,6 +631,7 @@ public final class OntologySelectedCanonicalOutcomeReader {
 
   private static void requireReceipt(
       ModuleReceipt receipt, ModulePublicationReference checkpoint, boolean local) {
+    boolean sourceSelection = !local && OntologyCheckpointReader.isSourceSelectionReceipt(receipt);
     if (!(local ? localAddress(receipt.address()) : pairAddress(receipt.address()))
         || !OntologyUsePublicationContract.isCompleteScopedProducer(receipt.moduleVersion())
         || !receipt.address().equals(checkpoint.address())) throw invalid();
@@ -509,7 +648,7 @@ public final class OntologySelectedCanonicalOutcomeReader {
                 })
             : Map.of(
                 PAIR_FILE,
-                new String[] {PAIR_TYPE, RESULT_SCHEMA},
+                new String[] {PAIR_TYPE, sourceSelection ? RESOLVED_RESULT_SCHEMA : RESULT_SCHEMA},
                 MAP_FILE,
                 new String[] {MAP_TYPE, MAP_SCHEMA},
                 "ontology-admission.json",
@@ -520,7 +659,8 @@ public final class OntologySelectedCanonicalOutcomeReader {
                 new String[] {"REPOSITORY_KNOWLEDGE_ONTOLOGY_CATALOG", "ontology-use-catalog-v2"},
                 "ontology-coverage.json",
                 new String[] {
-                  "REPOSITORY_KNOWLEDGE_ONTOLOGY_COVERAGE", "ontology-use-coverage-v2"
+                  "REPOSITORY_KNOWLEDGE_ONTOLOGY_COVERAGE", sourceSelection
+                      ? OntologyUsePublicationContract.SOURCE_SELECTION_COVERAGE_SCHEMA : "ontology-use-coverage-v2"
                 });
     Set<String> seen = new HashSet<>();
     for (ArtifactDescriptor d : receipt.payloadArtifacts()) {
@@ -528,7 +668,9 @@ public final class OntologySelectedCanonicalOutcomeReader {
       if (spec == null
           || !seen.add(d.fileName())
           || !spec[0].equals(d.artifactType())
-          || !OntologyUsePublicationContract.schemaForProducer(receipt.moduleVersion(), spec[1]).equals(d.schemaVersion())
+          || !(sourceSelection && "ontology-coverage.json".equals(d.fileName())
+              ? spec[1].equals(d.schemaVersion())
+              : OntologyUsePublicationContract.matchesProducerSchema(receipt.moduleVersion(), spec[1], d.schemaVersion()))
           || (d.fileName().endsWith(".jsonl")
                   ? CanonicalMediaType.APPLICATION_X_NDJSON
                   : CanonicalMediaType.APPLICATION_JSON)
@@ -562,9 +704,9 @@ public final class OntologySelectedCanonicalOutcomeReader {
     return h.toByteArray();
   }
 
-  private static String outcomeTask(JsonParser p) throws IOException {
+  private static OutcomeIdentity outcomeIdentity(JsonParser p) throws IOException {
     if (p.currentToken() != JsonToken.START_OBJECT) throw invalid();
-    String task = null;
+    String task = null, kind = null;
     while (p.nextToken() != JsonToken.END_OBJECT) {
       if (p.currentToken() != JsonToken.FIELD_NAME) throw invalid();
       String name = p.currentName();
@@ -572,9 +714,13 @@ public final class OntologySelectedCanonicalOutcomeReader {
       if ("taskRef".equals(name)) {
         if (p.currentToken() != JsonToken.VALUE_STRING || p.getText().isBlank()) throw invalid();
         task = p.getText();
+      } else if ("kind".equals(name)) {
+        if (p.currentToken() != JsonToken.VALUE_STRING || p.getText().isBlank()) throw invalid();
+        kind = p.getText();
       } else p.skipChildren();
     }
-    return task;
+    if (task == null || kind == null) throw invalid();
+    return new OutcomeIdentity(task, kind);
   }
 
   private static Set<String> strings(JsonNode value) {

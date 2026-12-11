@@ -30,6 +30,8 @@
 
 ### 2.2 当前已实现的后端发现
 
+技术配置可选`java.frameworkDiscovery: admitted-module-classpath`，从已经准入的模块classpath检查有限标准API锚；新profile身份绑定能力摘要，报告使用`application-capabilities-from-admitted-classpath`。readiness、同源inventory、有序JAR及模块来源一并核验，真实Graph输入Reader和CAPABILITY_REPORT查询已接新格式。旧配置仍走原POM规则，旧格式严格读取；这不是依赖求解或JAR行为证明。配置、策略及验收边界见[可移植性设计](../modules/technical-analysis/portability-remediation.md)。
+
 输入为Step01 verified source view、静态工程画像与JDT catalog。配置/POM/XML共用现有读取器，Java声明/参数/注解来自[JDT Interface](../modules/java-code-engines/contracts-and-configuration.md)。当前生产JDT-only，JavaParser仅严格历史读取，不再有待接线的第二生产引擎。只读清单文本，不执行客户构建或应用。
 
 | 模块 | 输入 → 工作 → 输出 |
@@ -37,7 +39,7 @@
 | ApplicationProfileDetector | POM/config静态画像 + 选定engine catalog → Java/Spring MVC/MyBatis signals → profile |
 | SpringHttpEntryDiscoverer | profile + 中立AnnotationView/MethodDeclarationView → route/methodCondition/handler → 全入口及处置；不再自建JavaParser |
 | MapperCapabilityCataloger | 同一catalog + 安全XML/config → Mapper/statement候选与定位；Java读取不得绕回未选引擎 |
-| ApplicationDiscoveryPublicationSpecifier | 已完成不可变结果 → 合并完整分母、序列化并原子安装 → 五文件步骤 publication |
+| ApplicationDiscoveryPublicationSpecifier | 已完成不可变结果 → 合并完整分母、序列化并原子安装 → 四文件步骤 publication（就绪两文件在独立module5） |
 
 M2/M3共享immutable profile/catalog，不重复解析Java。Mapper catalog只记录静态候选；现有可证明的Java→XML绑定保留为技术增强，不能因为尚无SQL绑定就不交付Java方法。发布器不重跑发现。JDT仅提供Java语法/导航，Spring route仍是一份公共规则，不因工具内部划分改变HTTP合同。
 

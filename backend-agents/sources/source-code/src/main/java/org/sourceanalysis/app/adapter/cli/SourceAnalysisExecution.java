@@ -12,6 +12,8 @@ import java.io.PrintWriter;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
@@ -19,9 +21,11 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -31,7 +35,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
+import org.sourceanalysis.app.adapter.provider.CodexSubscriptionCallRecord;
+import org.sourceanalysis.app.adapter.provider.StructuredModelRequest;
+import org.sourceanalysis.app.adapter.provider.StructuredModelResponse;
+import org.sourceanalysis.app.adapter.provider.StructuredModelRawCapture;
+import org.sourceanalysis.app.adapter.provider.StructuredModelProviderFailure;
 import org.sourceanalysis.app.adapter.provider.CodexSubscriptionProfile;
 import org.sourceanalysis.app.adapter.provider.CodexSubscriptionStructuredProvider;
 import org.sourceanalysis.app.adapter.provider.OpenAiResponsesProfile;
@@ -48,6 +58,11 @@ import org.sourceanalysis.app.analysis.interpretation.activity.ActivityExplanati
 import org.sourceanalysis.app.analysis.interpretation.activity.ActivityJobExecutionConfiguration;
 import org.sourceanalysis.app.analysis.interpretation.activity.ActivityPacketCompletion;
 import org.sourceanalysis.app.analysis.interpretation.activity.ActivityReadingProfile;
+import org.sourceanalysis.app.analysis.interpretation.activity.ActivityMaterialView;
+import org.sourceanalysis.app.analysis.interpretation.activity.ActivityReadingCoordinator;
+import org.sourceanalysis.app.analysis.interpretation.activity.ActivityMaterialProjector;
+import org.sourceanalysis.app.analysis.interpretation.activity.ActivityReadingPlan;
+import org.sourceanalysis.app.analysis.interpretation.activity.ActivityHistoricalReuseResolver;
 import org.sourceanalysis.app.analysis.interpretation.activity.ExplainActivitiesRequest;
 import org.sourceanalysis.app.analysis.interpretation.activity.ExplainCodeReadingMaterialsRequest;
 import org.sourceanalysis.app.analysis.interpretation.activity.ReviewedActivity;
@@ -375,6 +390,27 @@ final class SourceAnalysisExecution {
     try {
       Arguments parsed = Arguments.parse(arguments);
       RepositoryRunConfiguration configuration = RepositoryRunConfiguration.load(parsed.config());
+      if (parsed.materialRunId() == null && configuration.modelJobs() != null
+          && configuration.modelJobs().readingBudget() != null
+          && Set.of(MODE_ACTIVITIES, MODE_ACTIVITIES_SAMPLE, MODE_BUSINESS_PROCESSES).contains(parsed.mode()))
+        throw failure("SHARED_READING_REQUIRES_EXPLICIT_TECHNICAL_MATERIAL");
+      if (parsed.materialRunId() != null) {
+        if (parsed.processPreflight()) {
+          prepareCodeReadingBusinessProcessCapacity(configuration, parsed, output);
+        } else if (parsed.activityContinuation() != null) {
+          executeActivityContinuation(configuration, parsed, output);
+        } else if (parsed.activityReviewResume() != null) {
+          executeRecoveredActivityReview(configuration, parsed, output);
+        } else if (MODE_ACTIVITIES.equals(parsed.mode())) {
+          executeCodeReadingActivities(configuration, parsed.reuseFromModelBatchId(), parsed.retryFailedFromModelBatchId(),
+              parsed.packetId(), parsed.runId(), output, parsed.materialRunId(), parsed.technicalConfiguration());
+        } else {
+          executeCodeReadingBusinessProcesses(configuration, parsed.activityModelBatchId(), parsed.reuseFromModelBatchId(),
+              parsed.catalogFromModelBatchId(), parsed.focusQuestion(), parsed.runId(), output,
+              parsed.materialRunId(), parsed.technicalConfiguration());
+        }
+        output.flush(); errors.flush(); return 0;
+      }
       switch (parsed.mode()) {
         case MODE_CAPTURE_LOCAL_GIT -> executeCaptureLocalGit(configuration, output);
         case MODE_START -> executeStart(configuration, parsed.sourceRegistrationId(), output);
@@ -735,7 +771,7 @@ final class SourceAnalysisExecution {
     if (!SavedCodeReadingMaterialRunStateCodec.SCHEMA_VERSION.equals(materialStateSchema(configuration))) {
       throw failure("STEP05_ACTIVITY_SCOPE_REQUIRES_STEP05_MATERIALS");
     }
-    SavedCodeReadingMaterialRunStateCodec.SavedState state =
+    CodeReadingMaterialInput state =
         SavedCodeReadingMaterialRunStateCodec.load(configuration.stateFile(), configuration.canonicalJson());
     if (!state.materialProfile().equals(configuration.readingMaterialProfile())) {
       throw failure("MATERIALS_STATE_CONFIGURATION_MISMATCH");
@@ -872,7 +908,7 @@ final class SourceAnalysisExecution {
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
+      CodeReadingMaterialInput materialsState,
       CodeReadingMaterialSet materials,
       AnalysisRunId sourceBatchId,
       AnalysisRunOutput sourceOutput,
@@ -893,7 +929,7 @@ final class SourceAnalysisExecution {
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
+      CodeReadingMaterialInput materialsState,
       CodeReadingMaterialSet materials,
       AnalysisRunId sourceBatchId,
       AnalysisRunOutput sourceOutput,
@@ -970,7 +1006,7 @@ final class SourceAnalysisExecution {
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
+      CodeReadingMaterialInput materialsState,
       CodeReadingMaterialSet materials,
       AnalysisRunId batchId,
       ActivityExplanationResult batchActivities,
@@ -1091,7 +1127,7 @@ final class SourceAnalysisExecution {
 
   private static java.util.Optional<SavedActivityBatchAdoption> readCodeReadingActivityBatchAdoption(
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
+      CodeReadingMaterialInput materialsState,
       AnalysisRunId batchId,
       AnalysisRunOutput output,
       ActivityExplanationResult activities) {
@@ -1204,7 +1240,7 @@ final class SourceAnalysisExecution {
   private static java.util.Optional<SavedActivityBatchCarryForward>
       readStep05ActivityBatchCarryForward(
           ModelJobsConfiguration modelJobs,
-          SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
+          CodeReadingMaterialInput materialsState,
           AnalysisRunId batchId,
           AnalysisRunOutput output,
           ActivityExplanationResult activities) {
@@ -1318,7 +1354,7 @@ final class SourceAnalysisExecution {
 
   private static void requireCodeReadingActivityBatchIdentity(
       ObjectNode record,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materialsState,
+      CodeReadingMaterialInput materialsState,
       AnalysisRunId batchId,
       AnalysisRunOutput output) {
     if (!batchId.value().equals(stateText(record, "modelBatchId"))
@@ -1430,6 +1466,2051 @@ final class SourceAnalysisExecution {
     }
   }
 
+  private static void requireCodeReadingBatchSource(RepositoryRunConfiguration configuration,
+      RunStoreHandle store, CodeReadingMaterialInput input, AnalysisRunId batch) {
+    if (input.verifiedSourceBasis() == null) requireConfiguredAnalysisSourceBasis(configuration, store, batch);
+    else requireSavedAnalysisRunBasis(input.verifiedSourceBasis(), store, new java.util.HashSet<>(), batch);
+  }
+
+  private static AnalysisRunOutput codeReadingActivityOutput(CodeReadingMaterialInput input,
+      AnalysisRunId source, AnalysisStepPublicationReference material,
+      org.sourceanalysis.app.artifact.ModulePublicationReference activity, boolean complete) {
+    return input.verifiedSourceBasis() == null ? AnalysisRunOutput.codeReadingActivities(source, material, activity, complete)
+        : AnalysisRunOutput.codeReadingActivities(input.verifiedSourceBasis(), source, material, activity, complete);
+  }
+
+  private static void executeActivityContinuation(
+      RepositoryRunConfiguration configuration, Arguments arguments, PrintWriter output) {
+    ObjectNode declaration = readActivityRecoveryObject(arguments.activityContinuation());
+    String operation = stateText(declaration, "operation");
+    String target = stateText(declaration, "target");
+    if (!Set.of("PREPARE", "EXECUTE", "REOPEN").contains(operation)) {
+      throw failure("ACTIVITY_CONTINUATION_OPERATION_INVALID");
+    }
+    if ("CUMULATIVE".equals(target)) {
+      executeActivityCumulative(configuration, arguments, declaration, operation, output);
+      return;
+    }
+    if ("READING_CAMPAIGN".equals(target)) {
+      executeContinuationReadingCampaign(configuration, arguments, declaration, operation, output);
+      return;
+    }
+    var fields = new HashSet<>(Set.of("operation", "target", "originalRun", "originalConfiguration", "packetId"));
+    String preparedReceipt = "PREPARE".equals(operation) ? null : activityRecoveryDigest(declaration, "preparedSha256");
+    if (preparedReceipt != null) fields.add("preparedSha256");
+    if ("REOPEN".equals(operation)) fields.add("destinationRun");
+    switch (target) {
+      case "NEXT_SELECTION" -> fields.add("planJobKey");
+      case "SLICE" -> fields.addAll(Set.of("planJobKey", "sliceKey"));
+      case "CAPTURED_REVIEW" -> {
+        fields.addAll(Set.of("draftReservationId", "draftSha256", "reviewReservationId", "reviewSha256"));
+        if (declaration.has("childCaptureDirectory")) fields.add("childCaptureDirectory");
+        if (declaration.has("reviewChildCaptureDirectory")) {
+          fields.addAll(Set.of("reviewChildCaptureDirectory", "reviewChildCaptureReceipt"));
+        }
+      }
+      default -> throw failure("ACTIVITY_CONTINUATION_TARGET_INVALID");
+    }
+    if (Set.of("NEXT_SELECTION", "SLICE").contains(target) && declaration.has("priorSelection")) {
+      fields.add("priorSelection");
+    }
+    if ("NEXT_SELECTION".equals(target) && declaration.has("bodyOrder")) fields.add("bodyOrder");
+    if ("NEXT_SELECTION".equals(target) && declaration.has("failedSelectionReservationId")) {
+      fields.add("failedSelectionReservationId");
+    }
+    if ("NEXT_SELECTION".equals(target) && declaration.has("repartitionSliceKey")) {
+      fields.add("repartitionSliceKey");
+    }
+    requireFields(declaration, fields);
+    var bodyOrder = activitySelectionBodyOrder(declaration);
+    String failedReservation = activityFailedSelectionReservation(declaration);
+    String repartitionSlice = activityCapacityRepartitionSlice(declaration);
+    var destinationJobs = configuration.requireModelJobsForStorage();
+    var destinationProvider = destinationJobs.requireCurrentSerialCodexProvider();
+    if (!Set.of("default", "fast").contains(destinationProvider.serviceTier())) {
+      throw failure("ACTIVITY_CONTINUATION_PROVIDER_TIER_REQUIRED");
+    }
+    var original = RepositoryRunConfiguration.load(argumentPath(stateText(declaration, "originalConfiguration")));
+    var originalRun = AnalysisRunId.parse(stateText(declaration, "originalRun"));
+    var originalJobs = original.requireModelJobsForStorage();
+    requireContinuationJournal(destinationJobs, originalJobs);
+    CodeReadingMaterialInput state = loadCodeReadingInput(
+        configuration, arguments.materialRunId(), arguments.technicalConfiguration());
+    requireSharedReadingBudget(destinationJobs, state);
+    var frozen = authenticateActivityContinuationOriginal(configuration, original, state, originalRun);
+    var originStage = new PrivateModelJobResultStore(originalJobs.journalDirectory(), originalRun, "activity");
+    var originProviderStore = new PrivateModelJobResultStore(
+        originalJobs.journalDirectory(), originalRun, "configured-reading");
+    var budget = reopenSharedReadingBudget(originProviderStore, originalJobs.readingBudget());
+    var dispatchBudget = reopenSharedReadingBudget(originProviderStore, destinationJobs.readingBudget());
+    originProviderStore.verifyOntologyReadingBudgetContinuation(budget, dispatchBudget);
+    var packet = state.authenticatedMaterials().packets().stream()
+        .filter(item -> item.packetId().equals(declaration.path("packetId").asText()))
+        .findFirst().orElseThrow(() -> failure("ACTIVITY_CONTINUATION_PACKET_MISSING"));
+    var scope = stateObject(frozen, "executionScope");
+    if (!"ALL_CODE_READING_PACKETS".equals(scope.path("mode").asText())
+        && (!"SELECTED_CODE_READING_PACKETS".equals(scope.path("mode").asText())
+            || java.util.stream.StreamSupport.stream(scope.path("packetIds").spliterator(), false)
+                .noneMatch(item -> packet.packetId().equals(item.asText())))) {
+      throw failure("ACTIVITY_CONTINUATION_PACKET_OUTSIDE_SOURCE");
+    }
+    var codec = configuration.canonicalJson();
+    ObjectNode intent = declaration.deepCopy();
+    intent.remove(List.of("operation", "destinationRun", "preparedSha256"));
+    if (Set.of("NEXT_SELECTION", "SLICE").contains(target)) {
+      intent.put("originalConfiguration", argumentPath(stateText(intent, "originalConfiguration")).toString());
+    }
+    var receipt = JsonNodeFactory.instance.objectNode()
+        .put("schemaVersion", "activity-exact-continuation-preparation")
+        .put("target", target).put("originalRun", originalRun.value())
+        .put("materialRun", state.sourceRunId().value()).put("materialBasisSha256", state.materialBasisSha256())
+        .put("originalFreezeSha256", sha256(codec.encodeCanonical(frozen).copyToByteArray()))
+        .put("providerTier", destinationProvider.serviceTier()).put("cohortId", dispatchBudget.cohortId());
+    receipt.set("intent", intent);
+    if (Set.of("NEXT_SELECTION", "SLICE").contains(target)) {
+      receipt.set("dispatchConfiguration", activitySelectionExecution(configuration, arguments.config()));
+    }
+    try {
+      switch (target) {
+        case "NEXT_SELECTION" -> {
+          var view = new ActivityMaterialProjector().project(packet, original.activityProfile());
+          var origin = new ActivitySelectionOrigin(original, originalJobs, originStage, view, intent,
+              stateText(receipt, "originalFreezeSha256"));
+          var selection = declaration.has("priorSelection")
+              ? nextActivityContinuationSelection(reopenActivityContinuationSelection(configuration, state, origin,
+                  stateObject(declaration, "priorSelection")), bodyOrder, configuration)
+              : prepareActivitySelection(configuration, origin);
+          String priorKey = SharedReadingBudgetProvider.logicalKey(selection.previousRequest());
+          var ledgerState = originProviderStore.readingRequestState(budget, priorKey);
+          receipt.put("verifiedPrefixDecisions", selection.recoveredDecisions())
+              .put("historicalNativeStatus", selection.previousOutcome()).put("historicalLedgerStatus", ledgerState.name());
+          receipt.set("request", activityContinuationRequest(codec, selection.request()));
+          boolean eligible = ledgerState == PrivateModelJobResultStore.ReadingRequestState.ABSENT
+              && Set.of("NOT_STARTED", "STARTED_NO_TERMINAL").contains(selection.previousOutcome());
+          if (failedReservation != null) {
+            receipt.set("historicalFailedSelection", authenticateFailedActivitySelection(
+                origin, selection, failedReservation, originalRun, originProviderStore, budget, ledgerState));
+            eligible = true;
+          }
+          if (repartitionSlice != null) {
+            receipt.set("historicalClosedCapacityScope", authenticateClosedActivityCapacityScope(
+                origin, selection, originalRun, originProviderStore, budget, repartitionSlice));
+            eligible = true;
+          }
+          receipt.put("eligible", eligible).put("plannedStarts", eligible ? 1 : 0);
+          continueActivitySelection(configuration, arguments.config(), state, destinationJobs, declaration, receipt, operation,
+              preparedReceipt, selection, originProviderStore, dispatchBudget, output);
+        }
+        case "SLICE" -> {
+          var view = new ActivityMaterialProjector().project(packet, original.activityProfile());
+          String sliceKey = stateText(declaration, "sliceKey");
+          ActivityReadingCoordinator.ContinuationSliceScope selected;
+          if (declaration.has("priorSelection")) {
+            var origin = new ActivitySelectionOrigin(original, originalJobs, originStage, view, intent,
+                stateText(receipt, "originalFreezeSha256"));
+            var savedSelection = reopenActivityContinuationSelection(configuration, state, origin,
+                stateObject(declaration, "priorSelection"));
+            selected = ActivityReadingCoordinator.prepareContinuationSliceScopeFromSelection(
+                savedSelection.plan(), configuration.activityReadingProfile(), sliceKey,
+                original.activityReadingProfile(),
+                originStage.readActivityReadingPlan(activityRecoveryDigest(declaration, "planJobKey")).orElse(null));
+          } else {
+            var plan = originStage.readActivityReadingPlan(activityRecoveryDigest(declaration, "planJobKey"))
+                .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_ORIGINAL_PLAN_MISSING"));
+            selected = ActivityReadingCoordinator.prepareContinuationSliceScope(view, original.activityReadingProfile(),
+                configuration.activityReadingProfile(), plan, sliceKey);
+          }
+          continueActivitySlice(configuration, original, state, destinationJobs, originalJobs, declaration,
+              receipt, operation, preparedReceipt, selected, originStage, originProviderStore, budget,
+              dispatchBudget, output);
+        }
+        case "CAPTURED_REVIEW" -> {
+          var draft = authenticateRecoveredActivityDraft(declaration, originalRun, originalJobs, originProviderStore,
+              budget, activityRecoveryDigest(declaration, "draftReservationId"), frozen, codec, true);
+          if (!packet.packetId().equals(draft.savedReadingPlan().path("packetId").asText())) {
+            throw failure("ACTIVITY_CONTINUATION_CAPTURE_PACKET_MISMATCH");
+          }
+          var captured = authenticateActivityCapturedReview(declaration, originalRun, originalJobs,
+              originProviderStore, budget, codec);
+          var verifier = ActivityExplainer.forExecution(activityReviewVerificationConfiguration(
+              configuration, destinationJobs, originalRun));
+          var ready = verifier.prepareCapturedReview(packet, original.activityProfile(), draft, captured);
+          receipt.put("sliceKey", ready.sliceKey()).put("reviewInputSha256", ready.inputSha256())
+              .put("reviewSchemaSha256", ready.outputSchemaSha256()).put("plannedStarts", 0).put("eligible", true);
+          receipt.set("captureOrigin", captured.origin());
+          continueCapturedActivity(configuration, original, state, destinationJobs, declaration, receipt, operation,
+              preparedReceipt, packet, draft, captured, output);
+        }
+        default -> throw failure("ACTIVITY_CONTINUATION_TARGET_INVALID");
+      }
+    } catch (IOException unavailable) {
+      throw failure("ACTIVITY_CONTINUATION_IO_FAILED");
+    }
+  }
+
+  private static void executeContinuationReadingCampaign(RepositoryRunConfiguration configuration,
+      Arguments arguments, ObjectNode declaration, String operation, PrintWriter output) {
+    if (!Set.of("PREPARE", "EXECUTE").contains(operation)) throw failure("ACTIVITY_CONTINUATION_OPERATION_INVALID");
+    Set<String> fields = new HashSet<>(Set.of("target", "operation", "authorizationId", "maxNewStarts",
+        "expectedUnsettledRequestKeys"));
+    String expected = null;
+    if ("EXECUTE".equals(operation)) {
+      fields.add("preparedSha256");
+      expected = activityRecoveryDigest(declaration, "preparedSha256");
+    }
+    requireFields(declaration, fields);
+    if (!declaration.path("expectedUnsettledRequestKeys").isArray()) {
+      throw failure("ACTIVITY_CONTINUATION_LEDGER_MISMATCH");
+    }
+    List<String> held = new java.util.ArrayList<>();
+    for (JsonNode key : declaration.path("expectedUnsettledRequestKeys")) {
+      if (!key.isTextual()) throw failure("ACTIVITY_CONTINUATION_LEDGER_MISMATCH");
+      held.add(key.textValue());
+    }
+    var jobs = configuration.requireModelJobsForStorage();
+    var state = loadCodeReadingInput(configuration, arguments.materialRunId(), arguments.technicalConfiguration());
+    requireSharedReadingBudget(jobs, state);
+    var ledger = new PrivateModelJobResultStore(jobs.journalDirectory(), state.sourceRunId(), "configured-reading");
+    var parent = reopenSharedReadingBudget(ledger, jobs.readingBudget());
+    var grant = ledger.prepareAuthorizedReadingCampaignWithCarry(parent,
+        activityRecoveryDigest(declaration, "authorizationId"), statePositiveInt(declaration, "maxNewStarts"), held);
+    var receipt = JsonNodeFactory.instance.objectNode().put("target", "READING_CAMPAIGN")
+        .put("eligible", true).put("plannedStarts", 0).put("materialBasisSha256", state.materialBasisSha256());
+    receipt.set("authorization", grant);
+    verifyActivityContinuationReceipt(configuration.canonicalJson(), receipt, expected, output);
+    if (expected != null) {
+      var bound = ledger.bindAuthorizedReadingCampaign(parent, grant);
+      ObjectNode config = jobs.readingBudget().deepCopy();
+      config.put("cohortId", bound.cohortId()).put("maxStarts", bound.maxStarts())
+          .put("maxConcurrency", bound.maxConcurrency());
+      receipt.set("readingBudget", config);
+      output.println(receipt.toPrettyString());
+    }
+  }
+
+  private static void requireContinuationJournal(ModelJobsConfiguration destination, ModelJobsConfiguration history) {
+    if (!destination.journalDirectory().equals(history.journalDirectory())
+        || destination.readingBudget() == null || history.readingBudget() == null) {
+      throw failure("ACTIVITY_CONTINUATION_LEDGER_MISMATCH");
+    }
+  }
+
+  private static void verifyContinuationLedgerLineage(
+      ModelJobsConfiguration destination, ModelJobsConfiguration history, AnalysisRunId owner) {
+    requireContinuationJournal(destination, history);
+    var ledger = new PrivateModelJobResultStore(history.journalDirectory(), owner, "configured-reading");
+    ledger.verifyOntologyReadingBudgetContinuation(reopenSharedReadingBudget(ledger, history.readingBudget()),
+        reopenSharedReadingBudget(ledger, destination.readingBudget()));
+  }
+
+  private static ObjectNode authenticateActivityContinuationOriginal(
+      RepositoryRunConfiguration current, RepositoryRunConfiguration original, CodeReadingMaterialInput state,
+      AnalysisRunId originalRun) {
+    var jobs = original.requireModelJobsForStorage();
+    var frozen = readModelJobExecutionConfiguration(jobs, originalRun);
+    requireCodeReadingModelJobExecutionConfiguration(frozen);
+    try (var store = RunStoreBootstrap.open(original.runStore())) {
+      if (!state.verifiedSourceBasis().equals(RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, originalRun)
+          .request().selectedSourceBasis())) {
+        throw failure("ACTIVITY_CONTINUATION_SOURCE_MISMATCH");
+      }
+    }
+    if (!originalRun.value().equals(stateText(frozen, "modelBatchId"))
+        || !state.sourceRunId().value().equals(stateText(frozen, "sourceRunId"))
+        || !jobs.canonicalSha256().equals(stateText(frozen, "modelJobsSha256"))
+        || !current.canonicalJson().encodeCanonical(jobs.normalizedNonSecretDocument())
+            .equals(current.canonicalJson().encodeCanonical(frozen.path("modelJobs")))
+        || !state.materialBasisSha256().equals(stateText(frozen, "materialBasisSha256"))
+        || !state.readingMaterialCheckpoint().equals(SavedCodeReadingMaterialRunStateCodec.loadCheckpoint(
+            stateObject(frozen, "readingMaterialCheckpoint")))
+        || !current.canonicalJson().encodeCanonical(activityReadingProfileJson(original.activityReadingProfile()))
+            .equals(current.canonicalJson().encodeCanonical(frozen.path("activityReading")))) {
+      throw failure("ACTIVITY_CONTINUATION_FROZEN_MISMATCH");
+    }
+    return frozen;
+  }
+
+  private static ObjectNode activityContinuationRequest(CanonicalJsonCodec codec, StructuredModelRequest request) {
+    var value = JsonNodeFactory.instance.objectNode().put("taskId", request.taskId()).put("kind", request.taskKind())
+        .put("maxOutputBytes", request.maxOutputBytes())
+        .put("inputSha256", sha256(request.untrustedInputJson().copyToByteArray()))
+        .put("schemaSha256", sha256(request.outputJsonSchema().copyToByteArray()))
+        .put("promptSha256", sha256(request.systemInstructions().getBytes(StandardCharsets.UTF_8)))
+        .put("inputBytes", request.untrustedInputJson().size());
+    return value;
+  }
+
+  private static String verifyActivityContinuationReceipt(CanonicalJsonCodec codec, ObjectNode receipt,
+      String preparedReceipt, PrintWriter output) {
+    String hash = sha256(codec.encodeCanonical(receipt).copyToByteArray());
+    if (preparedReceipt == null) {
+      output.println(receipt.deepCopy().put("preparedSha256", hash).toPrettyString());
+    } else if (!hash.equals(preparedReceipt) || !receipt.path("eligible").asBoolean()) {
+      throw failure("ACTIVITY_CONTINUATION_NOT_PREPARED");
+    }
+    return hash;
+  }
+
+  private static ActivityExplainer.CapturedReview authenticateActivityCapturedReview(ObjectNode declaration,
+      AnalysisRunId originalRun, ModelJobsConfiguration jobs, PrivateModelJobResultStore store,
+      PrivateModelJobResultStore.ReadingBudgetBinding budget, CanonicalJsonCodec codec) throws IOException {
+    return authenticateActivityCapturedReview(declaration, originalRun, jobs, store, budget, codec, null);
+  }
+
+  private static ActivityExplainer.CapturedReview authenticateActivityCapturedReview(ObjectNode declaration,
+      AnalysisRunId originalRun, ModelJobsConfiguration jobs, PrivateModelJobResultStore store,
+      PrivateModelJobResultStore.ReadingBudgetBinding budget, CanonicalJsonCodec codec,
+      PrivateModelJobResultStore.CompletedOntologyReadingVerification completed) throws IOException {
+    String reservation = activityRecoveryDigest(declaration, "reviewReservationId");
+    String digest = activityRecoveryDigest(declaration, "reviewSha256");
+    ObjectNode sent = store.readStageAttemptRecord(reservation, "provider-call", 1, "request")
+        .orElseThrow(() -> failure("ACTIVITY_CAPTURED_REVIEW_PROVIDER_REQUEST_MISSING"));
+    ObjectNode binding = stateObject(sent, "binding");
+    ObjectNode details = stateObject(sent, "details");
+    String task = stateText(binding, "taskKey");
+    String[] parts = task.split(":");
+    var provider = jobs.requireCurrentSerialCodexProvider();
+    if (parts.length != 4 || !"activity".equals(parts[0]) || !parts[1].matches("[0-9a-f]{64}")
+        || !"activity_review".equals(parts[2]) || !parts[3].matches("attempt-[1-9][0-9]*")
+        || !"REQUEST".equals(sent.path("event").asText()) || !"ACTIVITY_REVIEW".equals(binding.path("kind").asText())
+        || !originalRun.value().equals(binding.path("runId").asText())
+        || !reservation.equals(binding.path("physicalAttemptKey").asText())
+        || !budget.cohortId().equals(binding.path("cohortId").asText())
+        || !budget.sourceBasisSha256().equals(binding.path("sourceBasisSha256").asText())
+        || budget.maxStarts() != binding.path("maxStarts").asInt(-1)
+        || budget.maxConcurrency() != binding.path("maxConcurrency").asInt(-1)
+        || !"configured-reading".equals(binding.path("phase").asText())
+        || !provider.serviceTier().equals(details.path("serviceTier").asText())
+        || provider.fast() != details.path("fastMode").asBoolean()
+        || !provider.model().equals(details.path("model").asText())
+        || !provider.reasoningEffort().equals(details.path("reasoningEffort").asText())) {
+      throw failure("ACTIVITY_CAPTURED_REVIEW_PROVIDER_BINDING_MISMATCH");
+    }
+    var oldRuntime = new ModelRuntimeIdentityV1(provider.fast() ? "codex_subscription_fast" : "codex_subscription",
+        provider.model(), provider.reasoningEffort(), "read-only");
+    var activity = new PrivateModelJobResultStore(jobs.journalDirectory(), originalRun, "activity");
+    int attempt = Integer.parseInt(parts[3].substring("attempt-".length()));
+    var nativeRequest = activity.readStageAttemptRecord(parts[1], "REVIEW", attempt, "request")
+        .orElseThrow(() -> failure("ACTIVITY_CAPTURED_REVIEW_NATIVE_REQUEST_MISSING"));
+    if (!task.equals(nativeRequest.path("taskId").asText())
+        || !"ACTIVITY_REVIEW".equals(nativeRequest.path("taskKind").asText())
+        || !jobs.requireCurrentSerialCodexProviderKey().equals(nativeRequest.path("providerBindingKey").asText())
+        || !provider.quotaScope().equals(nativeRequest.path("quotaScope").asText())) {
+      throw failure("ACTIVITY_CAPTURED_REVIEW_NATIVE_REQUEST_MISMATCH");
+    }
+    var request = new StructuredModelRequest(task, "ACTIVITY_REVIEW", stateText(nativeRequest, "systemInstructions"),
+        codec.encodeCanonical(stateObject(nativeRequest, "input")), codec.encodeCanonical(stateObject(nativeRequest, "outputSchema")),
+        statePositiveInt(nativeRequest, "maxOutputBytes"));
+    byte[] stdin = request.presentedPrompt().getBytes(StandardCharsets.UTF_8);
+    byte[] schema = request.outputJsonSchema().copyToByteArray();
+    String logical = SharedReadingBudgetProvider.logicalKey(request);
+    if (!logical.equals(binding.path("logicalRequestKey").asText())
+        || !RunJournalStructuredProvider.requestKey(request, oldRuntime).equals(binding.path("requestKey").asText())
+        || !sha256(stdin).equals(details.path("stdinSha256").asText())
+        || stdin.length != details.path("stdinUtf8Bytes").asInt(-1)
+        || !sha256(schema).equals(details.path("schemaSha256").asText())
+        || schema.length != details.path("schemaUtf8Bytes").asInt(-1)) {
+      throw failure("ACTIVITY_CAPTURED_REVIEW_REQUEST_MISMATCH");
+    }
+    if (completed == null) store.verifyConfiguredReadingReservation(budget, reservation, logical, false);
+    else completed.verifyConfiguredReservation(store, budget, reservation, logical);
+    var originalOutcome = store.readStageAttemptRecord(reservation, "provider-call", 1, "outcome");
+    var origin = JsonNodeFactory.instance.objectNode().put("originalRun", originalRun.value())
+        .put("cohortId", budget.cohortId()).put("reviewReservationId", reservation).put("reviewSha256", digest)
+        .put("providerRequestSha256", sha256(codec.encodeCanonical(sent).copyToByteArray()))
+        .put("providerOutcomePresent", originalOutcome.isPresent());
+    byte[] raw;
+    if (declaration.has("reviewChildCaptureDirectory")) {
+      if (originalOutcome.isPresent()) throw failure("ACTIVITY_CAPTURED_REVIEW_CHILD_AMBIGUOUS");
+      Path child = argumentPath(stateText(declaration, "reviewChildCaptureDirectory"));
+      authenticateArchivedActivityReviewCapture(declaration, jobs, originalRun, reservation, details, child, codec, origin);
+      raw = readActivityRecoveryBytes(child.resolve("response.json"), request.maxOutputBytes());
+      byte[] stdout = readActivityRecoveryBytes(child.resolve("stdout.txt"), request.maxOutputBytes() + 1L);
+      if (!Arrays.equals(stdin, readActivityRecoveryBytes(child.resolve("request.stdin"), stdin.length))
+          || !Arrays.equals(schema, readActivityRecoveryBytes(child.resolve("response-schema.json"), schema.length))
+          || stdout.length != raw.length + 1 || stdout[raw.length] != '\n'
+          || !Arrays.equals(raw, 0, raw.length, stdout, 0, raw.length)) {
+        throw failure("ACTIVITY_CAPTURED_REVIEW_CHILD_MISMATCH");
+      }
+      origin.put("captureKind", "MATCHED_CHILD_RESPONSE").put("childStdoutSha256", sha256(stdout));
+    } else {
+      var outcome = originalOutcome.orElseThrow(() -> failure("ACTIVITY_CAPTURED_REVIEW_OUTCOME_MISSING"));
+      if (!binding.equals(outcome.path("binding"))
+          || !sent.path("invocationId").equals(outcome.path("invocationId"))
+          || !"OUTCOME".equals(outcome.path("event").asText())
+          || outcome.at("/details/exitCode").asInt(-1) != 0
+          || !outcome.at("/details/requestStarted").asBoolean() || !outcome.at("/details/requestEnded").asBoolean()
+          || !digest.equals(outcome.at("/details/response/sha256").asText())
+          || !"FULL".equals(outcome.at("/details/response/sha256Scope").asText())) {
+        throw failure("ACTIVITY_CAPTURED_REVIEW_OUTCOME_MISMATCH");
+      }
+      Path capture = jobs.journalDirectory().resolve("model-jobs").resolve(originalRun.value().substring("analysis-run:".length()))
+          .resolve("configured-reading").resolve(reservation).resolve("ontology-raw.json");
+      var wrapper = readActivityRecoveryObject(capture);
+      if (!"COMPLETE".equals(wrapper.path("status").asText())) {
+        throw failure("ACTIVITY_CAPTURED_REVIEW_RAW_INCOMPLETE");
+      }
+      raw = Base64.getDecoder().decode(stateText(wrapper, "capturedUtf8Base64"));
+      if (raw.length != wrapper.path("actualBytes").asInt(-1)
+          || raw.length != outcome.at("/details/response/actualBytes").asInt(-1)) {
+        throw failure("ACTIVITY_CAPTURED_REVIEW_RAW_MISMATCH");
+      }
+      origin.put("captureKind", "MATCHED_PROVIDER_OUTCOME")
+          .put("providerOutcomeSha256", sha256(codec.encodeCanonical(outcome).copyToByteArray()));
+    }
+    if (raw.length > request.maxOutputBytes() || !digest.equals(sha256(raw))) {
+      throw failure("ACTIVITY_CAPTURED_REVIEW_DIGEST_MISMATCH");
+    }
+    return new ActivityExplainer.CapturedReview(nativeRequest, ImmutableBytes.copyOf(raw), oldRuntime, origin);
+  }
+
+  private static void authenticateArchivedActivityReviewCapture(ObjectNode declaration, ModelJobsConfiguration jobs,
+      AnalysisRunId run, String reservation, ObjectNode details, Path child, CanonicalJsonCodec codec,
+      ObjectNode origin) throws IOException {
+    Path path = argumentPath(stateText(declaration, "reviewChildCaptureReceipt"));
+    byte[] bytes = readActivityRecoveryBytes(path, 256 * 1024L);
+    JsonNode rows = codec.parseStrictJson(ImmutableBytes.copyOf(bytes));
+    if (!rows.isArray()) throw failure("ACTIVITY_CAPTURED_REVIEW_CHILD_RECEIPT_INVALID");
+    var matches = new java.util.ArrayList<JsonNode>();
+    rows.forEach(row -> {
+      if (reservation.equals(row.path("reservationId").asText())
+          && "ACTIVITY_REVIEW".equals(row.path("kind").asText())) matches.add(row);
+    });
+    if (matches.size() != 1) throw failure("ACTIVITY_CAPTURED_REVIEW_CHILD_RECEIPT_INVALID");
+    JsonNode receipt = matches.get(0);
+    var invocation = details.path("argv");
+    String outputPath = null;
+    for (int i = 0; i + 1 < invocation.size(); i++) {
+      if ("--output-last-message".equals(invocation.get(i).asText())) {
+        if (outputPath != null) throw failure("ACTIVITY_CAPTURED_REVIEW_CHILD_RECEIPT_INVALID");
+        outputPath = invocation.get(i + 1).asText();
+      }
+    }
+    Path expectedRequest = jobs.journalDirectory().resolve("model-jobs")
+        .resolve(run.value().substring("analysis-run:".length())).resolve("configured-reading")
+        .resolve(reservation).resolve("provider-call").resolve("attempt-1").resolve("request.json");
+    if (outputPath == null || !outputPath.equals(receipt.path("originalChildOutput").asText())
+        || !expectedRequest.toString().equals(receipt.path("originalProviderRequest").asText())
+        || !receipt.has("providerOutcomePresent") || receipt.path("providerOutcomePresent").asBoolean()) {
+      throw failure("ACTIVITY_CAPTURED_REVIEW_CHILD_RECEIPT_INVALID");
+    }
+    for (String file : List.of("response.json", "stdout.txt", "request.stdin", "response-schema.json", "stderr.txt")) {
+      JsonNode captured = receipt.path("captureFiles").path(file);
+      byte[] content = readActivityRecoveryBytes(child.resolve(file), 2_000_000L);
+      if (content.length != captured.path("size").asInt(-1)
+          || !sha256(content).equals(captured.path("sha256").asText())) {
+        throw failure("ACTIVITY_CAPTURED_REVIEW_CHILD_RECEIPT_INVALID");
+      }
+    }
+    origin.put("childCaptureReceiptSha256", sha256(bytes)).put("originalChildOutput", outputPath);
+  }
+
+  private record ActivitySelectionOrigin(RepositoryRunConfiguration original, ModelJobsConfiguration jobs,
+      PrivateModelJobResultStore stages, ActivityMaterialView view, ObjectNode intent, String freezeSha256) {}
+
+  private record SavedActivitySelection(AnalysisRunId run, ObjectNode receipt, ObjectNode decision,
+      RepositoryRunConfiguration configuration) {}
+
+  private static ActivityReadingCoordinator.NextSelectionBodyOrder activitySelectionBodyOrder(ObjectNode intent) {
+    if (!intent.has("bodyOrder")) return ActivityReadingCoordinator.NextSelectionBodyOrder.SOURCE_ORDER;
+    if (!"NEXT_SELECTION".equals(intent.path("target").asText())
+        || !"REQUESTED_MISSING_FIRST".equals(stateText(intent, "bodyOrder"))) {
+      throw failure("ACTIVITY_CONTINUATION_SELECTION_BODY_ORDER_INVALID");
+    }
+    return ActivityReadingCoordinator.NextSelectionBodyOrder.REQUESTED_MISSING_FIRST;
+  }
+
+  static String activityFailedSelectionReservation(ObjectNode intent) {
+    if (!intent.has("failedSelectionReservationId")) return null;
+    if (!"NEXT_SELECTION".equals(intent.path("target").asText()) || intent.has("priorSelection")) {
+      throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_INTENT_INVALID");
+    }
+    return activityRecoveryDigest(intent, "failedSelectionReservationId");
+  }
+
+  static String activityCapacityRepartitionSlice(ObjectNode intent) {
+    if (!intent.has("repartitionSliceKey")) return null;
+    if (!"NEXT_SELECTION".equals(intent.path("target").asText()) || intent.has("priorSelection")
+        || intent.has("bodyOrder") || intent.has("failedSelectionReservationId")) {
+      throw failure("ACTIVITY_CONTINUATION_CAPACITY_REPARTITION_INTENT_INVALID");
+    }
+    return stateText(intent, "repartitionSliceKey");
+  }
+
+  private static ObjectNode authenticateClosedActivityCapacityScope(ActivitySelectionOrigin origin,
+      ActivityReadingCoordinator.PreparedSelection selection, AnalysisRunId originalRun,
+      PrivateModelJobResultStore providerStore, PrivateModelJobResultStore.ReadingBudgetBinding budget,
+      String repartitionSlice) {
+    String jobKey = activityRecoveryDigest(origin.intent(), "planJobKey");
+    var saved = origin.stages().readActivityReadingPlan(jobKey)
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_ORIGINAL_PLAN_MISSING"));
+    var decisions = saved.path("decisions");
+    if (!"SUCCESS".equals(selection.previousOutcome()) || !decisions.isArray()
+        || decisions.isEmpty() || decisions.size() != selection.recoveredDecisions()) {
+      throw failure("ACTIVITY_CONTINUATION_CAPACITY_SCOPE_UNPROVEN");
+    }
+    var codec = origin.original().canonicalJson();
+    var previous = readCompletedActivitySelection(codec, origin.jobs(), originalRun,
+        selection.previousRequest(), providerStore, budget, null);
+    if (!previous.response().equals(codec.encodeCanonical(decisions.get(decisions.size() - 1)))) {
+      throw failure("ACTIVITY_CONTINUATION_CAPACITY_SCOPE_UNPROVEN");
+    }
+    return JsonNodeFactory.instance.objectNode().put("sliceKey", repartitionSlice)
+        .put("originalPlanSha256", sha256(codec.encodeCanonical(saved).copyToByteArray()))
+        .put("providerRequestSha256", sha256(codec.encodeCanonical(previous.request()).copyToByteArray()))
+        .put("providerOutcomeSha256", sha256(codec.encodeCanonical(previous.outcome()).copyToByteArray()));
+  }
+
+  private static ObjectNode authenticateFailedActivitySelection(ActivitySelectionOrigin origin,
+      ActivityReadingCoordinator.PreparedSelection selection, String reservation, AnalysisRunId originalRun,
+      PrivateModelJobResultStore providerStore, PrivateModelJobResultStore.ReadingBudgetBinding budget,
+      PrivateModelJobResultStore.ReadingRequestState ledgerState) {
+    var previous = selection.previousRequest();
+    if (!"FAILED".equals(selection.previousOutcome())
+        || ledgerState != PrivateModelJobResultStore.ReadingRequestState.FINISHED) {
+      throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_NOT_SETTLED");
+    }
+    var codec = origin.original().canonicalJson();
+    var capture = readCompletedActivitySelection(codec, origin.jobs(), originalRun, previous, providerStore, budget,
+        reservation);
+    var proof = verifyFailedActivitySelectionNative(codec, origin.stages(),
+        activityRecoveryDigest(origin.intent(), "planJobKey"), stateText(origin.intent(), "packetId"),
+        previous, selection.request(), capture.response());
+    proof.put("reservationId", reservation).put("historicalLogicalKey", SharedReadingBudgetProvider.logicalKey(previous));
+    proof.put("providerRequestSha256", sha256(codec.encodeCanonical(capture.request()).copyToByteArray()));
+    proof.put("providerOutcomeSha256", sha256(codec.encodeCanonical(capture.outcome()).copyToByteArray()));
+    return proof;
+  }
+
+  static ObjectNode verifyFailedActivitySelectionNative(CanonicalJsonCodec codec, PrivateModelJobResultStore stages,
+      String job, String packetId, StructuredModelRequest previous, StructuredModelRequest next,
+      ImmutableBytes response) {
+    String taskPrefix = "activity-reading:" + packetId + ":";
+    String prefix = taskPrefix + "selection:";
+    if (!previous.taskId().startsWith(prefix) || !"ACTIVITY_READING_PLAN".equals(previous.taskKind())) {
+      throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_NATIVE_MISMATCH");
+    }
+    String[] phase = previous.taskId().substring(prefix.length()).split(":attempt-", -1);
+    if (phase.length != 2 || !phase[0].matches("0|[1-9][0-9]{0,8}") || !phase[1].matches("[1-9][0-9]{0,8}")
+        || !next.taskId().equals(taskPrefix + "continuation-selection:" + phase[0] + ":attempt-1")
+        || !previous.taskKind().equals(next.taskKind())) {
+      throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_NATIVE_MISMATCH");
+    }
+    int attempt = Integer.parseInt(phase[1]);
+    String stage = "READING_selection_" + phase[0];
+    String reason = "RESPONSE_SCHEMA_INVALID";
+    var nativeRequest = activitySelectionAttempt("REQUEST", attempt, null).put("packetId", packetId)
+        .put("taskId", previous.taskId()).put("taskKind", previous.taskKind()).put("inputBase64",
+            Base64.getEncoder().encodeToString(previous.untrustedInputJson().copyToByteArray()));
+    if (!stages.readStageAttemptRecord(job, stage, attempt, "request").filter(nativeRequest::equals).isPresent()
+        || !stages.readStageAttemptRecord(job, stage, attempt, "started")
+            .filter(activitySelectionAttempt("STARTED", attempt, null)::equals).isPresent()
+        || !stages.readStageAttemptRecord(job, stage, attempt, "validation")
+            .filter(activitySelectionAttempt("INVALID", attempt, reason)::equals).isPresent()
+        || !stages.readStageAttemptRecord(job, stage, attempt, "outcome")
+            .filter(activitySelectionAttempt("FAILED", attempt, reason)::equals).isPresent()) {
+      throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_NATIVE_MISMATCH");
+    }
+    var saved = stages.readStageAttemptRecord(job, stage, attempt, "response")
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_NATIVE_MISMATCH"));
+    String responseBase64 = stateText(saved, "responseBase64");
+    var nativeResponse = ImmutableBytes.copyOf(Base64.getDecoder().decode(responseBase64));
+    if (!saved.equals(activitySelectionAttempt("RESPONSE", attempt, null).put("responseBase64", responseBase64))
+        || nativeResponse.size() > previous.maxOutputBytes()
+        || !codec.canonicalizeStrictJson(nativeResponse).equals(response)) {
+      throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_RAW_MISMATCH");
+    }
+    verifyRepairedActivityEntryMapping(codec, previous, next, response);
+    return JsonNodeFactory.instance.objectNode().put("stage", stage).put("attempt", attempt).put("reason", reason)
+        .put("nativeRequestSha256", sha256(codec.encodeCanonical(nativeRequest).copyToByteArray()))
+        .put("nativeResponseSha256", sha256(nativeResponse.copyToByteArray()));
+  }
+
+  private static ObjectNode activitySelectionAttempt(String status, int attempt, String reason) {
+    var event = JsonNodeFactory.instance.objectNode().put("schemaVersion", "activity-reading-attempt-v1")
+        .put("status", status).put("attemptOrdinal", attempt);
+    return reason == null ? event.putNull("reasonCode") : event.put("reasonCode", reason);
+  }
+
+  private static void verifyRepairedActivityEntryMapping(CanonicalJsonCodec codec, StructuredModelRequest previous,
+      StructuredModelRequest next, ImmutableBytes response) {
+    var oldInput = codec.parseCanonical(previous.untrustedInputJson());
+    var newInput = codec.parseCanonical(next.untrustedInputJson());
+    var oldEntries = oldInput.path("entryKeys");
+    var table = newInput.path("entries");
+    var slices = codec.parseCanonical(response).path("slices");
+    if (oldInput.has("entries") || !oldEntries.isArray() || oldEntries.isEmpty()
+        || !oldEntries.equals(newInput.path("entryKeys")) || !table.isArray() || table.size() != oldEntries.size()
+        || !slices.isArray() || java.util.stream.StreamSupport.stream(slices.spliterator(), false)
+            .noneMatch(slice -> slice.path("entryKeys").isArray() && slice.path("entryKeys").isEmpty())) {
+      throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_MAPPING_NOT_REPAIRED");
+    }
+    var complete = new HashSet<String>();
+    newInput.path("completeUnits").forEach(unit -> complete.add(unit.path("ref").asText()));
+    for (int index = 0; index < table.size(); index++) {
+      var row = table.get(index);
+      String method = row.path("methodRef").asText();
+      if (!oldEntries.get(index).equals(row.path("key")) || method.isBlank() || !complete.contains(method)) {
+        throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_MAPPING_NOT_REPAIRED");
+      }
+    }
+  }
+
+  private static ActivityReadingCoordinator.PreparedSelection prepareActivitySelection(
+      RepositoryRunConfiguration execution, ActivitySelectionOrigin origin) {
+    return prepareActivitySelection(execution, origin, origin.intent());
+  }
+
+  private static ActivityReadingCoordinator.PreparedSelection prepareActivitySelection(
+      RepositoryRunConfiguration execution, ActivitySelectionOrigin origin, ObjectNode intent) {
+    String repartitionSlice = activityCapacityRepartitionSlice(intent);
+    String planJobKey = activityRecoveryDigest(origin.intent(), "planJobKey");
+    var capacity = execution.requireModelJobsForStorage().requireCurrentSerialCodexProvider().capacity();
+    if (repartitionSlice != null) {
+      var prepared = ActivityReadingCoordinator.prepareClosedScopeSelection(origin.view(),
+          origin.original().activityReadingProfile(), execution.activityReadingProfile(), origin.jobs().activityRetry(),
+          origin.stages(), planJobKey, capacity, repartitionSlice);
+      requireClosedActivityScopeStillOversized(execution, origin, planJobKey, repartitionSlice);
+      return prepared;
+    }
+    return ActivityReadingCoordinator.prepareNextSelection(origin.view(), origin.original().activityReadingProfile(),
+        execution.activityReadingProfile(), origin.jobs().activityRetry(), origin.stages(),
+        planJobKey, capacity, activitySelectionBodyOrder(intent));
+  }
+
+  private static void requireClosedActivityScopeStillOversized(RepositoryRunConfiguration configuration,
+      ActivitySelectionOrigin origin, String planJobKey, String sliceKey) {
+    var saved = origin.stages().readActivityReadingPlan(planJobKey)
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_ORIGINAL_PLAN_MISSING"));
+    try {
+      var scope = ActivityReadingCoordinator.prepareContinuationSliceScope(origin.view(),
+          origin.original().activityReadingProfile(), configuration.activityReadingProfile(), saved, sliceKey);
+      var jobs = configuration.requireModelJobsForStorage();
+      var owner = AnalysisRunId.parse(stateText(origin.intent(), "originalRun"));
+      var verifier = ActivityExplainer.forExecution(activityReviewVerificationConfiguration(configuration, jobs, owner));
+      verifier.prepareContinuationSlice(scope.current(), configuration.activityProfile());
+    } catch (IllegalArgumentException | IllegalStateException blocked) {
+      String reason = blocked.getMessage();
+      if (reason != null && Set.of("ACTIVITY_CONTINUATION_FINAL_SLICE_MISSING", "ACTIVITY_SLICE_INPUT_CAPACITY_EXCEEDED",
+          "ACTIVITY_REVIEW_INPUT_BUDGET", "ACTIVITY_MODEL_CONTEXT_CAPACITY_EXCEEDED").contains(reason)) {
+        return;
+      }
+      throw blocked;
+    }
+    throw failure("ACTIVITY_CONTINUATION_SCOPE_FITS_CURRENT_CAPACITY");
+  }
+
+  private static ActivityReadingCoordinator.SelectionAdvance reopenActivityContinuationSelection(
+      RepositoryRunConfiguration destination, CodeReadingMaterialInput state, ActivitySelectionOrigin origin,
+      ObjectNode leafReference) throws IOException {
+    var codec = destination.canonicalJson();
+    var jobs = destination.requireModelJobsForStorage();
+    var chain = new java.util.ArrayDeque<SavedActivitySelection>();
+    var seen = new HashSet<AnalysisRunId>();
+    long maxHops = (long) origin.original().activityReadingProfile().maxNavigationPages()
+        + destination.activityReadingProfile().maxReadingRounds() + 1;
+    ObjectNode reference = leafReference;
+    try (RunStoreHandle store = RunStoreBootstrap.open(destination.runStore())) {
+      while (reference != null) {
+        requireFields(reference, Set.of("run", "preparedSha256"));
+        var run = AnalysisRunId.parse(stateText(reference, "run"));
+        String key = activityRecoveryDigest(reference, "preparedSha256");
+        if (!seen.add(run) || seen.size() > maxHops
+            || RunStoreBootstrap.reopenAnalysisRun(store, run).lifecycleState()
+                != AnalysisRunLifecycleState.FINISHED) {
+          throw failure("ACTIVITY_CONTINUATION_SELECTION_CHAIN_INVALID");
+        }
+        ObjectNode identity = readActivityRecoveryObject(activityContinuationBoundIdentity(jobs, run));
+        if (!key.equals(identity.path("preparedSha256").asText())
+            || !"NEXT_SELECTION".equals(identity.path("target").asText())
+            || !state.verifiedSourceBasis().equals(
+                RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, run).request().selectedSourceBasis())) {
+          throw failure("ACTIVITY_CONTINUATION_SELECTION_CHAIN_INVALID");
+        }
+        var saved = new PrivateModelJobResultStore(jobs.journalDirectory(), run, "activity");
+        ObjectNode decision = saved.readActivityReadingPlan(key)
+            .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_SELECTION_NOT_SAVED"));
+        ObjectNode receipt = stateObject(decision, "continuationPreparation");
+        ObjectNode intent = stateObject(receipt, "intent");
+        activitySelectionBodyOrder(intent);
+        if (!key.equals(decision.path("continuationPreparedSha256").asText())
+            || !key.equals(sha256(codec.encodeCanonical(receipt).copyToByteArray()))
+            || !"activity-exact-continuation-preparation".equals(receipt.path("schemaVersion").asText())
+            || !"NEXT_SELECTION".equals(receipt.path("target").asText())
+            || !receipt.path("eligible").asBoolean() || receipt.path("plannedStarts").asInt() != 1
+            || !state.sourceRunId().value().equals(receipt.path("materialRun").asText())
+            || !state.materialBasisSha256().equals(receipt.path("materialBasisSha256").asText())
+            || !origin.freezeSha256().equals(receipt.path("originalFreezeSha256").asText())) {
+          throw failure("ACTIVITY_CONTINUATION_SELECTION_CHAIN_INVALID");
+        }
+        for (String field : List.of("originalRun", "originalConfiguration", "packetId", "planJobKey")) {
+          if (!stateText(origin.intent(), field).equals(stateText(intent, field))) {
+            throw failure("ACTIVITY_CONTINUATION_SELECTION_CHAIN_INVALID");
+          }
+        }
+        String bindingKey = activityContinuationBindingKey(codec, receipt, key);
+        ObjectNode binding = readActivityRecoveryObject(
+            jobs.journalDirectory().resolve("activity-continuation-" + bindingKey + ".json"));
+        if (!binding.equals(receipt.deepCopy().put("destinationRun", run.value()))) {
+          throw failure("ACTIVITY_CONTINUATION_SELECTION_CHAIN_INVALID");
+        }
+        ObjectNode settings = stateObject(decision, "continuationExecution");
+        Path configPath = argumentPath(stateText(settings, "configuration"));
+        var historicalExecution = RepositoryRunConfiguration.load(configPath);
+        var historicalJobs = historicalExecution.requireModelJobsForStorage();
+        if ((receipt.has("dispatchConfiguration") && !settings.equals(receipt.path("dispatchConfiguration")))
+            || !settings.equals(activitySelectionExecution(historicalExecution, configPath))
+            || !destination.runStore().equals(historicalExecution.runStore())
+            || !receipt.path("providerTier").asText()
+                .equals(historicalJobs.requireCurrentSerialCodexProvider().serviceTier())
+            || !receipt.path("cohortId").asText().equals(historicalJobs.readingBudget().path("cohortId").asText())) {
+          throw failure("ACTIVITY_CONTINUATION_SELECTION_EXECUTION_DRIFT");
+        }
+        verifyContinuationLedgerLineage(jobs, historicalJobs, run);
+        verifyContinuationLedgerLineage(historicalJobs, origin.jobs(), run);
+        chain.addFirst(new SavedActivitySelection(run, receipt, decision, historicalExecution));
+        reference = intent.has("priorSelection") ? stateObject(intent, "priorSelection") : null;
+      }
+    }
+    var first = chain.getFirst().configuration();
+    var firstIntent = stateObject(chain.getFirst().receipt(), "intent");
+    var selection = prepareActivitySelection(first, origin, firstIntent);
+    while (!chain.isEmpty()) {
+      var step = chain.removeFirst();
+      if (selection.recoveredDecisions() != step.receipt().path("verifiedPrefixDecisions").asInt(-1)
+          || !selection.previousOutcome().equals(step.receipt().path("historicalNativeStatus").asText())
+          || !activityContinuationRequest(codec, selection.request()).equals(step.receipt().path("request"))) {
+        throw failure("ACTIVITY_CONTINUATION_SELECTION_DRIFT");
+      }
+      String failedReservation = activityFailedSelectionReservation(stateObject(step.receipt(), "intent"));
+      if (failedReservation != null) {
+        var originalRun = AnalysisRunId.parse(stateText(origin.intent(), "originalRun"));
+        var providers = new PrivateModelJobResultStore(origin.jobs().journalDirectory(), originalRun, "configured-reading");
+        var budget = reopenSharedReadingBudget(providers, origin.jobs().readingBudget());
+        var ledgerState = providers.readingRequestState(budget, SharedReadingBudgetProvider.logicalKey(selection.previousRequest()));
+        if (!authenticateFailedActivitySelection(origin, selection, failedReservation, originalRun, providers, budget,
+            ledgerState).equals(step.receipt().path("historicalFailedSelection"))) {
+          throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_PROOF_MISMATCH");
+        }
+      } else if (step.receipt().has("historicalFailedSelection") || "FAILED".equals(selection.previousOutcome())) {
+        throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_PROOF_MISMATCH");
+      }
+      String repartitionSlice = activityCapacityRepartitionSlice(stateObject(step.receipt(), "intent"));
+      if (repartitionSlice != null) {
+        var originalRun = AnalysisRunId.parse(stateText(origin.intent(), "originalRun"));
+        var providers = new PrivateModelJobResultStore(origin.jobs().journalDirectory(), originalRun, "configured-reading");
+        var budget = reopenSharedReadingBudget(providers, origin.jobs().readingBudget());
+        if (!authenticateClosedActivityCapacityScope(origin, selection, originalRun, providers, budget, repartitionSlice)
+            .equals(step.receipt().path("historicalClosedCapacityScope"))) {
+          throw failure("ACTIVITY_CONTINUATION_CAPACITY_SCOPE_PROOF_MISMATCH");
+        }
+      } else if (step.receipt().has("historicalClosedCapacityScope") || "SUCCESS".equals(selection.previousOutcome())) {
+        throw failure("ACTIVITY_CONTINUATION_CAPACITY_SCOPE_PROOF_MISMATCH");
+      }
+      var answer = verifySavedActivitySelection(step.configuration(), step.run(), selection, step.decision());
+      if (chain.isEmpty()) return answer;
+      var next = chain.getFirst();
+      selection = nextActivityContinuationSelection(answer,
+          activitySelectionBodyOrder(stateObject(next.receipt(), "intent")), next.configuration());
+    }
+    throw failure("ACTIVITY_CONTINUATION_SELECTION_CHAIN_INVALID");
+  }
+
+  private static ActivityReadingCoordinator.PreparedSelection nextActivityContinuationSelection(
+      ActivityReadingCoordinator.SelectionAdvance previous, ActivityReadingCoordinator.NextSelectionBodyOrder order,
+      RepositoryRunConfiguration next) {
+    return previous.next(order, next.activityReadingProfile(),
+        next.requireModelJobsForStorage().requireCurrentSerialCodexProvider().capacity());
+  }
+
+  private static ObjectNode activitySelectionExecution(RepositoryRunConfiguration configuration, Path path) {
+    var execution = JsonNodeFactory.instance.objectNode().put("configuration", path.toString())
+        .put("baseConfigurationSha256", configuration.baseConfigurationSha256().value())
+        .put("modelJobsSha256", configuration.requireModelJobsForStorage().canonicalSha256());
+    execution.set("activityReading", activityReadingProfileJson(configuration.activityReadingProfile()));
+    return execution;
+  }
+
+  private static ActivityReadingCoordinator.SelectionAdvance verifySavedActivitySelection(
+      RepositoryRunConfiguration config, AnalysisRunId run,
+      ActivityReadingCoordinator.PreparedSelection selection, ObjectNode saved) {
+    var codec = config.canonicalJson();
+    var jobs = config.requireModelJobsForStorage();
+    var store = new PrivateModelJobResultStore(jobs.journalDirectory(), run, "configured-reading");
+    var budget = reopenSharedReadingBudget(store, jobs.readingBudget());
+    ImmutableBytes response = readCompletedActivitySelection(codec, jobs, run, selection.request(), store, budget,
+        null).response();
+    if (!Base64.getEncoder().encodeToString(response.copyToByteArray())
+        .equals(stateText(saved, "continuationResponseBase64"))) {
+      throw failure("ACTIVITY_CONTINUATION_SELECTION_RAW_MISMATCH");
+    }
+    var advance = selection.advance(response);
+    ObjectNode old = saved.deepCopy();
+    old.remove(List.of("continuationPreparedSha256", "continuationResponseBase64",
+        "continuationPreparation", "continuationExecution"));
+    if (!codec.encodeCanonical(advance.plan().toPrivateRecord()).equals(codec.encodeCanonical(old))) {
+      throw failure("ACTIVITY_CONTINUATION_SELECTION_DRIFT");
+    }
+    return advance;
+  }
+
+  private record CompletedActivitySelection(ImmutableBytes response, ObjectNode request, ObjectNode outcome) {}
+
+  private static CompletedActivitySelection readCompletedActivitySelection(CanonicalJsonCodec codec,
+      ModelJobsConfiguration jobs, AnalysisRunId run, StructuredModelRequest request, PrivateModelJobResultStore store,
+      PrivateModelJobResultStore.ReadingBudgetBinding budget, String expectedReservation) {
+    var provider = jobs.requireCurrentSerialCodexProvider();
+    String logical = SharedReadingBudgetProvider.logicalKey(request);
+    String physical = SharedReadingBudgetProvider.physicalKey(
+        configuredReadingExecutionIdentity(run, jobs.requireCurrentSerialCodexProviderKey(), provider), request);
+    if (expectedReservation != null && !expectedReservation.equals(physical)) {
+      throw failure("ACTIVITY_CONTINUATION_FAILED_SELECTION_RESERVATION_MISMATCH");
+    }
+    store.verifyConfiguredReadingReservation(budget, physical, logical, true);
+    var started = store.readStageAttemptRecord(physical, "provider-call", 1, "request")
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_SELECTION_REQUEST_MISSING"));
+    var outcome = store.readStageAttemptRecord(physical, "provider-call", 1, "outcome")
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_SELECTION_OUTCOME_MISSING"));
+    var raw = store.readOntologyRaw(physical)
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_SELECTION_RAW_MISSING"));
+    ObjectNode binding = stateObject(started, "binding");
+    ObjectNode details = stateObject(started, "details");
+    var runtime = new ModelRuntimeIdentityV1(provider.fast() ? "codex_subscription_fast" : "codex_subscription",
+        provider.model(), provider.reasoningEffort(), "read-only");
+    byte[] stdin = request.presentedPrompt().getBytes(StandardCharsets.UTF_8);
+    byte[] schema = request.outputJsonSchema().copyToByteArray();
+    if (raw.status() != StructuredModelRawCapture.Status.COMPLETE
+        || !"REQUEST".equals(started.path("event").asText()) || !"OUTCOME".equals(outcome.path("event").asText())
+        || !binding.equals(outcome.path("binding")) || !started.path("invocationId").equals(outcome.path("invocationId"))
+        || !run.value().equals(binding.path("runId").asText()) || !budget.cohortId().equals(binding.path("cohortId").asText())
+        || !physical.equals(binding.path("physicalAttemptKey").asText())
+        || !logical.equals(binding.path("logicalRequestKey").asText())
+        || !request.taskId().equals(binding.path("taskKey").asText())
+        || !request.taskKind().equals(binding.path("kind").asText())
+        || !RunJournalStructuredProvider.requestKey(request, runtime).equals(binding.path("requestKey").asText())
+        || !sha256(stdin).equals(details.path("stdinSha256").asText())
+        || stdin.length != details.path("stdinUtf8Bytes").asInt(-1)
+        || !sha256(schema).equals(details.path("schemaSha256").asText())
+        || schema.length != details.path("schemaUtf8Bytes").asInt(-1)
+        || !provider.serviceTier().equals(details.path("serviceTier").asText())
+        || provider.fast() != details.path("fastMode").asBoolean()
+        || outcome.at("/details/exitCode").asInt(-1) != 0
+        || !outcome.at("/details/requestStarted").asBoolean() || !outcome.at("/details/requestEnded").asBoolean()
+        || !"FULL".equals(outcome.at("/details/response/sha256Scope").asText())
+        || !sha256(raw.capturedUtf8().copyToByteArray()).equals(outcome.at("/details/response/sha256").asText())
+        || raw.actualBytes() != outcome.at("/details/response/actualBytes").asLong(-1)) {
+      throw failure("ACTIVITY_CONTINUATION_SELECTION_PROVIDER_MISMATCH");
+    }
+    return new CompletedActivitySelection(codec.canonicalizeStrictJson(raw.capturedUtf8()), started, outcome);
+  }
+
+  private static void continueActivitySelection(RepositoryRunConfiguration configuration, Path configPath,
+      CodeReadingMaterialInput state,
+      ModelJobsConfiguration jobs, ObjectNode declaration, ObjectNode receipt, String operation, String expected,
+      ActivityReadingCoordinator.PreparedSelection selection, PrivateModelJobResultStore historicalProvider,
+      PrivateModelJobResultStore.ReadingBudgetBinding budget, PrintWriter output) throws IOException {
+    saveActivityContinuation(configuration, state, jobs, declaration, receipt, operation, expected, output,
+        (store, destination, request, write) -> {
+          String key = sha256(configuration.canonicalJson().encodeCanonical(receipt).copyToByteArray());
+          var saved = new PrivateModelJobResultStore(jobs.journalDirectory(), destination, "activity");
+          ObjectNode record;
+          if (write) {
+            requireUnstartedContinuationRequest(historicalProvider, budget, selection.request());
+            var current = jobs.requireCurrentSerialCodexProvider();
+            var response = providerBinding(jobs, jobs.requireCurrentSerialCodexProviderKey(), current, destination)
+                .provider().generate(selection.request());
+            record = selection.applyAnswer(response.responseJson());
+            record.put("continuationPreparedSha256", key).put("continuationResponseBase64",
+                Base64.getEncoder().encodeToString(response.responseJson().copyToByteArray()));
+            record.set("continuationPreparation", receipt);
+            record.set("continuationExecution", activitySelectionExecution(configuration, configPath));
+            saved.writeDecision(key, record);
+          } else {
+            record = saved.readActivityReadingPlan(key)
+                .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_SELECTION_NOT_SAVED"));
+            if (!key.equals(record.path("continuationPreparedSha256").asText())) {
+              throw failure("ACTIVITY_CONTINUATION_SELECTION_DRIFT");
+            }
+            verifySavedActivitySelection(configuration, destination, selection, record);
+          }
+          output.println("selectionFinishReading=" + record.path("finishReading").asBoolean());
+          output.println("selectionPreparedSha256=" + key);
+          output.println("selectionFinalSliceKeys=" + record.path("finalSliceKeys"));
+          return null;
+        });
+  }
+
+  private static void continueActivitySlice(RepositoryRunConfiguration configuration,
+      RepositoryRunConfiguration original, CodeReadingMaterialInput state, ModelJobsConfiguration jobs,
+      ModelJobsConfiguration originalJobs, ObjectNode declaration, ObjectNode receipt, String operation, String expected,
+      ActivityReadingCoordinator.ContinuationSliceScope scope, PrivateModelJobResultStore historicalStage,
+      PrivateModelJobResultStore historicalProvider, PrivateModelJobResultStore.ReadingBudgetBinding budget,
+      PrivateModelJobResultStore.ReadingBudgetBinding dispatchBudget, PrintWriter output) throws IOException {
+    if (jobs.activityRetry().maxAttempts("DRAFT") != 1 || jobs.activityRetry().maxAttempts("REVIEW") != 1) {
+      throw failure("ACTIVITY_CONTINUATION_SLICE_RETRY_NOT_EXACT");
+    }
+    AnalysisRunId originalRun = AnalysisRunId.parse(receipt.path("originalRun").asText());
+    var verifier = ActivityExplainer.forExecution(activityReviewVerificationConfiguration(
+        configuration, jobs, originalRun));
+    ActivityReadingPlan plan = scope.current();
+    var ready = verifier.prepareContinuationSlice(plan, configuration.activityProfile());
+    var draftState = PrivateModelJobResultStore.ReadingRequestState.ABSENT;
+    boolean historicalDraft = false;
+    boolean historicalReview = false;
+    if (scope.historical() != null) {
+      var oldVerifier = ActivityExplainer.forExecution(
+          activityReviewVerificationConfiguration(original, originalJobs, originalRun));
+      var old = oldVerifier.historicalContinuationDrafts(scope.historical(), original.activityProfile());
+      receipt.put("historicalSliceJobKey", old.jobKey());
+      historicalDraft = hasHistoricalActivityStage(historicalStage, old.jobKey(),
+          "DRAFT", originalJobs.activityRetry().maxAttempts("DRAFT"));
+      historicalReview = hasHistoricalActivityStage(historicalStage, old.jobKey(),
+          "REVIEW", originalJobs.activityRetry().maxAttempts("REVIEW"));
+      String provider = originalJobs.requireCurrentSerialCodexProviderKey();
+      String identity = configuredReadingExecutionIdentity(originalRun, provider, originalJobs.provider(provider));
+      for (StructuredModelRequest request : old.requests()) {
+        var attempt = historicalProvider.readingRequestState(budget, SharedReadingBudgetProvider.logicalKey(request),
+            SharedReadingBudgetProvider.physicalKey(identity, request));
+        if (attempt == PrivateModelJobResultStore.ReadingRequestState.UNSETTLED) {
+          draftState = attempt;
+          break;
+        }
+        if (attempt == PrivateModelJobResultStore.ReadingRequestState.FINISHED) draftState = attempt;
+      }
+    }
+    boolean eligible = draftState == PrivateModelJobResultStore.ReadingRequestState.ABSENT
+        && !historicalDraft && !historicalReview;
+    receipt.put("sliceKey", ready.sliceKey()).put("sliceJobKey", ready.jobKey())
+        .put("reviewInputUpperBound", ready.reviewInputUpperBound()).put("eligible", eligible)
+        .put("plannedStarts", eligible ? 2 : 0).put("historicalDraft", historicalDraft)
+        .put("historicalReview", historicalReview).put("historicalDraftLedgerStatus", draftState.name());
+    receipt.set("request", activityContinuationRequest(configuration.canonicalJson(), ready.draftRequest()));
+    var codec = configuration.canonicalJson();
+    ObjectNode fullPlan = plan.toPrivateRecord();
+    receipt.put("continuationPlanSha256", sha256(codec.encodeCanonical(fullPlan).copyToByteArray()));
+    saveActivityContinuation(configuration, state, jobs, declaration, receipt, operation, expected, output,
+        (store, destination, request, write) -> {
+          var proofStore = new PrivateModelJobResultStore(jobs.journalDirectory(), destination, "activity");
+          var proof = JsonNodeFactory.instance.objectNode().put("destinationRun", destination.value());
+          proof.set("preparation", receipt);
+          proof.set("plan", fullPlan);
+          ActivityExplainer executor;
+          if (write) {
+            requireUnstartedContinuationRequest(historicalProvider, dispatchBudget, ready.draftRequest());
+            proofStore.writeDecision("activity-continuation-slice", proof);
+            executor = ActivityExplainer.forExecution(modelJobExecutionConfiguration(jobs, destination, null, configuration.activityReadingProfile()));
+          } else {
+            var archived = proofStore.readActivityReadingPlan("activity-continuation-slice")
+                .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_SLICE_PROOF_MISSING"));
+            if (!codec.encodeCanonical(proof).equals(codec.encodeCanonical(archived))) {
+              throw failure("ACTIVITY_CONTINUATION_SLICE_PROOF_MISMATCH");
+            }
+            executor = ActivityExplainer.forExecution(activityReviewVerificationConfiguration(
+                configuration, jobs, destination));
+          }
+          var result = isolatedActivityReviewResult(state.authenticatedMaterials(), ready.packetId(),
+              executor.explain(plan, configuration.activityProfile()));
+          return completeActivityContinuation(configuration, state, store, destination, request, write, result);
+        });
+  }
+
+  static boolean hasHistoricalActivityStage(PrivateModelJobResultStore store, String jobKey, String stage,
+      int maxAttempts) {
+    if (store.readStageSuccess(jobKey, stage).isPresent()) return true;
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (store.readStageAttemptRecord(jobKey, stage, attempt, "response").isPresent()
+          || store.readStageAttemptRecord(jobKey, stage, attempt, "outcome").isPresent()) return true;
+    }
+    return false;
+  }
+
+  private static void requireUnstartedContinuationRequest(PrivateModelJobResultStore store,
+      PrivateModelJobResultStore.ReadingBudgetBinding budget, StructuredModelRequest request) {
+    if (store.readingDispatchRequestState(budget, SharedReadingBudgetProvider.logicalKey(request))
+        != PrivateModelJobResultStore.ReadingRequestState.ABSENT) {
+      throw failure("ACTIVITY_CONTINUATION_REQUEST_ALREADY_DISPATCHED");
+    }
+  }
+
+  private static void continueCapturedActivity(RepositoryRunConfiguration configuration,
+      RepositoryRunConfiguration original, CodeReadingMaterialInput state, ModelJobsConfiguration jobs,
+      ObjectNode declaration, ObjectNode receipt, String operation, String expected,
+      CodeReadingMaterialSet.Packet packet, ActivityExplainer.RecoveredDraft draft,
+      ActivityExplainer.CapturedReview captured, PrintWriter output) throws IOException {
+    saveActivityContinuation(configuration, state, jobs, declaration, receipt, operation, expected, output,
+        (store, destination, request, write) -> {
+          var verifier = ActivityExplainer.forExecution(activityReviewVerificationConfiguration(
+              configuration, jobs, destination));
+          var source = write ? verifier.recoverCapturedReview(packet, original.activityProfile(), draft, captured)
+              : verifier.reopenCapturedReview(packet, original.activityProfile(), draft, captured);
+          var result = isolatedActivityReviewResult(state.authenticatedMaterials(), packet.packetId(), source);
+          return completeActivityContinuation(configuration, state, store, destination, request, write, result);
+        });
+  }
+
+  @FunctionalInterface
+  private interface ActivityContinuationOperation {
+    AnalysisRunOutput apply(RunStoreHandle store, AnalysisRunId destination, AnalysisRunRequest request, boolean write);
+  }
+
+  private static void saveActivityContinuation(RepositoryRunConfiguration configuration, CodeReadingMaterialInput state,
+      ModelJobsConfiguration jobs, ObjectNode declaration, ObjectNode receipt, String operation, String expected,
+      PrintWriter output, ActivityContinuationOperation action) throws IOException {
+    String digest = verifyActivityContinuationReceipt(configuration.canonicalJson(), receipt, expected, output);
+    if ("PREPARE".equals(operation)) return;
+    var codec = configuration.canonicalJson();
+    String bindingKey = activityContinuationBindingKey(codec, receipt, digest);
+    Path bindingFile = jobs.journalDirectory().resolve("activity-continuation-" + bindingKey + ".json");
+    Path lockFile = jobs.journalDirectory().resolve("activity-continuation-" + bindingKey + ".lock");
+    try (RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore());
+        FileChannel lock = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS);
+        var held = lock.tryLock()) {
+      if (held == null) throw failure("ACTIVITY_CONTINUATION_BUSY");
+      var request = modelBatchRequest(codeReadingSourceRequest(configuration, store, state),
+          state.verifiedSourceBasis(), artifactReference(configuration.policyRegistry().reference()));
+      String target = receipt.path("target").asText();
+      if ("CUMULATIVE".equals(target)) {
+        request = activityContinuationRunRequest(request, "activity-cumulative:", digest);
+      } else if ("SLICE".equals(target)) {
+        request = activityContinuationRunRequest(request, "activity-continuation-slice:", digest);
+      }
+      var record = receipt.deepCopy();
+      AnalysisRunId run;
+      boolean write = !Files.exists(bindingFile, LinkOption.NOFOLLOW_LINKS);
+      if (write) {
+        if (!"EXECUTE".equals(operation)) throw failure("ACTIVITY_CONTINUATION_BINDING_MISSING");
+        if (Set.of("NEXT_SELECTION", "SLICE").contains(target)) configuration.requireModelJobsForExecution();
+        run = queuedRun(store, null, null, request).runId();
+        record.put("destinationRun", run.value());
+        writeIdempotentlyAtomically(bindingFile, codec.encodeCanonical(record).copyToByteArray(),
+            "ACTIVITY_CONTINUATION_BINDING_INVALID", "ACTIVITY_CONTINUATION_BINDING_DRIFT",
+            "ACTIVITY_CONTINUATION_BINDING_WRITE_FAILED");
+        writeIdempotentlyAtomically(activityContinuationBoundIdentity(jobs, run),
+            codec.encodeCanonical(JsonNodeFactory.instance.objectNode().put("preparedSha256", digest)
+                .put("target", receipt.path("target").asText())).copyToByteArray(),
+            "ACTIVITY_CONTINUATION_BINDING_INVALID", "ACTIVITY_CONTINUATION_BINDING_DRIFT",
+            "ACTIVITY_CONTINUATION_BINDING_WRITE_FAILED");
+        RunStoreBootstrap.transitionAnalysisRun(store, run, AnalysisRunLifecycleState.QUEUED,
+            AnalysisRunLifecycleState.RUNNING);
+      } else {
+        var saved = readActivityRecoveryObject(bindingFile);
+        run = AnalysisRunId.parse(stateText(saved, "destinationRun"));
+        if (!codec.encodeCanonical(record.put("destinationRun", run.value())).equals(codec.encodeCanonical(saved))
+            || "REOPEN".equals(operation) && !run.value().equals(stateText(declaration, "destinationRun"))
+            || !request.equals(RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, run).request())
+            || !digest.equals(readActivityRecoveryObject(activityContinuationBoundIdentity(jobs, run))
+                .path("preparedSha256").asText())) {
+          throw failure("ACTIVITY_CONTINUATION_BINDING_DRIFT");
+        }
+      }
+      try {
+        AnalysisRunOutput result = action.apply(store, run, request, write);
+        if (write) {
+          if (result != null) RunStoreBootstrap.recordAnalysisRunOutput(store, run, result);
+          RunStoreBootstrap.transitionAnalysisRun(store, run, AnalysisRunLifecycleState.RUNNING,
+              result != null && !result.hasCompletedActivities()
+                  ? AnalysisRunLifecycleState.FAILED : AnalysisRunLifecycleState.FINISHED);
+        }
+      } catch (RuntimeException rejected) {
+        if (write) RunStoreBootstrap.transitionAnalysisRun(store, run, AnalysisRunLifecycleState.RUNNING,
+            AnalysisRunLifecycleState.FAILED);
+        throw rejected;
+      }
+      output.printf("modelBatchId=%s%nactivityContinuation=%s%n", run.value(), write ? "SAVED" : "REOPENED");
+    } catch (OverlappingFileLockException busy) {
+      throw failure("ACTIVITY_CONTINUATION_BUSY");
+    }
+  }
+
+  static String activityContinuationBindingKey(CanonicalJsonCodec codec, ObjectNode receipt, String preparedSha256) {
+    if (!Set.of("NEXT_SELECTION", "SLICE").contains(receipt.path("target").asText())) return preparedSha256;
+    ObjectNode intent = stateObject(receipt, "intent").deepCopy();
+    intent.remove("originalConfiguration");
+    intent.remove("bodyOrder");
+    intent.remove("failedSelectionReservationId");
+    intent.put("materialBasisSha256", stateText(receipt, "materialBasisSha256"));
+    return sha256(codec.encodeCanonical(intent).copyToByteArray());
+  }
+
+  private static AnalysisRunRequest activityContinuationRunRequest(
+      AnalysisRunRequest original, String prefix, String digest) {
+    return AnalysisRunRequest.analysis(original.selectedSourceBasis(), original.frozenRepositoryRequestRef(),
+        original.profileBundleRef(), original.resourceBudgetRef(), original.toolchainRef(), original.schemaBundleRef(),
+        original.promptBundleRef(), original.organizationRegistrySeedRef(), original.artifactPolicyRegistryRef(),
+        new ArtifactReference(new ArtifactId(prefix + digest), new Sha256Digest(digest)),
+        original.readerCandidateRound(), original.parentCandidateRef(), original.approvedFindingRefs());
+  }
+
+  private static void verifyCumulativeActivityAdmission(RepositoryRunConfiguration configuration, RunStoreHandle store,
+      CodeReadingMaterialInput state, AnalysisRunId batch, ActivityExplanationResult published) {
+    var request = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, batch).request();
+    String seriesId = request.candidateSeriesRef().artifactId().value();
+    if (!seriesId.startsWith("activity-cumulative:")) return;
+    String expected = seriesId.substring("activity-cumulative:".length());
+    var jobs = configuration.requireModelJobsForStorage();
+    var receipt = readActivityRecoveryObject(jobs.journalDirectory().resolve("activity-continuation-" + expected + ".json"));
+    if (!batch.value().equals(receipt.path("destinationRun").asText())
+        || !state.materialBasisSha256().equals(receipt.path("materialBasisSha256").asText())
+        || !"CUMULATIVE".equals(receipt.path("target").asText())) {
+      throw failure("ACTIVITY_CUMULATIVE_ADMISSION_MISMATCH");
+    }
+    ObjectNode preparation = receipt.deepCopy();
+    preparation.remove("destinationRun");
+    var codec = configuration.canonicalJson();
+    if (!expected.equals(sha256(codec.encodeCanonical(preparation).copyToByteArray()))
+        || !expected.equals(request.candidateSeriesRef().sha256().value())) {
+      throw failure("ACTIVITY_CUMULATIVE_ADMISSION_MISMATCH");
+    }
+    try {
+      var expectedResult = deriveActivityCumulative(configuration, jobs, state, stateObject(receipt, "intent"));
+      String digest = activityCumulativeDigest(codec, expectedResult);
+      if (!digest.equals(receipt.path("outputSha256").asText())
+          || !samePublishedActivities(expectedResult, published)) {
+        throw failure("ACTIVITY_CUMULATIVE_ADMISSION_MISMATCH");
+      }
+    } catch (IOException unavailable) {
+      throw failure("ACTIVITY_CUMULATIVE_ADMISSION_MISMATCH");
+    }
+  }
+
+  private static Path activityContinuationBoundIdentity(ModelJobsConfiguration jobs, AnalysisRunId run) {
+    return jobs.journalDirectory().resolve("activity-continuation-run-" + run.value().substring("analysis-run:".length()) + ".json");
+  }
+
+  private static AnalysisRunOutput completeActivityContinuation(RepositoryRunConfiguration configuration,
+      CodeReadingMaterialInput state, RunStoreHandle store, AnalysisRunId destination, AnalysisRunRequest request,
+      boolean write, ActivityExplanationResult expected) {
+    var modules = moduleArtifacts(configuration, store);
+    if (write) {
+      var checkpoint = activityCheckpointPublisher(configuration, modules).publishStep05(
+          destination, state.readingMaterialCheckpoint(), inputStepArtifacts(configuration, store),
+          artifactControls(request), state.authenticatedMaterials(), expected.reviewedActivities(), expected.coverage(),
+          expected.unexplainedActivityEntries(), expected.packetCompletion().orElseThrow());
+      boolean complete = !expected.packetCompletion().orElseThrow().isEmpty()
+          && expected.packetCompletion().orElseThrow().stream().allMatch(p ->
+              ActivityPacketCompletion.Completion.COMPLETE.equals(p.completion()));
+      return codeReadingActivityOutput(state, state.sourceRunId(), state.readingMaterialCheckpoint(), checkpoint, complete);
+    }
+    var current = RunStoreBootstrap.reopenAnalysisRunOutput(store, destination)
+        .filter(AnalysisRunOutput::hasActivityCheckpoint)
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_PUBLICATION_MISSING"));
+    var actual = new ActivityExplanationCheckpointReader(modules).reopen(current.activityCheckpoint());
+    if (!current.readingMaterialCheckpoint().equals(state.readingMaterialCheckpoint())
+        || !samePublishedActivities(expected, actual)) {
+      throw failure("ACTIVITY_CONTINUATION_PUBLICATION_DRIFT");
+    }
+    return current;
+  }
+
+  static boolean samePublishedActivities(ActivityExplanationResult expected, ActivityExplanationResult actual) {
+    var packetOrder = java.util.Comparator.comparing(ActivityPacketCompletion::packetId);
+    var activityOrder = java.util.Comparator.comparing(ReviewedActivity::activityId);
+    return expected.reviewedActivities().stream().sorted(activityOrder).toList()
+        .equals(actual.reviewedActivities().stream().sorted(activityOrder).toList())
+        && expected.coverage().equals(actual.coverage())
+        && expected.unexplainedActivityEntries().equals(actual.unexplainedActivityEntries())
+        && expected.packetCompletion().map(values -> values.stream().sorted(packetOrder).toList())
+            .equals(actual.packetCompletion().map(values -> values.stream().sorted(packetOrder).toList()));
+  }
+
+  private static void executeActivityCumulative(RepositoryRunConfiguration configuration,
+      Arguments arguments, ObjectNode declaration, String operation, PrintWriter output) {
+    var fields = new HashSet<>(Set.of("operation", "target", "baselineRun", "plans", "slices"));
+    if (declaration.has("coverageBasis")) fields.add("coverageBasis");
+    String expected = "PREPARE".equals(operation) ? null : activityRecoveryDigest(declaration, "preparedSha256");
+    if (expected != null) fields.add("preparedSha256");
+    if ("REOPEN".equals(operation)) fields.add("destinationRun");
+    requireFields(declaration, fields);
+    var jobs = configuration.requireModelJobsForStorage();
+    String tier = jobs.requireCurrentSerialCodexProvider().serviceTier();
+    if (!Set.of("default", "fast").contains(tier)) throw failure("ACTIVITY_CONTINUATION_PROVIDER_TIER_REQUIRED");
+    var state = loadCodeReadingInput(configuration, arguments.materialRunId(), arguments.technicalConfiguration());
+    requireSharedReadingBudget(jobs, state);
+    try {
+      var result = deriveActivityCumulative(configuration, jobs, state, declaration);
+      var codec = configuration.canonicalJson();
+      var sealed = declaration.deepCopy();
+      sealed.remove(List.of("operation", "preparedSha256", "destinationRun"));
+      var receipt = JsonNodeFactory.instance.objectNode().put("schemaVersion", "activity-exact-continuation-preparation")
+          .put("target", "CUMULATIVE").put("materialRun", state.sourceRunId().value())
+          .put("materialBasisSha256", state.materialBasisSha256()).put("eligible", true)
+          .put("plannedStarts", 0).put("providerTier", tier).put("activities", result.reviewedActivities().size())
+          .put("outputSha256", activityCumulativeDigest(codec, result));
+      receipt.set("intent", sealed);
+      var counts = result.packetCompletion().orElseThrow();
+      receipt.put("packetCount", counts.size()).put("completedPackets", counts.stream()
+          .filter(item -> ActivityPacketCompletion.Completion.COMPLETE.equals(item.completion())).count());
+      saveActivityContinuation(configuration, state, jobs, declaration, receipt, operation, expected,
+          output, (store, destination, request, write) ->
+              completeActivityContinuation(configuration, state, store, destination, request, write, result));
+    } catch (IOException inaccessible) {
+      throw failure("ACTIVITY_CUMULATIVE_IO_FAILED");
+    }
+  }
+
+  private static String activityCumulativeDigest(CanonicalJsonCodec codec, ActivityExplanationResult result) {
+    var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+    var values = JsonNodeFactory.instance.objectNode();
+    values.set("activities", mapper.valueToTree(result.reviewedActivities()));
+    values.set("coverage", mapper.valueToTree(result.coverage()));
+    values.set("packetCompletion", mapper.valueToTree(result.packetCompletion().orElseThrow()));
+    values.set("unexplained", mapper.valueToTree(result.unexplainedActivityEntries()));
+    return sha256(codec.encodeCanonical(values).copyToByteArray());
+  }
+
+  private static ActivityExplanationResult deriveActivityCumulative(RepositoryRunConfiguration configuration,
+      ModelJobsConfiguration jobs, CodeReadingMaterialInput state, ObjectNode declaration) throws IOException {
+    var coverageBasis = !declaration.has("coverageBasis") ? ActivityHistoricalReuseResolver.CumulativeCoverageBasis.AS_ARCHIVED
+        : switch (stateText(declaration, "coverageBasis")) {
+          case "EXACT_SETTLED_ACTIVITY_SCOPE" -> ActivityHistoricalReuseResolver.CumulativeCoverageBasis.EXACT_SETTLED_ACTIVITY_SCOPE;
+          case "EXACT_RETAINED_ACTIVITY_SCOPE" -> ActivityHistoricalReuseResolver.CumulativeCoverageBasis.EXACT_RETAINED_ACTIVITY_SCOPE;
+          default -> throw failure("ACTIVITY_CUMULATIVE_COVERAGE_BASIS_INVALID");
+        };
+    var materials = state.authenticatedMaterials();
+    var resolver = new ActivityHistoricalReuseResolver(jobs.journalDirectory());
+    var baselineRun = AnalysisRunId.parse(stateText(declaration, "baselineRun"));
+    if (!declaration.path("plans").isArray() || !declaration.path("slices").isArray()
+        || declaration.path("plans").isEmpty() && declaration.path("slices").isEmpty()) {
+      throw failure("ACTIVITY_CUMULATIVE_INPUT_MISSING");
+    }
+    Map<ImmutableBytes, SettledActivityLedger> settledLedgers = new HashMap<>();
+    try (var store = RunStoreBootstrap.open(configuration.runStore())) {
+      requireCodeReadingBatchSource(configuration, store, state, baselineRun);
+      var baseline = reopenCodeReadingActivitiesForReuse(configuration, store, state, baselineRun);
+      var baselineRequest = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, baselineRun).request();
+      if (baselineRequest.candidateSeriesRef().artifactId().value().startsWith("activity-cumulative:")) {
+        throw failure("ACTIVITY_CUMULATIVE_ORIGINAL_BASELINE_REQUIRED");
+      }
+      Map<String, ObjectNode> currentPlans = new java.util.LinkedHashMap<>();
+      for (JsonNode value : declaration.path("plans")) {
+        ObjectNode plan = stateObjectValue(value);
+        String packetId = stateText(plan, "packetId");
+        ObjectNode saved;
+        if ("CONTINUATION".equals(plan.path("kind").asText())) {
+          requireFields(plan, Set.of("kind", "run", "packetId", "sliceKey"));
+          saved = reopenContinuedSlicePlan(configuration, jobs, store, state, plan);
+        } else if ("FINAL_SELECTION".equals(plan.path("kind").asText())) {
+          requireFields(plan, Set.of("kind", "packetId", "originalRun", "originalConfiguration",
+              "planJobKey", "selection"));
+          saved = reopenCumulativeFinalSelection(configuration, state, plan, packetId);
+        } else {
+          requireFields(plan, Set.of("packetId", "originalRun", "originalConfiguration", "planJobKey"));
+          saved = certifiedCumulativePlan(configuration, state, plan, packetId);
+        }
+        if (currentPlans.putIfAbsent(packetId, saved) != null) throw failure("ACTIVITY_CUMULATIVE_DUPLICATE_PLAN");
+      }
+      List<ActivityHistoricalReuseResolver.VerifiedSlice> slices = new java.util.ArrayList<>();
+      for (JsonNode value : declaration.path("slices")) {
+        ObjectNode source = stateObjectValue(value);
+        String type = stateText(source, "kind");
+        if ("SETTLED".equals(type)) {
+          slices.add(certifySettledCumulativeSlice(configuration, jobs, state, source, resolver, settledLedgers));
+          continue;
+        }
+        var parent = AnalysisRunId.parse(stateText(source, "run"));
+        requireCodeReadingBatchSource(configuration, store, state, parent);
+        var publication = reopenCodeReadingActivitiesForReuse(configuration, store, state, parent);
+        String packetId = stateText(source, "packetId");
+        var packet = materials.packets().stream().filter(item -> packetId.equals(item.packetId()))
+            .findFirst().orElseThrow(() -> failure("ACTIVITY_CUMULATIVE_PACKET_MISSING"));
+        if ("NATIVE".equals(type)) {
+          requireFields(source, Set.of("kind", "run", "packetId", "sliceKey", "jobKey",
+              "originalRun", "originalConfiguration", "planJobKey"));
+          var plan = certifiedCumulativePlan(configuration, state, source, packetId);
+          slices.add(resolver.certifySlice(packet, plan, stateText(source, "sliceKey"), parent,
+              activityRecoveryDigest(source, "jobKey"), publication));
+        } else if ("CONTINUATION".equals(type)) {
+          requireFields(source, Set.of("kind", "run", "packetId", "sliceKey"));
+          var plan = reopenContinuedSlicePlan(configuration, jobs, store, state, source);
+          var proof = continuationSliceProof(jobs, parent);
+          String jobKey = activityRecoveryDigest(stateObject(proof, "preparation"), "sliceJobKey");
+          slices.add(resolver.certifySlice(packet, plan, stateText(source, "sliceKey"), parent, jobKey, publication));
+        } else if ("RECOVERED".equals(type) || "CAPTURED".equals(type)) {
+          var required = new HashSet<>(Set.of("kind", "run", "packetId", "originalRun",
+              "originalConfiguration", "recoveryConfiguration", "draftReservationId", "draftSha256"));
+          boolean settledReview = "RECOVERED".equals(type) && source.has("failedReviewReservationId");
+          if (settledReview) required.addAll(Set.of("failedReviewReservationId", "planJobKey"));
+          if (source.has("childCaptureDirectory")) required.add("childCaptureDirectory");
+          if ("CAPTURED".equals(type)) {
+            required.addAll(Set.of("reviewReservationId", "reviewSha256"));
+            if (source.has("reviewChildCaptureDirectory")) {
+              required.addAll(Set.of("reviewChildCaptureDirectory", "reviewChildCaptureReceipt"));
+            }
+          }
+          requireFields(source, required);
+          var original = RepositoryRunConfiguration.load(argumentPath(stateText(source, "originalConfiguration")));
+          var originalRun = AnalysisRunId.parse(stateText(source, "originalRun"));
+          var originalJobs = original.requireModelJobsForStorage();
+          var recovery = RepositoryRunConfiguration.load(argumentPath(stateText(source, "recoveryConfiguration")));
+          var recoveryJobs = recovery.requireModelJobsForStorage();
+          if (settledReview && (source.has("childCaptureDirectory")
+              || !compactActivityReviewProfile(original.activityProfile(), recovery.activityProfile()))) {
+            throw failure("ACTIVITY_REVIEW_RECOVERY_CONFIGURATION_MISMATCH");
+          }
+          verifyContinuationLedgerLineage(jobs, originalJobs, originalRun);
+          verifyContinuationLedgerLineage(jobs, recoveryJobs, parent);
+          var frozen = authenticateActivityContinuationOriginal(configuration, original, state, originalRun);
+          var originStore = new PrivateModelJobResultStore(originalJobs.journalDirectory(), originalRun, "configured-reading");
+          var originBudget = reopenSharedReadingBudget(originStore, originalJobs.readingBudget());
+          var reservation = activityRecoveryDigest(source, "draftReservationId");
+          var draft = settledReview
+              ? authenticateSettledActivityReviewDraft(source, originalRun, originalJobs, originStore,
+                  originBudget, reservation, frozen, configuration.canonicalJson())
+              : authenticateRecoveredActivityDraft(source, originalRun, originalJobs, originStore, originBudget,
+                  reservation, frozen, configuration.canonicalJson(), "CAPTURED".equals(type));
+          var verifier = ActivityExplainer.forExecution(activityReviewVerificationConfiguration(recovery, recoveryJobs, parent));
+          ActivityExplanationResult rederived;
+          if ("CAPTURED".equals(type)) {
+            var captured = authenticateActivityCapturedReview(source, originalRun, originalJobs, originStore,
+                originBudget, configuration.canonicalJson());
+            rederived = verifier.reopenCapturedReview(packet, original.activityProfile(), draft, captured);
+          } else {
+            rederived = verifier.reopenRecoveredReview(packet, recovery.activityProfile(), draft);
+          }
+          slices.add(resolver.certifyReopenedSlice(packet, draft, parent, publication, rederived));
+        } else {
+          throw failure("ACTIVITY_CUMULATIVE_SLICE_KIND_INVALID");
+        }
+      }
+      return resolver.aggregate(materials, baseline, currentPlans, slices, coverageBasis);
+    } finally {
+      settledLedgers.values().forEach(ledger -> ledger.completed().close());
+    }
+  }
+
+  private record SettledActivityLedger(PrivateModelJobResultStore.ReadingBudgetBinding binding,
+      PrivateModelJobResultStore.CompletedOntologyReadingVerification completed) {}
+
+  private static SettledActivityLedger openSettledActivityLedger(PrivateModelJobResultStore owner,
+      ObjectNode history, ObjectNode dispatch) {
+    PrivateModelJobResultStore.ReadingBudgetBinding bound;
+    if (history.equals(dispatch)) {
+      // A conventional frozen identity can be reconstructed without scanning any events. The
+      // completed view subsequently authenticates both the exact limits and every ledger event.
+      bound = owner.bindFrozenOntologyReadingBudget(stateText(history, "cohortId"),
+          stateText(history, "sourceBasisSha256"), sharedReadingBudgetEntries(history),
+          statePositiveInt(history, "maxStarts"), statePositiveInt(history, "maxConcurrency"));
+    } else {
+      bound = reopenSharedReadingBudget(owner, history);
+      owner.verifyOntologyReadingBudgetContinuation(bound, reopenSharedReadingBudget(owner, dispatch));
+    }
+    return new SettledActivityLedger(bound, owner.openCompletedOntologyReadingVerification(bound));
+  }
+
+  private static ActivityHistoricalReuseResolver.VerifiedSlice certifySettledCumulativeSlice(
+      RepositoryRunConfiguration configuration, ModelJobsConfiguration jobs, CodeReadingMaterialInput state,
+      ObjectNode source, ActivityHistoricalReuseResolver resolver,
+      Map<ImmutableBytes, SettledActivityLedger> settledLedgers) throws IOException {
+    requireFields(source, Set.of("kind", "originalRun", "originalConfiguration", "packetId", "sliceKey",
+        "planJobKey", "draftReservationId", "draftSha256", "reviewReservationId", "reviewSha256"));
+    var original = RepositoryRunConfiguration.load(argumentPath(stateText(source, "originalConfiguration")));
+    var originalRun = AnalysisRunId.parse(stateText(source, "originalRun"));
+    var originalJobs = original.requireModelJobsForStorage();
+    requireContinuationJournal(jobs, originalJobs);
+    var frozen = authenticateActivityContinuationOriginal(configuration, original, state, originalRun);
+    var codec = configuration.canonicalJson();
+    String packetId = stateText(source, "packetId");
+    var packet = state.authenticatedMaterials().packets().stream()
+        .filter(item -> packetId.equals(item.packetId()))
+        .findFirst().orElseThrow(() -> failure("ACTIVITY_CUMULATIVE_PACKET_MISSING"));
+    var originalActivity = new PrivateModelJobResultStore(originalJobs.journalDirectory(), originalRun, "activity");
+    var plan = originalActivity.readActivityReadingPlan(activityRecoveryDigest(source, "planJobKey"))
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_ORIGINAL_PLAN_MISSING"));
+    if (!packetId.equals(stateText(plan, "packetId"))) throw failure("ACTIVITY_CUMULATIVE_PLAN_PACKET_MISMATCH");
+    var originalProvider = new PrivateModelJobResultStore(originalJobs.journalDirectory(), originalRun, "configured-reading");
+    ObjectNode originalBudget = originalJobs.readingBudget();
+    var ledger = settledLedgers.computeIfAbsent(codec.encodeCanonical(originalBudget),
+        key -> openSettledActivityLedger(originalProvider, originalBudget, jobs.readingBudget()));
+    var budget = ledger.binding();
+    var draft = authenticateRecoveredActivityDraft(source, originalRun, originalJobs, originalProvider, budget,
+        activityRecoveryDigest(source, "draftReservationId"), frozen, codec, true, plan, ledger.completed());
+    var draftRequest = draft.savedDraftRequest();
+    if (!stateText(source, "sliceKey").equals(draftRequest.at("/input/interpretationScope/sliceKey").asText())) {
+      throw failure("ACTIVITY_CUMULATIVE_SETTLED_SLICE_MISMATCH");
+    }
+    var review = authenticateActivityCapturedReview(source, originalRun, originalJobs, originalProvider, budget, codec,
+        ledger.completed());
+    var verifier = ActivityExplainer.forExecution(activityReviewVerificationConfiguration(original, originalJobs, originalRun));
+    var rederived = verifier.rederiveCapturedReview(packet, original.activityProfile(), draft, review);
+    return resolver.certifySettledSlice(packet, originalRun, activityRecoveryDigest(draftRequest, "jobKey"),
+        draft, review, rederived);
+  }
+
+  private static ObjectNode continuationSliceProof(ModelJobsConfiguration jobs, AnalysisRunId owner) {
+    return new PrivateModelJobResultStore(jobs.journalDirectory(), owner, "activity")
+        .readActivityReadingPlan("activity-continuation-slice")
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_SLICE_PROOF_MISSING"));
+  }
+
+  private static ObjectNode reopenContinuedSlicePlan(RepositoryRunConfiguration configuration,
+      ModelJobsConfiguration jobs, RunStoreHandle store, CodeReadingMaterialInput state, ObjectNode reference) {
+    AnalysisRunId owner = AnalysisRunId.parse(stateText(reference, "run"));
+    requireCodeReadingBatchSource(configuration, store, state, owner);
+    var frozen = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, owner).request().candidateSeriesRef();
+    String expected = frozen.sha256().value();
+    if (!(("activity-continuation-slice:" + expected).equals(frozen.artifactId().value()))) {
+      throw failure("ACTIVITY_CONTINUATION_SLICE_PROOF_MISMATCH");
+    }
+    var proof = continuationSliceProof(jobs, owner);
+    var preparation = stateObject(proof, "preparation");
+    if (!state.materialBasisSha256().equals(preparation.path("materialBasisSha256").asText())) {
+      throw failure("ACTIVITY_CONTINUATION_SLICE_PROOF_MISMATCH");
+    }
+    return verifyContinuedSlicePlan(configuration.canonicalJson(), proof, owner.value(), expected,
+        stateText(reference, "packetId"), stateText(reference, "sliceKey"));
+  }
+
+  static ObjectNode verifyContinuedSlicePlan(CanonicalJsonCodec codec, ObjectNode proof, String owner,
+      String preparationSha, String packetId, String sliceKey) {
+    requireFields(proof, Set.of("destinationRun", "preparation", "plan"));
+    var preparation = stateObject(proof, "preparation");
+    var plan = stateObject(proof, "plan");
+    if (!owner.equals(proof.path("destinationRun").asText())
+        || !"SLICE".equals(preparation.path("target").asText())
+        || !packetId.equals(preparation.at("/intent/packetId").asText())
+        || !packetId.equals(plan.path("packetId").asText())
+        || !sliceKey.equals(preparation.path("sliceKey").asText())
+        || !preparationSha.equals(sha256(codec.encodeCanonical(preparation).copyToByteArray()))
+        || !sha256(codec.encodeCanonical(plan).copyToByteArray())
+            .equals(preparation.path("continuationPlanSha256").asText())) {
+      throw failure("ACTIVITY_CONTINUATION_SLICE_PROOF_MISMATCH");
+    }
+    return plan;
+  }
+
+  private static ObjectNode certifiedCumulativePlan(RepositoryRunConfiguration configuration, CodeReadingMaterialInput state,
+      ObjectNode declaration, String packetId) {
+    var original = RepositoryRunConfiguration.load(argumentPath(stateText(declaration, "originalConfiguration")));
+    var originalRun = AnalysisRunId.parse(stateText(declaration, "originalRun"));
+    var originalJobs = original.requireModelJobsForStorage();
+    var currentJobs = configuration.requireModelJobsForStorage();
+    verifyContinuationLedgerLineage(currentJobs, originalJobs, originalRun);
+    authenticateActivityContinuationOriginal(configuration, original, state, originalRun);
+    var store = new PrivateModelJobResultStore(originalJobs.journalDirectory(), originalRun, "activity");
+    var saved = store.readActivityReadingPlan(activityRecoveryDigest(declaration, "planJobKey"))
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_ORIGINAL_PLAN_MISSING"));
+    if (!packetId.equals(stateText(saved, "packetId"))) throw failure("ACTIVITY_CUMULATIVE_PLAN_PACKET_MISMATCH");
+    return saved;
+  }
+
+  private static ObjectNode reopenCumulativeFinalSelection(RepositoryRunConfiguration configuration,
+      CodeReadingMaterialInput state, ObjectNode declaration, String packetId) throws IOException {
+    var original = RepositoryRunConfiguration.load(argumentPath(stateText(declaration, "originalConfiguration")));
+    var originalRun = AnalysisRunId.parse(stateText(declaration, "originalRun"));
+    var originalJobs = original.requireModelJobsForStorage();
+    requireContinuationJournal(configuration.requireModelJobsForStorage(), originalJobs);
+    var frozen = authenticateActivityContinuationOriginal(configuration, original, state, originalRun);
+    var packet = state.authenticatedMaterials().packets().stream()
+        .filter(item -> packetId.equals(item.packetId())).findFirst()
+        .orElseThrow(() -> failure("ACTIVITY_CUMULATIVE_PACKET_MISSING"));
+    var stages = new PrivateModelJobResultStore(originalJobs.journalDirectory(), originalRun, "activity");
+    var view = new ActivityMaterialProjector().project(packet, original.activityProfile());
+    var origin = new ActivitySelectionOrigin(original, originalJobs, stages, view, declaration,
+        sha256(configuration.canonicalJson().encodeCanonical(frozen).copyToByteArray()));
+    var saved = reopenActivityContinuationSelection(configuration, state, origin,
+        stateObject(declaration, "selection")).plan().toPrivateRecord();
+    if (!packetId.equals(stateText(saved, "packetId")) || !saved.path("finishReading").asBoolean()
+        || saved.path("remainingNavigationPages").asInt(-1) != 0) {
+      throw failure("ACTIVITY_CUMULATIVE_SELECTION_NOT_FINAL");
+    }
+    return saved;
+  }
+
+  private static ObjectNode stateObjectValue(JsonNode element) {
+    if (!(element instanceof ObjectNode value)) throw failure("ACTIVITY_CONTINUATION_DECLARATION_INVALID");
+    return value;
+  }
+
+  private static void executeRecoveredActivityReview(
+      RepositoryRunConfiguration configuration, Arguments arguments, PrintWriter output) {
+    Path declarationPath = arguments.activityReviewResume();
+    ObjectNode declaration = readActivityRecoveryObject(declarationPath);
+    boolean childCapture = declaration.has("childCaptureDirectory");
+    boolean settledReview = declaration.has("failedReviewReservationId");
+    Set<String> fields = new HashSet<>(Set.of(
+        "originalConfiguration", "originalRun", "baselineRun", "draftReservationId", "draftSha256"));
+    if (childCapture) fields.add("childCaptureDirectory");
+    if (settledReview) fields.addAll(Set.of("failedReviewReservationId", "planJobKey"));
+    requireFields(declaration, fields);
+    AnalysisRunId originalRun = AnalysisRunId.parse(stateText(declaration, "originalRun"));
+    AnalysisRunId baselineRun = AnalysisRunId.parse(stateText(declaration, "baselineRun"));
+    String reservation = activityRecoveryDigest(declaration, "draftReservationId");
+    RepositoryRunConfiguration original = RepositoryRunConfiguration.load(
+        argumentPath(stateText(declaration, "originalConfiguration")));
+    ModelJobsConfiguration originalJobs = original.requireModelJobsForStorage();
+    ModelJobsConfiguration currentJobs = configuration.requireModelJobsForStorage();
+    var before = originalJobs.requireCurrentSerialCodexProvider();
+    var current = currentJobs.requireCurrentSerialCodexProvider();
+    if (originalJobs.readingBudget() == null
+        || (!settledReview && !originalJobs.readingBudget().equals(currentJobs.readingBudget()))
+        || !(settledReview ? "fast" : "default").equals(current.serviceTier())
+        || !"fast".equals(before.serviceTier())
+        || !before.model().equals(current.model())
+        || !before.reasoningEffort().equals(current.reasoningEffort())
+        || !(settledReview
+            ? !childCapture && compactActivityReviewProfile(original.activityProfile(), configuration.activityProfile())
+            : original.activityProfile().equals(configuration.activityProfile()))
+        || !original.activityReadingProfile().equals(configuration.activityReadingProfile())
+        || originalRun.equals(baselineRun)) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_CONFIGURATION_MISMATCH");
+    }
+    if (settledReview) verifyContinuationLedgerLineage(currentJobs, originalJobs, originalRun);
+    CodeReadingMaterialInput state = loadCodeReadingInput(
+        configuration, arguments.materialRunId(), arguments.technicalConfiguration());
+    requireSharedReadingBudget(currentJobs, state);
+    var originStore = new PrivateModelJobResultStore(originalJobs.journalDirectory(), originalRun,
+        "configured-reading");
+    var originBudget = reopenSharedReadingBudget(originStore, originalJobs.readingBudget());
+    String target = sha256((originBudget.cohortId() + "\n" + originalRun.value() + "\n" + reservation)
+        .getBytes(StandardCharsets.UTF_8));
+    Path binding = currentJobs.journalDirectory().resolve("activity-review-resume-" + target + ".json");
+    Path lock = currentJobs.journalDirectory().resolve("activity-review-resume-" + target + ".lock");
+    try (RunStoreHandle originalStore = RunStoreBootstrap.open(original.runStore());
+         RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore());
+         FileChannel channel = FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+             LinkOption.NOFOLLOW_LINKS);
+         var held = channel.tryLock()) {
+      if (held == null) throw failure("ACTIVITY_REVIEW_RECOVERY_BUSY");
+      var lifecycle = RunStoreBootstrap.reopenAnalysisRun(originalStore, originalRun).lifecycleState();
+      if ((settledReview
+          ? !Set.of(AnalysisRunLifecycleState.FAILED, AnalysisRunLifecycleState.FINISHED).contains(lifecycle)
+          : lifecycle != AnalysisRunLifecycleState.RUNNING)
+          || !state.verifiedSourceBasis().equals(
+              RunStoreBootstrap.reopenPersistedAnalysisRunRequest(originalStore, originalRun)
+                  .request().selectedSourceBasis())) {
+        throw failure("ACTIVITY_REVIEW_RECOVERY_ORIGINAL_RUN_MISMATCH");
+      }
+      ObjectNode frozen = readModelJobExecutionConfiguration(originalJobs, originalRun);
+      requireCodeReadingModelJobExecutionConfiguration(frozen);
+      if (!originalRun.value().equals(stateText(frozen, "modelBatchId"))
+          || !state.sourceRunId().value().equals(stateText(frozen, "sourceRunId"))
+          || !originalJobs.canonicalSha256().equals(stateText(frozen, "modelJobsSha256"))
+          || !configuration.canonicalJson().encodeCanonical(originalJobs.normalizedNonSecretDocument())
+              .equals(configuration.canonicalJson().encodeCanonical(frozen.path("modelJobs")))
+          || !state.materialBasisSha256().equals(stateText(frozen, "materialBasisSha256"))
+          || !state.readingMaterialCheckpoint().equals(SavedCodeReadingMaterialRunStateCodec
+              .loadCheckpoint(stateObject(frozen, "readingMaterialCheckpoint")))
+          || !activityReadingProfileJson(original.activityReadingProfile()).equals(frozen.path("activityReading"))) {
+        throw failure("ACTIVITY_REVIEW_RECOVERY_ORIGINAL_FREEZE_MISMATCH");
+      }
+      requireCodeReadingBatchSource(configuration, store, state, baselineRun);
+      ActivityExplanationResult baseline = reopenCodeReadingActivitiesForReuse(configuration, store, state, baselineRun);
+      CanonicalAnalysisStepArtifactStore steps = inputStepArtifacts(configuration, store);
+      CodeReadingMaterialSet materials = reopenCodeReadingInput(configuration, state, steps);
+      var codec = configuration.canonicalJson();
+      ActivityExplainer.RecoveredDraft recovered = settledReview
+          ? authenticateSettledActivityReviewDraft(declaration, originalRun, originalJobs,
+              originStore, originBudget, reservation, frozen, codec)
+          : authenticateRecoveredActivityDraft(declaration, originalRun, originalJobs, originStore,
+              originBudget, reservation, frozen, codec);
+      String packetId = recovered.savedReadingPlan().path("packetId").asText();
+      CodeReadingMaterialSet.Packet packet = materials.packets().stream()
+          .filter(item -> item.packetId().equals(packetId)).findFirst()
+          .orElseThrow(() -> failure("ACTIVITY_REVIEW_RECOVERY_PACKET_MISSING"));
+      if (baseline.packetCompletion().orElseThrow().stream().noneMatch(item ->
+          item.packetId().equals(packetId) && item.completion() != ActivityPacketCompletion.Completion.COMPLETE)) {
+        throw failure("ACTIVITY_REVIEW_RECOVERY_BASELINE_SCOPE_MISMATCH");
+      }
+      if (settledReview) {
+        var verifier = ActivityExplainer.forExecution(activityReviewVerificationConfiguration(
+            configuration, currentJobs, originalRun));
+        verifier.prepareRecoveredDraftReview(packet, configuration.activityProfile(), recovered);
+      }
+      AnalysisRunRequest batchRequest = modelBatchRequest(codeReadingSourceRequest(configuration, store, state),
+          state.verifiedSourceBasis(), artifactReference(configuration.policyRegistry().reference()));
+      ObjectNode frozenTarget = declaration.deepCopy();
+      frozenTarget.set("origin", recovered.origin());
+      frozenTarget.put("currentModelJobsSha256", currentJobs.canonicalSha256());
+      frozenTarget.put("materialBasisSha256", state.materialBasisSha256());
+      frozenTarget.put("baselineReceipt", baseline.checkpoint().moduleReceiptId().value());
+      ObjectNode existing = Files.exists(binding, LinkOption.NOFOLLOW_LINKS)
+          ? readActivityRecoveryObject(binding) : null;
+      AnalysisRunId destination;
+      if (existing == null) {
+        AnalysisRunReference queued = queuedRun(store, null, null, batchRequest);
+        destination = queued.runId();
+        frozenTarget.put("destinationRun", destination.value());
+        writeIdempotentlyAtomically(binding, configuration.canonicalJson().encodeCanonical(frozenTarget).copyToByteArray(),
+            "ACTIVITY_REVIEW_RECOVERY_BINDING_INVALID", "ACTIVITY_REVIEW_RECOVERY_BINDING_CONFLICT",
+            "ACTIVITY_REVIEW_RECOVERY_BINDING_WRITE_FAILED");
+      } else {
+        destination = AnalysisRunId.parse(stateText(existing, "destinationRun"));
+        if (!frozenTarget.put("destinationRun", destination.value()).equals(existing)) {
+          throw failure("ACTIVITY_REVIEW_RECOVERY_BINDING_CONFLICT");
+        }
+      }
+      var run = RunStoreBootstrap.reopenAnalysisRun(store, destination);
+      if (!batchRequest.equals(RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, destination).request())) {
+        throw failure("ACTIVITY_REVIEW_RECOVERY_DESTINATION_REQUEST_MISMATCH");
+      }
+      CanonicalModuleArtifactStore modules = moduleArtifacts(configuration, store);
+      if (run.lifecycleState() != AnalysisRunLifecycleState.QUEUED) {
+        var saved = RunStoreBootstrap.reopenAnalysisRunOutput(store, destination)
+            .filter(AnalysisRunOutput::hasActivityCheckpoint);
+        var verifier = ActivityExplainer.forExecution(activityReviewVerificationConfiguration(
+            configuration, currentJobs, destination));
+        var expected = isolatedActivityReviewResult(materials, packetId,
+            verifier.reopenRecoveredReview(packet, configuration.activityProfile(), recovered));
+        if (saved.isEmpty()) {
+          if (run.lifecycleState() == AnalysisRunLifecycleState.FAILED) {
+            RunStoreBootstrap.transitionAnalysisRun(store, destination, AnalysisRunLifecycleState.FAILED,
+                AnalysisRunLifecycleState.RUNNING);
+          } else if (run.lifecycleState() != AnalysisRunLifecycleState.RUNNING) {
+            throw failure("ACTIVITY_REVIEW_RECOVERY_DESTINATION_STATE_MISMATCH");
+          }
+          AnalysisRunOutput restored = publishRecoveredActivityReview(
+              configuration, state, steps, modules, materials, destination, batchRequest, expected);
+          RunStoreBootstrap.recordAnalysisRunOutput(store, destination, restored);
+          RunStoreBootstrap.transitionAnalysisRun(store, destination, AnalysisRunLifecycleState.RUNNING,
+              AnalysisRunLifecycleState.FAILED);
+          printActivityRecovery(output, destination, baselineRun, restored.activityCheckpoint(), "SAVED_REVIEW_PUBLISHED");
+          return;
+        }
+        var checkpoint = saved.get().activityCheckpoint();
+        var actual = new ActivityExplanationCheckpointReader(modules).reopen(checkpoint);
+        if (!samePublishedActivities(expected, actual)) {
+          throw failure("ACTIVITY_REVIEW_RECOVERY_PUBLICATION_MISMATCH");
+        }
+        if (run.lifecycleState() == AnalysisRunLifecycleState.RUNNING) {
+          RunStoreBootstrap.transitionAnalysisRun(store, destination, AnalysisRunLifecycleState.RUNNING,
+              AnalysisRunLifecycleState.FAILED);
+        }
+        printActivityRecovery(output, destination, baselineRun, checkpoint, "REOPENED");
+        return;
+      }
+      queuedRun(store, null, destination, batchRequest);
+      currentJobs.requireActivityCapacity();
+      var verifier = ActivityExplainer.forExecution(activityReviewVerificationConfiguration(
+          configuration, currentJobs, destination));
+      var prepared = verifier.prepareRecoveredDraftReview(packet, configuration.activityProfile(), recovered);
+      output.printf("reviewPacket=%s%nreviewSlice=%s%nreviewInputSha256=%s%nreviewSchemaSha256=%s%n",
+          packetId, prepared.sliceKey(), prepared.inputSha256(), prepared.outputSchemaSha256());
+      output.flush();
+      configuration.requireModelJobsForExecution();
+      var coordinator = RepositoryAnalysisRunCoordinator.configured(request -> {
+        if (request.intent() != AnalysisExecutionIntent.EXPLAIN_ACTIVITIES || !destination.equals(request.runId())) {
+          throw failure("ANALYSIS_EXECUTION_INTENT_INVALID");
+        }
+        var explainer = ActivityExplainer.forExecution(modelJobExecutionConfiguration(
+            currentJobs, destination, null, configuration.activityReadingProfile()));
+        var selected = explainer.reviewRecoveredDraft(packet, configuration.activityProfile(), recovered);
+        var published = isolatedActivityReviewResult(materials, packetId, selected);
+        return publishRecoveredActivityReview(
+            configuration, state, steps, modules, materials, destination, batchRequest, published);
+      });
+      var finished = new LocalRepositoryAnalysisAgent(store, coordinator).executeStep(
+          new AnalysisStepExecutionRequest(destination, AnalysisExecutionIntent.EXPLAIN_ACTIVITIES, null, null));
+      var saved = RunStoreBootstrap.reopenAnalysisRunOutput(store, finished.runId())
+          .filter(AnalysisRunOutput::hasActivityCheckpoint)
+          .orElseThrow(() -> failure("ACTIVITY_REVIEW_RECOVERY_NOT_PUBLISHED"));
+      printActivityRecovery(output, destination, baselineRun, saved.activityCheckpoint(), "PUBLISHED");
+    } catch (OverlappingFileLockException busy) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_BUSY", busy);
+    } catch (IOException unavailable) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_IO_FAILED", unavailable);
+    }
+  }
+
+  private static AnalysisRunOutput publishRecoveredActivityReview(
+      RepositoryRunConfiguration configuration, CodeReadingMaterialInput state,
+      CanonicalAnalysisStepArtifactStore steps, CanonicalModuleArtifactStore modules,
+      CodeReadingMaterialSet materials, AnalysisRunId destination, AnalysisRunRequest request,
+      ActivityExplanationResult published) {
+    var checkpoint = activityCheckpointPublisher(configuration, modules).publishStep05(
+        destination, state.readingMaterialCheckpoint(), steps, artifactControls(request), materials,
+        published.reviewedActivities(), published.coverage(), published.unexplainedActivityEntries(),
+        published.packetCompletion().orElseThrow());
+    return withSelectedSourceBasis(codeReadingActivityOutput(state, state.sourceRunId(),
+        state.readingMaterialCheckpoint(), checkpoint, false), state.verifiedSourceBasis());
+  }
+
+  private static void printActivityRecovery(PrintWriter output, AnalysisRunId destination,
+      AnalysisRunId baseline, org.sourceanalysis.app.artifact.ModulePublicationReference checkpoint,
+      String disposition) {
+    output.printf("modelBatchId=%s%nbaselineModelBatchId=%s%nactivityCheckpoint=%s%nreviewRecovery=%s%n",
+        destination.value(), baseline.value(), checkpoint.moduleReceiptId().value(), disposition);
+  }
+
+  private static ModelJobExecutionConfiguration activityReviewVerificationConfiguration(
+      RepositoryRunConfiguration configuration, ModelJobsConfiguration jobs, AnalysisRunId run) {
+    String key = jobs.requireCurrentSerialCodexProviderKey();
+    ModelJobProviderConfiguration provider = jobs.provider(key);
+    var runtime = new ModelRuntimeIdentityV1(
+        provider.fast() ? "codex_subscription_fast" : "codex_subscription",
+        provider.model(), provider.reasoningEffort(), "read-only");
+    return new ModelJobExecutionConfiguration(jobs.maxConcurrentJobs(),
+        Map.of(key, new ModelJobProviderBinding(key, provider.quotaScope(), provider.maxConcurrentJobs(),
+            List.of(request -> { throw failure("ACTIVITY_REVIEW_RECOVERY_READ_ONLY"); }), runtime, provider.capacity())),
+        jobs.routing(), jobs.journalDirectory(), run, null, jobs.activityRetry(), configuration.activityReadingProfile(), null);
+  }
+
+  private static boolean compactActivityReviewProfile(
+      ActivityExplanationProfile original, ActivityExplanationProfile current) {
+    return !original.compactReviewJson() && current.equals(new ActivityExplanationProfile(
+        original.maxModelInputBytes(), original.maxModelOutputBytes(), original.maxActivitiesPerMaterial(),
+        original.maxValuesPerField(), original.maxTextCharsPerValue(), true));
+  }
+
+  private static ActivityExplainer.RecoveredDraft authenticateSettledActivityReviewDraft(
+      ObjectNode declaration, AnalysisRunId originalRun, ModelJobsConfiguration jobs,
+      PrivateModelJobResultStore providerStore, PrivateModelJobResultStore.ReadingBudgetBinding budget,
+      String draftReservation, ObjectNode frozen, CanonicalJsonCodec codec) throws IOException {
+    var stages = new PrivateModelJobResultStore(jobs.journalDirectory(), originalRun, "activity");
+    var plan = stages.readActivityReadingPlan(activityRecoveryDigest(declaration, "planJobKey"))
+        .orElseThrow(() -> failure("ACTIVITY_CONTINUATION_ORIGINAL_PLAN_MISSING"));
+    var draft = authenticateRecoveredActivityDraft(declaration, originalRun, jobs, providerStore, budget,
+        draftReservation, frozen, codec, true, plan, null);
+    String reservation = activityRecoveryDigest(declaration, "failedReviewReservationId");
+    var sent = providerStore.readStageAttemptRecord(reservation, "provider-call", 1, "request")
+        .orElseThrow(() -> failure("ACTIVITY_REVIEW_RECOVERY_PROVIDER_REQUEST_MISSING"));
+    var outcome = providerStore.readStageAttemptRecord(reservation, "provider-call", 1, "outcome")
+        .orElseThrow(() -> failure("ACTIVITY_REVIEW_RECOVERY_PROVIDER_OUTCOME_MISSING"));
+    var savedDraft = draft.savedDraftRequest();
+    String jobKey = activityRecoveryDigest(savedDraft, "jobKey");
+    var binding = stateObject(sent, "binding");
+    String prefix = "activity:" + jobKey + ":activity_review:attempt-";
+    String task = stateText(binding, "taskKey");
+    if (!task.startsWith(prefix) || !task.substring(prefix.length()).matches("[1-9][0-9]{0,8}")) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_SETTLED_REVIEW_MISMATCH");
+    }
+    int attempt = Integer.parseInt(task.substring(prefix.length()));
+    var request = stages.readStageAttemptRecord(jobKey, "REVIEW", attempt, "request")
+        .orElseThrow(() -> failure("ACTIVITY_REVIEW_RECOVERY_SETTLED_REVIEW_MISMATCH"));
+    var nativeOutcome = stages.readStageAttemptRecord(jobKey, "REVIEW", attempt, "outcome")
+        .orElseThrow(() -> failure("ACTIVITY_REVIEW_RECOVERY_SETTLED_REVIEW_MISMATCH"));
+    var input = codec.encodeCanonical(stateObject(request, "input"));
+    var schema = codec.encodeCanonical(stateObject(request, "outputSchema"));
+    String instructions = stateText(request, "systemInstructions");
+    var wire = new StructuredModelRequest(task, "ACTIVITY_REVIEW", instructions, input, schema,
+        statePositiveInt(request, "maxOutputBytes"));
+    if (!"model-job-stage-request-v1".equals(request.path("schemaVersion").asText())
+        || !"REVIEW".equals(request.path("stageKey").asText())
+        || !"ACTIVITY_REVIEW".equals(request.path("taskKind").asText())
+        || !jobKey.equals(request.path("jobKey").asText()) || !task.equals(request.path("taskId").asText())
+        || request.path("attemptOrdinal").asInt(-1) != attempt
+        || !request.path("providerBindingKey").equals(savedDraft.path("providerBindingKey"))
+        || !request.path("quotaScope").equals(savedDraft.path("quotaScope"))
+        || wire.maxOutputBytes() != savedDraft.path("maxOutputBytes").asInt(-1)
+        || !"FAILED".equals(nativeOutcome.path("status").asText())
+        || !nativeOutcome.path("requestStarted").asBoolean() || !nativeOutcome.path("requestEnded").asBoolean()
+        || stages.readStageSuccess(jobKey, "REVIEW").isPresent()) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_SETTLED_REVIEW_MISMATCH");
+    }
+    verifySettledActivityReviewCall(originalRun, jobs, providerStore, budget, reservation,
+        wire, draft.runtimeIdentity(), sent, outcome);
+    var origin = draft.origin();
+    origin.putObject("settledReviewFailure").put("reservationId", reservation)
+        .put("reviewInputSha256", sha256(input.copyToByteArray()))
+        .put("reviewSchemaSha256", sha256(schema.copyToByteArray()))
+        .put("reviewPromptSha256", sha256(instructions.getBytes(StandardCharsets.UTF_8)))
+        .put("providerOutcomeSha256", sha256(codec.encodeCanonical(outcome).copyToByteArray()));
+    return new ActivityExplainer.RecoveredDraft(draft.savedReadingPlan(), savedDraft,
+        draft.rawDraft(), draft.runtimeIdentity(), origin);
+  }
+
+  private static void verifySettledActivityReviewCall(AnalysisRunId originalRun, ModelJobsConfiguration jobs,
+      PrivateModelJobResultStore providerStore, PrivateModelJobResultStore.ReadingBudgetBinding budget,
+      String reservation, StructuredModelRequest request, ModelRuntimeIdentityV1 runtime,
+      ObjectNode sent, ObjectNode outcome) {
+    String providerKey = jobs.requireCurrentSerialCodexProviderKey();
+    var provider = jobs.provider(providerKey);
+    var identity = configuredReadingExecutionIdentity(originalRun, providerKey, provider);
+    String logical = SharedReadingBudgetProvider.logicalKey(request);
+    byte[] stdin = request.presentedPrompt().getBytes(StandardCharsets.UTF_8);
+    var schema = request.outputJsonSchema();
+    var binding = stateObject(sent, "binding");
+    if (!reservation.equals(SharedReadingBudgetProvider.physicalKey(identity, request))
+        || !reservation.equals(binding.path("physicalAttemptKey").asText())
+        || !logical.equals(binding.path("logicalRequestKey").asText())
+        || !"ACTIVITY_REVIEW".equals(binding.path("kind").asText())
+        || !originalRun.value().equals(binding.path("runId").asText())
+        || !budget.cohortId().equals(binding.path("cohortId").asText())
+        || !RunJournalStructuredProvider.requestKey(request, runtime).equals(binding.path("requestKey").asText())
+        || !sha256(stdin).equals(sent.at("/details/stdinSha256").asText())
+        || stdin.length != sent.at("/details/stdinUtf8Bytes").asInt(-1)
+        || !sha256(schema.copyToByteArray()).equals(sent.at("/details/schemaSha256").asText())
+        || schema.size() != sent.at("/details/schemaUtf8Bytes").asInt(-1)
+        || !provider.serviceTier().equals(sent.at("/details/serviceTier").asText())
+        || provider.fast() != sent.at("/details/fastMode").asBoolean()
+        || !"REQUEST".equals(sent.path("event").asText()) || !"OUTCOME".equals(outcome.path("event").asText())
+        || !binding.equals(outcome.path("binding")) || !sent.path("invocationId").equals(outcome.path("invocationId"))
+        || !outcome.at("/details/requestStarted").asBoolean() || !outcome.at("/details/requestEnded").asBoolean()
+        || outcome.at("/details/exitCode").asInt(0) == 0
+        || outcome.at("/details/response/actualBytes").asInt(-1) != 0
+        || !"FULL".equals(outcome.at("/details/response/sha256Scope").asText())
+        || !sha256(new byte[0]).equals(outcome.at("/details/response/sha256").asText())) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_SETTLED_REVIEW_MISMATCH");
+    }
+    providerStore.verifyConfiguredReadingReservation(budget, reservation, logical, true);
+  }
+
+  private static ActivityExplainer.RecoveredDraft authenticateRecoveredActivityDraft(
+      ObjectNode declaration, AnalysisRunId originalRun, ModelJobsConfiguration jobs,
+      PrivateModelJobResultStore store, PrivateModelJobResultStore.ReadingBudgetBinding budget,
+      String reservation, ObjectNode frozen, CanonicalJsonCodec codec) throws IOException {
+    return authenticateRecoveredActivityDraft(declaration, originalRun, jobs, store, budget, reservation,
+        frozen, codec, false);
+  }
+
+  private static ActivityExplainer.RecoveredDraft authenticateRecoveredActivityDraft(
+      ObjectNode declaration, AnalysisRunId originalRun, ModelJobsConfiguration jobs,
+      PrivateModelJobResultStore store, PrivateModelJobResultStore.ReadingBudgetBinding budget,
+      String reservation, ObjectNode frozen, CanonicalJsonCodec codec, boolean completedDraft) throws IOException {
+    return authenticateRecoveredActivityDraft(declaration, originalRun, jobs, store, budget, reservation,
+        frozen, codec, completedDraft, null, null);
+  }
+
+  private static ActivityExplainer.RecoveredDraft authenticateRecoveredActivityDraft(
+      ObjectNode declaration, AnalysisRunId originalRun, ModelJobsConfiguration jobs,
+      PrivateModelJobResultStore store, PrivateModelJobResultStore.ReadingBudgetBinding budget,
+      String reservation, ObjectNode frozen, CanonicalJsonCodec codec, boolean completedDraft,
+      ObjectNode exactPlan, PrivateModelJobResultStore.CompletedOntologyReadingVerification completed) throws IOException {
+    ObjectNode sent = store.readStageAttemptRecord(reservation, "provider-call", 1, "request")
+        .orElseThrow(() -> failure("ACTIVITY_REVIEW_RECOVERY_PROVIDER_REQUEST_MISSING"));
+    ObjectNode binding = stateObject(sent, "binding");
+    ObjectNode details = stateObject(sent, "details");
+    String task = stateText(binding, "taskKey");
+    String[] parts = task.split(":");
+    if (parts.length != 4 || !"activity".equals(parts[0]) || !parts[1].matches("[0-9a-f]{64}")
+        || !"activity_draft".equals(parts[2]) || !parts[3].matches("attempt-[1-9][0-9]*")
+        || !"REQUEST".equals(stateText(sent, "event"))
+        || !"ACTIVITY_DRAFT".equals(stateText(binding, "kind"))
+        || !originalRun.value().equals(stateText(binding, "runId"))
+        || !reservation.equals(stateText(binding, "physicalAttemptKey"))
+        || !budget.cohortId().equals(stateText(binding, "cohortId"))
+        || !budget.sourceBasisSha256().equals(stateText(binding, "sourceBasisSha256"))
+        || budget.maxStarts() != binding.path("maxStarts").asInt(-1)
+        || budget.maxConcurrency() != binding.path("maxConcurrency").asInt(-1)
+        || !"configured-reading".equals(binding.path("phase").asText())) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_PROVIDER_BINDING_MISMATCH");
+    }
+    ModelJobProviderConfiguration provider = jobs.requireCurrentSerialCodexProvider();
+    if (!provider.serviceTier().equals(details.path("serviceTier").asText())
+        || provider.fast() != details.path("fastMode").asBoolean()
+        || !provider.model().equals(details.path("model").asText())
+        || !provider.reasoningEffort().equals(details.path("reasoningEffort").asText())) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_HISTORICAL_RUNTIME_MISMATCH");
+    }
+    String logical = activityRecoveryDigest(binding, "logicalRequestKey");
+    if (completedDraft) {
+      if (completed == null) store.verifyConfiguredReadingReservation(budget, reservation, logical, true);
+      else completed.verifyConfiguredReservation(store, budget, reservation, logical);
+    } else {
+      store.verifyOntologyPreDispatchReservation(budget, reservation, logical);
+    }
+    Path oldJournal = jobs.journalDirectory().resolve("model-jobs")
+        .resolve(originalRun.value().substring("analysis-run:".length()));
+    Path activityJournal = oldJournal.resolve("activity");
+    ObjectNode stage = readActivityRecoveryObject(
+        activityJournal.resolve(parts[1]).resolve("DRAFT").resolve(parts[3]).resolve("request.json"));
+    if (!task.equals(stateText(stage, "taskId")) || !"ACTIVITY_DRAFT".equals(stateText(stage, "taskKind"))
+        || !jobs.requireCurrentSerialCodexProviderKey().equals(stateText(stage, "providerBindingKey"))
+        || !provider.quotaScope().equals(stateText(stage, "quotaScope"))) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_DRAFT_STAGE_MISMATCH");
+    }
+    var oldRuntime = new ModelRuntimeIdentityV1(provider.fast() ? "codex_subscription_fast" : "codex_subscription",
+        provider.model(), provider.reasoningEffort(), "read-only");
+    var request = new StructuredModelRequest(task, "ACTIVITY_DRAFT", stateText(stage, "systemInstructions"),
+        codec.encodeCanonical(stateObject(stage, "input")), codec.encodeCanonical(stateObject(stage, "outputSchema")),
+        statePositiveInt(stage, "maxOutputBytes"));
+    byte[] stdin = request.presentedPrompt().getBytes(StandardCharsets.UTF_8);
+    byte[] schema = request.outputJsonSchema().copyToByteArray();
+    if (!sha256(stdin).equals(stateText(details, "stdinSha256"))
+        || stdin.length != details.path("stdinUtf8Bytes").asInt(-1)
+        || !sha256(schema).equals(stateText(details, "schemaSha256"))
+        || schema.length != details.path("schemaUtf8Bytes").asInt(-1)
+        || !RunJournalStructuredProvider.requestKey(request, oldRuntime).equals(binding.path("requestKey").asText())
+        || !SharedReadingBudgetProvider.logicalKey(request).equals(binding.path("logicalRequestKey").asText())) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_ACTUAL_INPUT_MISMATCH");
+    }
+    JsonNode readingPacket = stage.at("/input/readingPacket");
+    ObjectNode plan = exactPlan;
+    if (plan == null) {
+      List<ObjectNode> plans = new java.util.ArrayList<>();
+      try (var paths = Files.list(activityJournal)) {
+        for (Path directory : paths.filter(path -> path.getFileName().toString().matches("[0-9a-f]{64}")).toList()) {
+          Path decision = directory.resolve("decision-result.json");
+          if (!Files.exists(decision, LinkOption.NOFOLLOW_LINKS)) continue;
+          ObjectNode candidate = readActivityRecoveryObject(decision);
+          for (JsonNode slice : candidate.path("slices")) {
+            if (readingPacket.equals(slice.path("readingPacket"))) {
+              plans.add(candidate);
+              break;
+            }
+          }
+        }
+      }
+      if (plans.size() != 1) throw failure("ACTIVITY_REVIEW_RECOVERY_SAVED_SLICE_NOT_UNIQUE");
+      plan = plans.get(0);
+    }
+    String packet = stateText(plan, "packetId");
+    ObjectNode scope = stateObject(frozen, "executionScope");
+    if (!"ALL_CODE_READING_PACKETS".equals(scope.path("mode").asText())
+        && (!"SELECTED_CODE_READING_PACKETS".equals(scope.path("mode").asText())
+            || java.util.stream.StreamSupport.stream(scope.path("packetIds").spliterator(), false)
+                .noneMatch(item -> packet.equals(item.asText())))) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_SAVED_SLICE_OUTSIDE_ORIGINAL_SCOPE");
+    }
+    var outcome = store.readStageAttemptRecord(reservation, "provider-call", 1, "outcome");
+    String digest = activityRecoveryDigest(declaration, "draftSha256");
+    byte[] raw;
+    ObjectNode origin = JsonNodeFactory.instance.objectNode().put("runId", originalRun.value())
+        .put("draftReservationId", reservation).put("draftSha256", digest)
+        .put("providerRequestSha256", sha256(codec.encodeCanonical(sent).copyToByteArray()))
+        .put("originalFreezeSha256", sha256(codec.encodeCanonical(frozen).copyToByteArray()))
+        .put("providerRequestKey", stateText(binding, "requestKey")).put("cohortId", budget.cohortId());
+    if (declaration.has("childCaptureDirectory")) {
+      if (outcome.isPresent()) throw failure("ACTIVITY_REVIEW_RECOVERY_CHILD_CAPTURE_AMBIGUOUS");
+      Path child = argumentPath(stateText(declaration, "childCaptureDirectory"));
+      raw = readActivityRecoveryBytes(child.resolve("response.json"), request.maxOutputBytes());
+      byte[] stdout = readActivityRecoveryBytes(child.resolve("stdout.txt"), request.maxOutputBytes() + 1L);
+      if (!Arrays.equals(stdin, readActivityRecoveryBytes(child.resolve("request.stdin"), stdin.length))
+          || !Arrays.equals(schema, readActivityRecoveryBytes(child.resolve("response-schema.json"), schema.length))
+          || stdout.length != raw.length + 1 || stdout[raw.length] != '\n'
+          || !Arrays.equals(raw, 0, raw.length, stdout, 0, raw.length)) {
+        throw failure("ACTIVITY_REVIEW_RECOVERY_CHILD_CAPTURE_MISMATCH");
+      }
+      origin.put("captureKind", "MATCHED_CHILD_RESPONSE");
+      origin.put("childStdoutSha256", sha256(stdout));
+    } else {
+      ObjectNode returned = outcome.orElseThrow(() -> failure("ACTIVITY_REVIEW_RECOVERY_PROVIDER_OUTCOME_MISSING"));
+      if (!binding.equals(returned.path("binding"))
+          || !stateText(sent, "invocationId").equals(returned.path("invocationId").asText())
+          || !"OUTCOME".equals(returned.path("event").asText())
+          || returned.at("/details/exitCode").asInt(-1) != 0
+          || !returned.at("/details/requestStarted").asBoolean() || !returned.at("/details/requestEnded").asBoolean()
+          || !digest.equals(returned.at("/details/response/sha256").asText())
+          || !"FULL".equals(returned.at("/details/response/sha256Scope").asText())) {
+        throw failure("ACTIVITY_REVIEW_RECOVERY_PROVIDER_OUTCOME_MISMATCH");
+      }
+      ObjectNode capture = readActivityRecoveryObject(
+          oldJournal.resolve("configured-reading").resolve(reservation).resolve("ontology-raw.json"));
+      if (!"COMPLETE".equals(capture.path("status").asText())) {
+        throw failure("ACTIVITY_REVIEW_RECOVERY_PROVIDER_CAPTURE_INCOMPLETE");
+      }
+      raw = Base64.getDecoder().decode(stateText(capture, "capturedUtf8Base64"));
+      if (raw.length != capture.path("actualBytes").asInt(-1)
+          || raw.length != returned.at("/details/response/actualBytes").asInt(-1)) {
+        throw failure("ACTIVITY_REVIEW_RECOVERY_PROVIDER_CAPTURE_MISMATCH");
+      }
+      origin.put("captureKind", "MATCHED_PROVIDER_OUTCOME");
+      origin.put("providerOutcomeSha256", sha256(codec.encodeCanonical(returned).copyToByteArray()));
+    }
+    if (!digest.equals(sha256(raw))) throw failure("ACTIVITY_REVIEW_RECOVERY_DRAFT_SHA_MISMATCH");
+    if (completedDraft) {
+      var nativeActivity = new PrivateModelJobResultStore(jobs.journalDirectory(), originalRun, "activity");
+      var success = nativeActivity.readStageSuccess(parts[1], "DRAFT")
+          .orElseThrow(() -> failure("ACTIVITY_RECOVERED_DRAFT_SUCCESS_MISSING"));
+      if (!request.taskId().endsWith(":attempt-" + success.path("attemptOrdinal").asInt(-1))
+          || !"SUCCESS".equals(success.path("status").asText())
+          || !parts[1].equals(success.path("jobKey").asText())
+          || !codec.encodeCanonical(success.path("response")).equals(
+              codec.encodeCanonical(codec.parseStrictJson(ImmutableBytes.copyOf(raw))))) {
+        throw failure("ACTIVITY_RECOVERED_DRAFT_SUCCESS_DRIFT");
+      }
+    }
+    return new ActivityExplainer.RecoveredDraft(plan, stage, ImmutableBytes.copyOf(raw), oldRuntime, origin);
+  }
+
+  private static String activityRecoveryDigest(ObjectNode object, String key) {
+    String digest = stateText(object, key);
+    if (!digest.matches("[0-9a-f]{64}")) throw failure("ACTIVITY_REVIEW_RECOVERY_DIGEST_INVALID");
+    return digest;
+  }
+
+  private static ObjectNode readActivityRecoveryObject(Path path) {
+    JsonNode value = new CanonicalJsonCodec().parseStrictJson(
+        ImmutableBytes.copyOf(readActivityRecoveryBytes(path, 20_000_000)));
+    if (!(value instanceof ObjectNode object)) throw failure("ACTIVITY_REVIEW_RECOVERY_SOURCE_INVALID");
+    return object;
+  }
+
+  private static byte[] readActivityRecoveryBytes(Path path, long maximum) {
+    try {
+      for (Path segment = path; segment != null; segment = segment.getParent()) {
+        if (Files.isSymbolicLink(segment)) throw failure("ACTIVITY_REVIEW_RECOVERY_SOURCE_INVALID");
+      }
+      if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > maximum) {
+        throw failure("ACTIVITY_REVIEW_RECOVERY_SOURCE_INVALID");
+      }
+      byte[] bytes = Files.readAllBytes(path);
+      if (bytes.length > maximum) throw failure("ACTIVITY_REVIEW_RECOVERY_SOURCE_INVALID");
+      return bytes;
+    } catch (IOException unavailable) {
+      throw failure("ACTIVITY_REVIEW_RECOVERY_SOURCE_INVALID", unavailable);
+    }
+  }
+
+  static ActivityExplanationResult isolatedActivityReviewResult(CodeReadingMaterialSet materials,
+      String packetId, ActivityExplanationResult selected) {
+    List<ActivityEntryCoverage> coverage = materials.coverage().stream().map(entry ->
+        selected.coverage().stream().filter(item -> item.entryId().equals(entry.entryId())).findFirst()
+            .orElseGet(() -> new ActivityEntryCoverage(entry.entryId(), "NOT_ANALYZED", List.of(),
+                entry.status() == CodeReadingMaterialSet.CoverageStatus.NOT_COLLECTED && !entry.limitations().isEmpty()
+                    ? entry.limitations().get(0) : "NOT_SELECTED_FOR_ACTIVITY_BATCH")))
+        .sorted(java.util.Comparator.comparing(ActivityEntryCoverage::entryId)).toList();
+    List<ActivityPacketCompletion> packets = materials.packets().stream().map(packet -> {
+      if (packetId.equals(packet.packetId())) {
+        return selected.packetCompletion().orElseThrow().stream()
+            .filter(item -> item.packetId().equals(packetId)).findFirst().orElseThrow();
+      }
+      List<String> entries = packet.entries().stream().map(entry -> entry.entryId()).toList();
+      return new ActivityPacketCompletion(packet.packetId(), entries, ActivityPacketCompletion.Completion.UNDETERMINED,
+          List.of(), List.of(), List.of(new ActivityPacketCompletion.IncompleteScope(
+              null, entries, "NOT_SELECTED_FOR_ACTIVITY_BATCH")));
+    }).sorted(java.util.Comparator.comparing(ActivityPacketCompletion::packetId)).toList();
+    return new ActivityExplanationResult(selected.reviewedActivities(), coverage,
+        selected.unexplainedActivityEntries(), packets, null);
+  }
+
+  private static AnalysisRunOutput codeReadingProcessOutput(CodeReadingMaterialInput input,
+      AnalysisRunId source, AnalysisStepPublicationReference material,
+      org.sourceanalysis.app.artifact.ModulePublicationReference activity,
+      org.sourceanalysis.app.artifact.ModulePublicationReference process) {
+    return input.verifiedSourceBasis() == null ? AnalysisRunOutput.codeReadingProcesses(source, material, activity, process)
+        : AnalysisRunOutput.codeReadingProcesses(input.verifiedSourceBasis(), source, material, activity, process);
+  }
+
+  private static CodeReadingMaterialInput loadCodeReadingInput(RepositoryRunConfiguration configuration,
+      AnalysisRunId materialRun, Path technicalConfiguration) {
+    if (materialRun == null)
+      return SavedCodeReadingMaterialRunStateCodec.load(configuration.stateFile(), configuration.canonicalJson());
+    try (RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore())) {
+      AnalysisRunRequest request = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, materialRun).request();
+      if (request.requestKind() != AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS
+          || request.technicalAnalysisInputs().operation() != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
+          || request.technicalAnalysisInputs().materialProduct() != AnalysisRunRequest.MaterialProduct.CODE_READING_MATERIALS)
+        throw failure("TECHNICAL_MATERIAL_PUBLICATION_CONTRACT_MISMATCH");
+      SourceSelection selection = configuration.sourceSelection();
+      if (selection == null || selection.kind() != SourceSelection.Kind.PREPARED_SOURCE
+          || request.selectedSourceBasis() == null
+          || !selection.preparationRunId().equals(request.selectedSourceBasis().preparedSource().publication().address().runId()))
+        throw failure("SOURCE_BASIS_MISMATCH");
+      return TechnicalAnalysisConfiguredRuntime.reopenBusinessReadingMaterials(technicalConfiguration,
+          configuration.runStore(), store, materialRun, request.selectedSourceBasis());
+    }
+  }
+
+  private static CodeReadingMaterialSet reopenCodeReadingInput(RepositoryRunConfiguration configuration,
+      CodeReadingMaterialInput input, CanonicalAnalysisStepArtifactStore steps) {
+    return input.authenticatedMaterials() != null ? input.authenticatedMaterials()
+        : SavedCodeReadingMaterialRunStateCodec.reopen(configuration.stateFile(), steps, configuration.canonicalJson());
+  }
+
+  private static AnalysisRunRequest codeReadingSourceRequest(RepositoryRunConfiguration configuration,
+      RunStoreHandle store, CodeReadingMaterialInput input) {
+    if (input.verifiedSourceBasis() == null)
+      return RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, input.sourceRunId()).request();
+    ObjectNode frozen = SavedCodeReadingMaterialRunStateCodec.checkpointJson(input.readingMaterialCheckpoint());
+    frozen.put("materialBasisSha256", input.materialBasisSha256());
+    return AnalysisRunRequest.analysis(input.verifiedSourceBasis(), reference("frozen-material-input", frozen, configuration.canonicalJson()),
+        configuration.profileBundleRef(), configuration.resourceBudgetRef(), configuration.toolchainRef(),
+        configuration.schemaBundleRef(), configuration.promptBundleRef(), null,
+        artifactReference(configuration.policyRegistry().reference()), configuration.candidateSeriesRef(),
+        org.sourceanalysis.app.runtime.ReaderCandidateRound.ROUND_1, null, List.of());
+  }
+
   private static String materialStateSchema(RepositoryRunConfiguration configuration) {
     Path path = configuration.stateFile();
     try {
@@ -1458,8 +3539,19 @@ final class SourceAnalysisExecution {
       String packetId,
       AnalysisRunId requestedRunId,
       PrintWriter output) {
-    SavedCodeReadingMaterialRunStateCodec.SavedState state =
-        SavedCodeReadingMaterialRunStateCodec.load(configuration.stateFile(), configuration.canonicalJson());
+    executeCodeReadingActivities(configuration, reuseFromModelBatchId, retryFailedFromModelBatchId,
+        packetId, requestedRunId, output, null, null);
+  }
+
+  private static void executeCodeReadingActivities(
+      RepositoryRunConfiguration configuration,
+      AnalysisRunId reuseFromModelBatchId,
+      AnalysisRunId retryFailedFromModelBatchId,
+      String packetId,
+      AnalysisRunId requestedRunId,
+      PrintWriter output, AnalysisRunId materialRun, Path technicalConfiguration) {
+    CodeReadingMaterialInput state =
+        loadCodeReadingInput(configuration, materialRun, technicalConfiguration);
     if (!state.materialProfile().equals(configuration.readingMaterialProfile())) {
       throw failure("MATERIALS_STATE_CONFIGURATION_MISMATCH");
     }
@@ -1469,18 +3561,18 @@ final class SourceAnalysisExecution {
       SelectedSourceBasis verifiedBasis = verifyConfiguredCodeReadingSource(configuration, store, state);
       if (verifiedBasis != null) {
         if (reuseFromModelBatchId != null) {
-          requireConfiguredAnalysisSourceBasis(configuration, store, reuseFromModelBatchId);
+          requireCodeReadingBatchSource(configuration, store, state, reuseFromModelBatchId);
         }
         if (retryFailedFromModelBatchId != null
             && !retryFailedFromModelBatchId.equals(reuseFromModelBatchId)) {
-          requireConfiguredAnalysisSourceBasis(configuration, store, retryFailedFromModelBatchId);
+          requireCodeReadingBatchSource(configuration, store, state, retryFailedFromModelBatchId);
         }
       }
       ModelJobsConfiguration modelJobs = configuration.requireModelJobsForExecution();
       modelJobs.requireActivityCapacity();
       CodeReadingMaterialSet materials =
-          SavedCodeReadingMaterialRunStateCodec.reopen(
-              configuration.stateFile(), sourceSteps, configuration.canonicalJson());
+          reopenCodeReadingInput(configuration, state, sourceSteps);
+      requireSharedReadingBudget(modelJobs, state);
       Set<String> selectedPacketIds =
           selectedCodeReadingPackets(
               configuration,
@@ -1653,7 +3745,7 @@ final class SourceAnalysisExecution {
                     step05ActivityBatchComplete(
                         materials.coverage(), activities.coverage(), packetCompletion);
                 return withSelectedSourceBasis(
-                    AnalysisRunOutput.codeReadingActivities(
+                    codeReadingActivityOutput(state,
                         state.sourceRunId(),
                         state.readingMaterialCheckpoint(),
                         checkpoint,
@@ -1662,7 +3754,7 @@ final class SourceAnalysisExecution {
               });
       LocalRepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(store, coordinator);
       AnalysisRunRequest sourceRequest =
-          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, state.sourceRunId()).request();
+          codeReadingSourceRequest(configuration, store, state);
       AnalysisRunRequest batchRequest =
           verifiedBasis == null
               ? modelBatchRequest(
@@ -1791,7 +3883,7 @@ final class SourceAnalysisExecution {
   private static ObjectNode writeCodeReadingActivityBatchResult(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState state,
+      CodeReadingMaterialInput state,
       AnalysisRunId batchId,
       CodeReadingMaterialSet materials,
       ActivityExplanationResult activities,
@@ -1811,7 +3903,7 @@ final class SourceAnalysisExecution {
   private static ObjectNode writeCodeReadingActivityBatchResult(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState state,
+      CodeReadingMaterialInput state,
       AnalysisRunId batchId,
       CodeReadingMaterialSet materials,
       ActivityExplanationResult activities,
@@ -1835,7 +3927,7 @@ final class SourceAnalysisExecution {
   private static ObjectNode writeCodeReadingActivityBatchResult(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState state,
+      CodeReadingMaterialInput state,
       AnalysisRunId batchId,
       CodeReadingMaterialSet materials,
       ActivityExplanationResult activities,
@@ -2026,7 +4118,7 @@ final class SourceAnalysisExecution {
       RunStoreHandle store,
       CanonicalModuleArtifactStore outputModules,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState state,
+      CodeReadingMaterialInput state,
       CodeReadingMaterialSet materials,
       AnalysisRunId reuseFrom,
       AnalysisRunId requestedRunId,
@@ -2084,7 +4176,7 @@ final class SourceAnalysisExecution {
   private static ActivityExplanationResult reopenCodeReadingActivitiesForReuse(
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
-      SavedCodeReadingMaterialRunStateCodec.SavedState state,
+      CodeReadingMaterialInput state,
       AnalysisRunId reuseFrom) {
     AnalysisRunOutput output =
         RunStoreBootstrap.reopenAnalysisRunOutput(store, reuseFrom)
@@ -2211,7 +4303,13 @@ final class SourceAnalysisExecution {
   static SelectedSourceBasis verifyConfiguredCodeReadingSource(
       RepositoryRunConfiguration configuration,
       RunStoreHandle store,
-      SavedCodeReadingMaterialRunStateCodec.SavedState state) {
+      CodeReadingMaterialInput state) {
+    if (state.verifiedSourceBasis() != null) {
+      SourceSelection selection = configuration.sourceSelection();
+      if (selection == null || selection.kind() != SourceSelection.Kind.PREPARED_SOURCE
+          || !selection.preparationRunId().equals(state.sourceRunId())) throw failure("SOURCE_BASIS_MISMATCH");
+      return state.verifiedSourceBasis();
+    }
     if (configuration.sourceSelection() != null) {
       SelectedSourceBasis expectedBasis =
           requireConfiguredAnalysisSourceBasis(configuration, store, state.sourceRunId());
@@ -2399,11 +4497,54 @@ final class SourceAnalysisExecution {
       String focusQuestion,
       AnalysisRunId requestedRunId,
       PrintWriter output) {
+    executeCodeReadingBusinessProcesses(configuration, activityModelBatchId, reuseFromModelBatchId,
+        catalogFromModelBatchId, focusQuestion, requestedRunId, output, null, null);
+  }
+
+  private static void prepareCodeReadingBusinessProcessCapacity(
+      RepositoryRunConfiguration configuration, Arguments arguments, PrintWriter output) {
+    var state = loadCodeReadingInput(configuration, arguments.materialRunId(), arguments.technicalConfiguration());
+    if (!state.materialProfile().equals(configuration.readingMaterialProfile())) {
+      throw failure("MATERIALS_STATE_CONFIGURATION_MISMATCH");
+    }
+    var batch = arguments.activityModelBatchId();
+    var jobs = configuration.requireModelJobsForStorage();
+    requireSharedReadingBudget(jobs, state);
+    try (RunStoreHandle store = RunStoreBootstrap.open(configuration.runStore())) {
+      verifyConfiguredCodeReadingSource(configuration, store, state);
+      requireCodeReadingBatchSource(configuration, store, state, batch);
+      var inputs = inputStepArtifacts(configuration, store);
+      var modules = moduleArtifacts(configuration, store);
+      var materials = reopenCodeReadingInput(configuration, state, inputs);
+      var request = assembleCodeReadingProcessDiscoveryRequest(configuration, store, modules, inputs,
+          state, materials, batch, batch, arguments.focusQuestion());
+      var controls = artifactControls(RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, batch).request());
+      var execution = activityReviewVerificationConfiguration(configuration, jobs, batch);
+      var preparation = new PersistedBusinessProcessRunExecutor(
+              modules, inputs, modules, controls, execution, request.profile())
+          .withSemanticPublication(configuration.usesSemanticBusinessPublications())
+          .withBoundedProcessReading(true)
+          .prepareCapacity(request);
+      var envelope = JsonNodeFactory.instance.objectNode()
+          .put("materialRun", arguments.materialRunId().value()).put("activityRun", batch.value());
+      envelope.set("capacityPreflight", new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(preparation));
+      output.println(envelope.toPrettyString());
+    }
+  }
+
+  private static void executeCodeReadingBusinessProcesses(
+      RepositoryRunConfiguration configuration,
+      AnalysisRunId activityModelBatchId,
+      AnalysisRunId reuseFromModelBatchId,
+      AnalysisRunId catalogFromModelBatchId,
+      String focusQuestion,
+      AnalysisRunId requestedRunId,
+      PrintWriter output, AnalysisRunId materialRun, Path technicalConfiguration) {
     if (catalogFromModelBatchId != null) {
       throw failure("PROCESS_CATALOG_INPUT_REQUIRES_MATCHING_ACTIVITY_SOURCE");
     }
-    SavedCodeReadingMaterialRunStateCodec.SavedState state =
-        SavedCodeReadingMaterialRunStateCodec.load(configuration.stateFile(), configuration.canonicalJson());
+    CodeReadingMaterialInput state =
+        loadCodeReadingInput(configuration, materialRun, technicalConfiguration);
     if (!state.materialProfile().equals(configuration.readingMaterialProfile())) {
       throw failure("MATERIALS_STATE_CONFIGURATION_MISMATCH");
     }
@@ -2412,15 +4553,15 @@ final class SourceAnalysisExecution {
       CanonicalModuleArtifactStore outputModules = moduleArtifacts(configuration, store);
       SelectedSourceBasis verifiedBasis = verifyConfiguredCodeReadingSource(configuration, store, state);
       if (verifiedBasis != null) {
-        requireConfiguredAnalysisSourceBasis(configuration, store, activityModelBatchId);
+        requireCodeReadingBatchSource(configuration, store, state, activityModelBatchId);
         if (reuseFromModelBatchId != null) {
-          requireConfiguredAnalysisSourceBasis(configuration, store, reuseFromModelBatchId);
+          requireCodeReadingBatchSource(configuration, store, state, reuseFromModelBatchId);
         }
       }
       ModelJobsConfiguration modelJobs = configuration.requireModelJobsForExecution();
       CodeReadingMaterialSet materials =
-          SavedCodeReadingMaterialRunStateCodec.reopen(
-              configuration.stateFile(), inputSteps, configuration.canonicalJson());
+          reopenCodeReadingInput(configuration, state, inputSteps);
+      requireSharedReadingBudget(modelJobs, state);
       java.util.concurrent.atomic.AtomicReference<BusinessProcessWorkflowResult> completed =
           new java.util.concurrent.atomic.AtomicReference<>();
       RepositoryAnalysisRunCoordinator coordinator =
@@ -2447,13 +4588,10 @@ final class SourceAnalysisExecution {
                     modelJobs, readingRequest.activities().checkpoint(), reuseFromModelBatchId);
                 validateCodeReadingProcessReuseInputs(
                     configuration, modelJobs, reuseFromModelBatchId, readingRequest);
+                boolean bounded = usesBoundedCodeReadingProcess(modelJobs, request.runId(),
+                    reuseFromModelBatchId, materialRun != null, readingRequest.profile());
                 writeCodeReadingProcessModelJobExecutionConfiguration(
-                    configuration,
-                    modelJobs,
-                    state,
-                    readingRequest,
-                    request.runId(),
-                    reuseFromModelBatchId);
+                    configuration, modelJobs, state, readingRequest, request.runId(), reuseFromModelBatchId, bounded);
                 ModelJobExecutionConfiguration execution =
                     modelJobExecutionConfiguration(
                         modelJobs,
@@ -2472,10 +4610,11 @@ final class SourceAnalysisExecution {
                             execution,
                             readingRequest.profile())
                         .withSemanticPublication(configuration.usesSemanticBusinessPublications())
+                        .withBoundedProcessReading(bounded)
                         .execute(readingRequest);
                 completed.set(result);
                 return withSelectedSourceBasis(
-                    AnalysisRunOutput.codeReadingProcesses(
+                    codeReadingProcessOutput(state,
                         state.sourceRunId(),
                         state.readingMaterialCheckpoint(),
                         readingRequest.activities().checkpoint(),
@@ -2484,7 +4623,7 @@ final class SourceAnalysisExecution {
               });
       LocalRepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(store, coordinator);
       AnalysisRunRequest sourceRequest =
-          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(store, state.sourceRunId()).request();
+          codeReadingSourceRequest(configuration, store, state);
       AnalysisRunRequest batchRequest =
           verifiedBasis == null
               ? modelBatchRequest(
@@ -2522,7 +4661,7 @@ final class SourceAnalysisExecution {
       RunStoreHandle store,
       CanonicalModuleArtifactStore activityModules,
       CanonicalAnalysisStepArtifactStore inputSteps,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materialState,
+      CodeReadingMaterialInput materialState,
       CodeReadingMaterialSet materials,
       AnalysisRunId activityModelBatchId,
       AnalysisRunId outputRunId,
@@ -2530,17 +4669,22 @@ final class SourceAnalysisExecution {
     AnalysisRunOutput activityOutput =
         RunStoreBootstrap.reopenAnalysisRunOutput(store, activityModelBatchId)
             .orElseThrow(() -> failure("ACTIVITY_MODEL_BATCH_OUTPUT_MISSING"));
-    if (!activityOutput.hasCompletedActivities()
+    if (!activityOutput.hasActivityCheckpoint()
         || !materialState
             .readingMaterialCheckpoint()
             .equals(activityOutput.readingMaterialCheckpoint())
         || !materialState.sourceRunId().equals(activityOutput.sourceRunId())) {
       throw failure("ACTIVITY_MODEL_BATCH_INPUT_MISMATCH");
     }
+    if (!activityOutput.hasCompletedActivities()) throw failure("PROCESS_DISCOVERY_PARTIAL_ACTIVITY_INPUT");
+    if (!activityModelBatchId.equals(activityOutput.activityCheckpoint().address().runId()))
+      throw failure("ACTIVITY_MODEL_BATCH_INPUT_MISMATCH");
     ActivityExplanationResult activities =
         new ActivityExplanationCheckpointReader(activityModules)
             .reopen(activityOutput.activityCheckpoint());
-    PersistedVerifiedSourceTextReader sourceTextReader =
+    verifyCumulativeActivityAdmission(configuration, store, materialState, activityModelBatchId, activities);
+    org.sourceanalysis.app.analysis.inventory.VerifiedSourceTextReader sourceTextReader =
+        materialState.sourceTextReader() != null ? materialState.sourceTextReader() :
         new PersistedVerifiedSourceTextReader(
             inputSteps, new LocalGitSourceRegistry(configuration.captureWorkspace()));
     return new ProcessDiscoveryRequest(
@@ -2918,10 +5062,11 @@ final class SourceAnalysisExecution {
   /** Maps one configured binding for legacy direct inspection and single-Provider seams. */
   static ActivityJobExecutionConfiguration activityJobExecutionConfiguration(
       ModelJobsConfiguration modelJobs, String providerBindingKey, AnalysisRunId runId) {
+    if (modelJobs.readingBudget() != null) throw failure("SHARED_READING_DIRECT_ROUTE_FORBIDDEN");
     ModelJobProviderConfiguration provider = modelJobs.provider(providerBindingKey);
     String upstream =
         provider.kind() == ModelProviderKind.CODEX_SUBSCRIPTION
-            ? "codex_subscription"
+            ? (provider.fast() ? "codex_subscription_fast" : "codex_subscription")
             : "openai_api";
     return new ActivityJobExecutionConfiguration(
         Math.min(modelJobs.maxConcurrentJobs(), provider.maxConcurrentJobs()),
@@ -2964,7 +5109,7 @@ final class SourceAnalysisExecution {
       AnalysisRunId modelBatchId) {
     String upstream =
         configuration.kind() == ModelProviderKind.CODEX_SUBSCRIPTION
-            ? "codex_subscription"
+            ? (configuration.fast() ? "codex_subscription_fast" : "codex_subscription")
             : "openai_api";
     ModelRuntimeIdentityV1 expected =
         new ModelRuntimeIdentityV1(
@@ -2975,7 +5120,7 @@ final class SourceAnalysisExecution {
         configuration.authentication().environmentNames().stream()
             .map(
                 environmentName ->
-                    journaledProvider(configuration, environmentName, providerJournal, expected))
+                    journaledProvider(modelJobs, modelBatchId, providerKey, configuration, environmentName, providerJournal, expected))
             .toList();
     return new ModelJobProviderBinding(
         providerKey,
@@ -2986,25 +5131,94 @@ final class SourceAnalysisExecution {
         configuration.capacity());
   }
 
-  static StructuredModelProvider journaledProvider(
-      ModelJobProviderConfiguration configuration,
-      String environmentName,
-      Path providerJournal,
-      ModelRuntimeIdentityV1 expected) {
+  private static String configuredReadingExecutionIdentity(
+      AnalysisRunId batch, String providerKey, ModelJobProviderConfiguration configuration) {
+    return batch.value() + ":" + providerKey + ":" + configuration.model() + ":" + configuration.serviceTier();
+  }
+
+  private static StructuredModelProvider journaledProvider(ModelJobsConfiguration modelJobs,
+      AnalysisRunId batch, String providerKey, ModelJobProviderConfiguration configuration,
+      String environmentName, Path providerJournal, ModelRuntimeIdentityV1 expected) {
+    PrivateModelJobResultStore store = modelJobs.readingBudget() == null ? null
+        : new PrivateModelJobResultStore(modelJobs.journalDirectory(), batch, "configured-reading");
+    var budget = store == null ? null : reopenSharedReadingBudget(store, modelJobs.readingBudget());
+    String executionIdentity = configuredReadingExecutionIdentity(batch, providerKey, configuration);
+    Function<StructuredModelRequest,
+        Consumer<CodexSubscriptionCallRecord>> observers = null;
+    if (configuration.usesSharedReadingRoute() && store != null) {
+      observers = request -> {
+        String key = RunJournalStructuredProvider.requestKey(request, expected);
+        String physical = SharedReadingBudgetProvider.physicalKey(executionIdentity, request);
+        ObjectNode binding = JsonNodeFactory.instance.objectNode().put("runId", batch.value())
+            .put("phase", "configured-reading").put("taskKey", request.taskId()).put("kind", request.taskKind())
+            .put("requestKey", key).put("journalRequest", providerJournal.resolve("request-" + key + ".json").toString())
+            .put("physicalAttemptKey", physical).put("logicalRequestKey", SharedReadingBudgetProvider.logicalKey(request))
+            .put("cohortId", budget.cohortId()).put("sourceBasisSha256", budget.sourceBasisSha256())
+            .put("maxStarts", budget.maxStarts()).put("maxConcurrency", budget.maxConcurrency());
+        return observation -> {
+          ObjectNode record = observation.toJson(); record.set("binding", binding.deepCopy());
+          store.writeStageAttemptRecord(physical, "provider-call", 1,
+              observation.event() == CodexSubscriptionCallRecord.Event.REQUEST
+                  ? "request" : "outcome", record);
+        };
+      };
+    }
+    StructuredModelProvider delegate = configuredProvider(configuration, environmentName, observers);
+    if (store != null) {
+      delegate = new SharedReadingBudgetProvider(store, budget, executionIdentity, delegate);
+    }
+    return new RunJournalStructuredProvider(providerJournal, expected, delegate);
+  }
+
+  static StructuredModelProvider journaledProvider(ModelJobProviderConfiguration configuration,
+      String environmentName, Path providerJournal, ModelRuntimeIdentityV1 expected) {
+    if (configuration.usesSharedReadingRoute()) throw failure("SHARED_READING_DIRECT_ROUTE_FORBIDDEN");
+    return new RunJournalStructuredProvider(providerJournal, expected, configuredProvider(configuration, environmentName));
+  }
+
+  private static StructuredModelProvider configuredProvider(ModelJobProviderConfiguration configuration, String environmentName) {
+    return configuredProvider(configuration, environmentName, null);
+  }
+
+  private static StructuredModelProvider configuredProvider(ModelJobProviderConfiguration configuration, String environmentName,
+      Function<StructuredModelRequest,
+          Consumer<CodexSubscriptionCallRecord>> observers) {
     String credential = System.getenv(environmentName);
     if (credential == null || credential.isBlank()) {
       throw failure("MODEL_AUTH_ENV_MISSING");
     }
     StructuredModelProvider delegate;
     if (configuration.kind() == ModelProviderKind.CODEX_SUBSCRIPTION) {
-      delegate =
-          new CodexSubscriptionStructuredProvider(
-              new CodexSubscriptionProfile(
+      CodexSubscriptionProfile profile = new CodexSubscriptionProfile(
                   configuration.executable(),
                   Path.of(credential),
                   configuration.model(),
                   configuration.reasoningEffort(),
-                  configuration.timeout()));
+                  configuration.timeout());
+      if (configuration.fast()) {
+        StructuredModelProvider fast =
+            CodexSubscriptionStructuredProvider.forFastProvidedMaterials(profile, observers);
+        delegate = new StructuredModelProvider() {
+          @Override public StructuredModelResponse generate(
+              StructuredModelRequest request) {
+            return generate(request, ignored -> {});
+          }
+          @Override public StructuredModelResponse generate(
+              StructuredModelRequest request,
+              Consumer<StructuredModelRawCapture> rawObserver) {
+            var response = fast.generate(request, rawObserver);
+            ModelRuntimeIdentityV1 actual = response.runtimeIdentity();
+            if (!new ModelRuntimeIdentityV1("codex_subscription", configuration.model(), configuration.reasoningEffort(), "read-only").equals(actual))
+              throw new StructuredModelProviderFailure("RUNTIME_IDENTITY_MISMATCH", true, true);
+            return new StructuredModelResponse(response.responseJson(),
+                new ModelRuntimeIdentityV1("codex_subscription_fast", actual.model(), actual.reasoningEffort(), actual.sandbox()));
+          }
+        };
+      } else if (configuration.usesSharedReadingRoute()) {
+        delegate = CodexSubscriptionStructuredProvider.forRefinementMaterials(profile, observers);
+      } else {
+        delegate = new CodexSubscriptionStructuredProvider(profile);
+      }
     } else {
       delegate =
           new OpenAiResponsesStructuredProvider(
@@ -3015,7 +5229,41 @@ final class SourceAnalysisExecution {
                   configuration.reasoningEffort(),
                   configuration.timeout()));
     }
-    return new RunJournalStructuredProvider(providerJournal, expected, delegate);
+    return delegate;
+  }
+
+  private static PrivateModelJobResultStore.ReadingBudgetBinding reopenSharedReadingBudget(
+      PrivateModelJobResultStore store, ObjectNode budget) {
+    List<String> entries = sharedReadingBudgetEntries(budget);
+    return store.reopenOntologyReadingBudget(stateText(budget, "cohortId"), stateText(budget, "sourceBasisSha256"),
+        entries, statePositiveInt(budget, "maxStarts"), statePositiveInt(budget, "maxConcurrency"));
+  }
+
+  private static List<String> sharedReadingBudgetEntries(ObjectNode budget) {
+    List<String> entries = new java.util.ArrayList<>();
+    for (JsonNode entry : budget.path("entryIds")) {
+      if (!entry.isTextual()) throw failure("READING_BUDGET_BINDING_INVALID");
+      entries.add(entry.asText());
+    }
+    return entries;
+  }
+
+  private static void requireSharedReadingBudget(ModelJobsConfiguration modelJobs,
+      CodeReadingMaterialInput input) {
+    if (input.verifiedSourceBasis() != null && (modelJobs.readingBudget() == null
+        || modelJobs.providers().values().stream().anyMatch(value -> !value.usesSharedReadingRoute())))
+      throw failure("FRESH_READING_FAST_SHARED_BUDGET_REQUIRED");
+    if (modelJobs.readingBudget() == null) return;
+    if (input.verifiedSourceBasis() == null) throw failure("READING_BUDGET_SOURCE_MISMATCH");
+    var store = new PrivateModelJobResultStore(modelJobs.journalDirectory(), input.sourceRunId(), "configured-reading");
+    var binding = reopenSharedReadingBudget(store, modelJobs.readingBudget());
+    String sourceSha = sha256(configurationSourceBasisBytes(input.verifiedSourceBasis()));
+    if (!binding.sourceBasisSha256().equals(sourceSha))
+      throw failure("READING_BUDGET_SOURCE_MISMATCH");
+  }
+
+  private static byte[] configurationSourceBasisBytes(SelectedSourceBasis basis) {
+    return new CanonicalJsonCodec().encodeCanonical(org.sourceanalysis.app.runtime.OntologyRuntimeCodec.encodeSelectedSourceBasis(basis)).copyToByteArray();
   }
 
   static Path providerJournalDirectory(
@@ -3312,7 +5560,7 @@ final class SourceAnalysisExecution {
   static void validateCodeReadingReuseBatch(
       RunStoreHandle store,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
+      CodeReadingMaterialInput materials,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId) {
     if (reuseFromModelBatchId == null) {
@@ -3342,7 +5590,7 @@ final class SourceAnalysisExecution {
   private static void writeCodeReadingModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
+      CodeReadingMaterialInput materials,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId,
       AnalysisRunId retryFailedFromModelBatchId,
@@ -3362,7 +5610,7 @@ final class SourceAnalysisExecution {
   private static void writeCodeReadingReuseOnlyModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
+      CodeReadingMaterialInput materials,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId) {
     writeCodeReadingModelJobExecutionConfiguration(
@@ -3380,7 +5628,7 @@ final class SourceAnalysisExecution {
   private static void writeCodeReadingModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
+      CodeReadingMaterialInput materials,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId,
       AnalysisRunId retryFailedFromModelBatchId,
@@ -3429,13 +5677,40 @@ final class SourceAnalysisExecution {
         "MODEL_EXECUTION_CONFIGURATION_WRITE_FAILED");
   }
 
+  private static final String BOUNDED_PROCESS_READING_CONTRACT = "global-assessment-with-candidate-material";
+
+  private static boolean usesBoundedCodeReadingProcess(ModelJobsConfiguration jobs, AnalysisRunId batch,
+      AnalysisRunId reuseFrom, boolean freshStep05, ProcessDiscoveryProfile profile) {
+    Path saved = jobs.journalDirectory().resolve("model-job-execution-"
+        + sha256(batch.value().getBytes(StandardCharsets.UTF_8)) + ".json");
+    if (Files.exists(saved, LinkOption.NOFOLLOW_LINKS) || reuseFrom != null) {
+      ObjectNode prior = readModelJobExecutionConfiguration(jobs,
+          Files.exists(saved, LinkOption.NOFOLLOW_LINKS) ? batch : reuseFrom);
+      requireCodeReadingModelJobExecutionConfiguration(prior);
+      boolean bounded = BOUNDED_PROCESS_READING_CONTRACT.equals(prior.path("processReadingContract").asText());
+      if (bounded && !processReadingProfileJson(profile).equals(prior.path("processReadingProfile"))) {
+        throw failure("PROCESS_READING_PROFILE_MISMATCH");
+      }
+      return bounded;
+    }
+    return freshStep05;
+  }
+
   static void writeCodeReadingProcessModelJobExecutionConfiguration(
       RepositoryRunConfiguration configuration,
       ModelJobsConfiguration modelJobs,
-      SavedCodeReadingMaterialRunStateCodec.SavedState materials,
+      CodeReadingMaterialInput materials,
       ProcessDiscoveryRequest readingRequest,
       AnalysisRunId modelBatchId,
       AnalysisRunId reuseFromModelBatchId) {
+    writeCodeReadingProcessModelJobExecutionConfiguration(configuration, modelJobs, materials, readingRequest,
+        modelBatchId, reuseFromModelBatchId, false);
+  }
+
+  private static void writeCodeReadingProcessModelJobExecutionConfiguration(
+      RepositoryRunConfiguration configuration, ModelJobsConfiguration modelJobs, CodeReadingMaterialInput materials,
+      ProcessDiscoveryRequest readingRequest, AnalysisRunId modelBatchId, AnalysisRunId reuseFromModelBatchId,
+      boolean bounded) {
     if (!readingRequest.usesCodeReadingMaterials()
         || !modelBatchId.equals(readingRequest.outputRunId())
         || !materials
@@ -3478,6 +5753,10 @@ final class SourceAnalysisExecution {
     record.set("modelJobs", modelJobs.normalizedNonSecretDocument());
     record.set(
         "activityReading", activityReadingProfileJson(configuration.activityReadingProfile()));
+    if (bounded) {
+      record.put("processReadingContract", BOUNDED_PROCESS_READING_CONTRACT);
+      record.set("processReadingProfile", processReadingProfileJson(readingRequest.profile()));
+    }
     Path destination =
         modelJobs
             .journalDirectory()
@@ -3563,7 +5842,30 @@ final class SourceAnalysisExecution {
       versionedFields.add("activityReading");
       requirePersistedActivityReadingProfile(stateObject(execution, "activityReading"));
     }
+    if (execution.has("processReadingContract")) {
+      if (!current || !"BUSINESS_PROCESSES".equals(mode)
+          || !BOUNDED_PROCESS_READING_CONTRACT.equals(stateText(execution, "processReadingContract"))) {
+        throw failure("MATERIALS_STATE_INVALID");
+      }
+      var profile = stateObject(execution, "processReadingProfile");
+      var fields = Set.of("maxCardsPerCatalogShard", "maxActivitiesPerCandidate", "maxRequestedSourceRefs",
+          "maxRequestedSourceChars", "maxModelInputBytes", "maxModelOutputBytes", "maxProcessesPerCandidate",
+          "maxValuesPerField", "maxTextCharsPerValue");
+      requireStateFields(profile, fields);
+      fields.forEach(field -> statePositiveInt(profile, field));
+      versionedFields.addAll(Set.of("processReadingContract", "processReadingProfile"));
+    }
     requireStateFields(execution, versionedFields);
+  }
+
+  private static ObjectNode processReadingProfileJson(ProcessDiscoveryProfile profile) {
+    return JsonNodeFactory.instance.objectNode().put("maxCardsPerCatalogShard", profile.maxCardsPerCatalogShard())
+        .put("maxActivitiesPerCandidate", profile.maxActivitiesPerCandidate())
+        .put("maxRequestedSourceRefs", profile.maxRequestedSourceRefs())
+        .put("maxRequestedSourceChars", profile.maxRequestedSourceChars())
+        .put("maxModelInputBytes", profile.maxModelInputBytes()).put("maxModelOutputBytes", profile.maxModelOutputBytes())
+        .put("maxProcessesPerCandidate", profile.maxProcessesPerCandidate())
+        .put("maxValuesPerField", profile.maxValuesPerField()).put("maxTextCharsPerValue", profile.maxTextCharsPerValue());
   }
 
   private static ActivityReadingProfile requirePersistedActivityReadingProfile(ObjectNode value) {
@@ -4056,7 +6358,12 @@ final class SourceAnalysisExecution {
       BusinessOutputArtifactKey businessOutputArtifactKey,
       Integer maxBytes,
       String artifactFormat,
-      Path artifactOutput) {
+      Path artifactOutput,
+      AnalysisRunId materialRunId,
+      Path technicalConfiguration,
+      Path activityReviewResume,
+      Path activityContinuation,
+      boolean processPreflight) {
 
     private static Arguments parse(String[] arguments) {
       if (arguments.length < 4
@@ -4067,6 +6374,11 @@ final class SourceAnalysisExecution {
       Path config = argumentPath(arguments[1]);
       String mode = arguments[3];
       String materialId = null;
+      AnalysisRunId materialRunId = null;
+      Path technicalConfiguration = null;
+      Path activityReviewResume = null;
+      Path activityContinuation = null;
+      boolean processPreflight = false;
       String packetId = null;
       Path outputState = null;
       AnalysisRunId activityModelBatchId = null;
@@ -4091,6 +6403,12 @@ final class SourceAnalysisExecution {
           index++;
           continue;
         }
+        if ("--process-preflight".equals(option)) {
+          if (processPreflight) throw failure("ARGUMENTS_INVALID");
+          processPreflight = true;
+          index++;
+          continue;
+        }
         if (index + 1 >= arguments.length || arguments[index + 1].startsWith("--")) {
           throw failure("ARGUMENTS_INVALID");
         }
@@ -4100,6 +6418,16 @@ final class SourceAnalysisExecution {
         }
         switch (option) {
           case "--material-id" -> materialId = value;
+          case "--material-run" -> materialRunId = argumentRunId(value);
+          case "--technical-config" -> technicalConfiguration = argumentPath(value);
+          case "--activity-review-resume" -> {
+            if (activityReviewResume != null) throw failure("ARGUMENTS_INVALID");
+            activityReviewResume = argumentPath(value);
+          }
+          case "--activity-continuation" -> {
+            if (activityContinuation != null) throw failure("ARGUMENTS_INVALID");
+            activityContinuation = argumentPath(value);
+          }
           case "--packet-id" -> packetId = value;
           case "--output-state" -> outputState = argumentPath(value);
           case "--activity-model-batch" -> activityModelBatchId = argumentRunId(value);
@@ -4160,12 +6488,31 @@ final class SourceAnalysisExecution {
               businessOutputArtifactKey,
               maxBytes,
               artifactFormat,
-              artifactOutput);
+              artifactOutput, materialRunId, technicalConfiguration, activityReviewResume, activityContinuation,
+              processPreflight);
+      if ((materialRunId == null) != (technicalConfiguration == null)
+          || materialRunId != null && (!Set.of(MODE_ACTIVITIES, MODE_BUSINESS_PROCESSES).contains(mode)
+              || materialId != null || reuseOnly)) throw failure("ARGUMENTS_INVALID");
       validateMode(parsed, arguments.length);
       return parsed;
     }
 
     private static void validateMode(Arguments arguments, int argumentCount) {
+      if (arguments.processPreflight() && (!MODE_BUSINESS_PROCESSES.equals(arguments.mode())
+          || arguments.materialRunId() == null || arguments.activityModelBatchId() == null
+          || arguments.runId() != null || arguments.reuseFromModelBatchId() != null
+          || arguments.catalogFromModelBatchId() != null)) throw failure("ARGUMENTS_INVALID");
+      if (arguments.activityContinuation() != null && (!MODE_ACTIVITIES.equals(arguments.mode())
+          || arguments.materialRunId() == null || arguments.runId() != null
+          || arguments.packetId() != null || arguments.reuseFromModelBatchId() != null
+          || arguments.retryFailedFromModelBatchId() != null || arguments.activityReviewResume() != null
+          || arguments.reuseOnly())) throw failure("ARGUMENTS_INVALID");
+      if (arguments.activityReviewResume() != null && (!MODE_ACTIVITIES.equals(arguments.mode())
+          || arguments.materialRunId() == null || arguments.runId() != null
+          || arguments.packetId() != null || arguments.reuseFromModelBatchId() != null
+          || arguments.retryFailedFromModelBatchId() != null || arguments.reuseOnly())) {
+        throw failure("ARGUMENTS_INVALID");
+      }
       if (!MODE_ACTIVITIES.equals(arguments.mode())
           && (arguments.packetId() != null
               || arguments.retryFailedFromModelBatchId() != null
@@ -4451,20 +6798,26 @@ final class SourceAnalysisExecution {
   }
 
   static ActivityExplanationProfile activityProfile(ObjectNode value) {
-    requireFields(
+    requireFieldsAllowingOptional(
         value,
         Set.of(
             "maxActivitiesPerMaterial",
             "maxModelInputBytes",
             "maxModelOutputBytes",
             "maxTextCharsPerValue",
-            "maxValuesPerField"));
+            "maxValuesPerField"),
+        Set.of("compactReviewJson"));
+    JsonNode compactReviewJson = value.get("compactReviewJson");
+    if (compactReviewJson != null && !compactReviewJson.isBoolean()) {
+      throw failure("CONFIGURATION_INVALID");
+    }
     return new ActivityExplanationProfile(
         positiveInt(value, "maxModelInputBytes"),
         positiveInt(value, "maxModelOutputBytes"),
         positiveInt(value, "maxActivitiesPerMaterial"),
         positiveInt(value, "maxValuesPerField"),
-        positiveInt(value, "maxTextCharsPerValue"));
+        positiveInt(value, "maxTextCharsPerValue"),
+        compactReviewJson != null && compactReviewJson.booleanValue());
   }
 
   static ProcessDiscoveryProfile processDiscoveryProfile(ObjectNode value) {

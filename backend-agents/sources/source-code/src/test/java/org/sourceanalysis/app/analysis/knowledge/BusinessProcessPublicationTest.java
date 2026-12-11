@@ -103,7 +103,14 @@ class BusinessProcessPublicationTest {
           handle, json, policies, new org.sourceanalysis.app.artifact.ArtifactStoreLimits(16, 2_000_000, 8_000_000, 24));
       BusinessProcessPublication published;
       if (throughExecutor) {
-        ProcessDiscoveryRequest request = scriptedProcessRequest();
+        ProcessDiscoveryRequest baseline = scriptedProcessRequest();
+        ProcessDiscoveryProfile original = baseline.profile();
+        ProcessDiscoveryRequest request = new ProcessDiscoveryRequest(
+            baseline.activities(), baseline.materials(), new ProcessDiscoveryProfile(
+                1, original.maxActivitiesPerCandidate(), original.maxRequestedSourceRefs(),
+                original.maxRequestedSourceChars(), original.maxModelInputBytes(),
+                original.maxModelOutputBytes(), original.maxProcessesPerCandidate(),
+                original.maxValuesPerField(), original.maxTextCharsPerValue()));
         var identity = new org.sourceanalysis.app.analysis.interpretation.ModelRuntimeIdentityV1(
             "scripted", "fixture", "none", "none");
         var binding = new org.sourceanalysis.app.runtime.modeljob.ModelJobProviderBinding(
@@ -117,6 +124,10 @@ class BusinessProcessPublicationTest {
         var workflow = new org.sourceanalysis.app.runtime.PersistedBusinessProcessRunExecutor(
             inputs, modules, controls, execution, request.profile())
             .withSemanticPublication(true).execute(request);
+        assertThat(workflow.discovery().coverage().activityDispositions())
+            .isEqualTo(discovered.coverage().activityDispositions());
+        assertThat(workflow.discovery().catalog()).isEqualTo(discovered.catalog());
+        assertThat(workflow.discovery().sourceReferences()).isEqualTo(discovered.sourceReferences());
         discovered = workflow.discovery();
         published = workflow.publication();
       } else {

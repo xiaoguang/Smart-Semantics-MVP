@@ -589,7 +589,7 @@ public final class OntologyP09StorageFixture {
     return CODEC.encodeCanonical(unsigned).copyToByteArray();
   }
 
-  /** Adds the native affected-catalog coverage-v3 schema to the unchanged business-view v7 set. */
+  /** Adds the affected-catalog coverage and pair-results v3 policies to the business-view v7 set. */
   public static byte[] affectedCatalogV9PolicyRegistryBytes() {
     ObjectNode registry =
         (ObjectNode)
@@ -605,6 +605,13 @@ public final class OntologyP09StorageFixture {
         "repository-knowledge-ontology-coverage",
         "application/json",
         "STANDALONE_JSON");
+    policy(
+        values,
+        "REPOSITORY_KNOWLEDGE_ONTOLOGY_PAIR_RESULTS",
+        "ontology-use-round-result-v3",
+        "repository-knowledge-ontology-pair-results",
+        "application/x-ndjson",
+        "CANONICAL_JSONL");
 
     List<ObjectNode> sorted = new ArrayList<>();
     values.forEach(value -> sorted.add((ObjectNode) value));

@@ -136,6 +136,8 @@ Reader先独立认证准确v25基线及原当前纠正，再认证计划/既有�
 
 ### 有限投影合同
 
+本节规则的已实施范围仍仅为technicalGaps中的具名机械登记，业务原文、必要连接和真实前置保持。它没有处理全局正文共享或输入/校验依据耦合；不能将下面的671/536/1150/217B收益扩大成当前上下文/GB问题已解决。[后继分离详细设计](model-evidence-and-memory-separation.md)另行规定待实施的认证依据、模型投影和共享正文接点，旧规则、旧摘要与旧Reader保持。
+
 新增一个包内纯投影`OntologyModelEvidenceProjection`，规则名`ontology-model-evidence-projection-v1`。输入为当前完整合法input及原gap记录，输出为同形input与私有投影回执。`technicalGaps`数组字段和每kind现有输入形状保持，不增新模型任务、导航轮次、响应Schema或另一套Prompt。
 
 - 仅移出能明确证明纯机械的登记detail、重复定位和无业务影响的解析状态；代码白名单必须来自实物分账，不能按名字含UNKNOWN／工具／异常整类删。

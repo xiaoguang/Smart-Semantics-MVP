@@ -42,7 +42,7 @@
 | A02 | 同一段物理源码授权给保存问题后，被另一问题引用且未诊断。直接反例见 `p2-red-a02.log`。 |
 | A03 | 真实 v31 的 r25 同时保留两个已采用依据，无替代回执。见 `p3-r25-historical-observation.json`。 |
 | A04／A05 | 旧正式消费者按完整配对投影，未配对问题缺逐题处置；私有字段检查在整个文档出口拒绝。以这些路径和同批有效兄弟建立隔离夹具，是否可正式保存由 P2／P3 实证。 |
-| A06 | 结构合法的一元除法或已隔离操作数仍可审。直接反例见 `p1-red-a06-schema-correct.log`。 |
+| A06 | 历史曾把一元除法可审列作缺陷并增加公式元数门；按当前职责取消这一业务正确性要求。原测试/实现/报告是旧事实，新生成移除该门，仅读取旧件时保原报告。 |
 | A07 | 真实组装夹具超过单入口字节上限，旧 CLI 返回通用退出2。见 `p4-red-capacity-hard.log`。 |
 | A08／A09 | 混合阅读原摘要只有通用阶段；旧显式计划查询缺精确历史分派。前者见 `p1-computation-and-p5-mixed-red.log`，后者按旧分派代码及原样 plan-v19／v20／v21 定位。 |
 | A10 | 现有实际 `SOURCE_MENU` 查询未列入能力清单。见 `baseline-capabilities.json`、`p5-red-source-menu.log`。 |
@@ -52,7 +52,7 @@
 **生产位置**　`PersistenceMaterialReader` 的 Step04 开启和索引解析；`OntologyConfiguredRuntime.prepareEvidence/hydrateTechnicalSupport/prepareScoped/reopenFrozen`；`OntologyUseExecutionPreparation`、`OntologyUseMaterialPreparer`；`OntologyUseExecutionContext.ScopedBinding`、`PreparedOntologyUseRequest`、`OntologyRequestFactory.useFingerprint`、`OntologyResultValidator`。需要确认执行器精确复用、outcome rehydrate 及发布 Reader 仍走各自策略。
 
 - [x] 从正式发布的 R1／R2 和 Step05 v2 启动本体，覆盖准确对应、同源异链、缺半对，以及两个确认请求的字段保留。已有物理调用正控和伪调用隔离保持。三个新反例从实际发布的 Step04 材料分别投影错误索引头、未知描述符和混搭 producer，由同一正式 Reader 拒绝。见 `p1-final-persistence-shape-controls-02.log`。
-- [x] 在 `OntologyUseRecordValidationP06Test`、`OntologyUseRecordValidationP07Test` 核首轮一元／二元 DIVIDE 和已隔离实际依赖。旧可审一元仍按原规则；保护当前阶段2／10和有序操作数。
+- [x] 历史完成：在 `OntologyUseRecordValidationP06Test`、`OntologyUseRecordValidationP07Test` 核一元／二元DIVIDE和依赖隔离。这项专用业务校验不再是新生成目标；旧结果不改，新的移除验收改为可解析公式照实保存、真实引用准确、有序输入保持。
 - [x] 按设计实现真实版本分派、v2 请求装配和新校验策略。v38 在准备前选择新投影，冻结后重开使用同样策略。旧冻结分派保持原规则，已冻结策略进入新指纹和验证。
 - [x] 用正式 `start → execute-step → Step06 发布 → 新 JVM artifact` 核脚本捕获的 `uses[]`、原 requestId、页面、HTTP 和物理源码。直接投影测试另外核有序参数，历史 v16、P08／P09 正控及旧校验规则另测，v38 Step07 四种阶段或依赖也有配置检查。历史 v12／v30 所有既有形状的完整跨策略重放继续保留为验证边界。
 - [x] 更新入口证据和首轮输入／响应合同的实际版本和验证范围。

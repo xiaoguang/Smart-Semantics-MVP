@@ -52,6 +52,24 @@ public final class OntologyTaskExecutor {
     this.savedOutcomesOnly = savedOutcomesOnly;
   }
 
+  /**
+   * Authenticates an existing terminal use outcome without creating an execution configuration.
+   * The caller must already authenticate the preparation's source and frozen scope. No absent
+   * outcome is dispatched, reserved, reused across runs, or written by this inspection.
+   */
+  public static java.util.Optional<OntologyUseJobOutcome> inspectSavedUse(
+      PrivateModelJobResultStore store, AnalysisRunId expectedRun, String phase,
+      PreparedOntologyUseRequest prepared) {
+    Objects.requireNonNull(store, "saved outcome store");
+    Objects.requireNonNull(prepared, "prepared request");
+    requireUsePhase(phase, List.of(prepared));
+    if (!store.isBoundTo(expectedRun, storagePhase(phase))) {
+      throw new IllegalArgumentException("ONTOLOGY_SAVED_OUTCOME_SCOPE_INVALID");
+    }
+    return java.util.Optional.ofNullable(existingUse(
+        store, sha(prepared.packet().task().taskRef()), prepared));
+  }
+
   public OntologyRoundResultSet execute(List<PreparedOntologyRequest> prepared, String phase) {
     if (savedOutcomesOnly) throw new IllegalStateException("SAVED_OUTCOME_USE_ONLY");
     String expectedKind = expectedKind(phase);

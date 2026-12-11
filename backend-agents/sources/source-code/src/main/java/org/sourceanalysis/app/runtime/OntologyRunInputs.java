@@ -1,7 +1,9 @@
 package org.sourceanalysis.app.runtime;
 
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -63,6 +65,14 @@ public record OntologyRunInputs(
       List<PrerequisiteRun> prerequisiteRuns) {
     public ScopedSelection(String mode, String receiptSha256) {
       this(mode, receiptSha256, null, List.of());
+    }
+
+    /** Selects the dependency view after full authentication of the original prior publications. */
+    public static <T> Map<String, T> effectivePrior(
+        Map<String, T> authenticated, List<String> affectedTaskRefs) {
+      Map<String, T> effective = new LinkedHashMap<>(authenticated);
+      affectedTaskRefs.forEach(effective::remove);
+      return effective;
     }
 
     public ScopedSelection {

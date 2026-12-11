@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * Closed JSON-Schema model for the four use-first responses.
@@ -62,6 +63,7 @@ public final class OntologyUseWireContract {
           "minItems",
           "maxItems",
           "minLength",
+          "maxLength",
           "minimum",
           "pattern",
           "const",
@@ -70,7 +72,251 @@ public final class OntologyUseWireContract {
 
   private OntologyUseWireContract() {}
 
+  /** Exact ordinary-reading identity; historical response identities retain their contracts. */
+  public static String readingDrivenSchemaId(OntologyUseKind kind) {
+    Objects.requireNonNull(kind, "kind");
+    return switch (kind) {
+      case LOCAL -> "urn:sourceanalysis:ontology-local-reading-driven-response";
+      case REFERENCE -> "urn:sourceanalysis:ontology-reference-reading-driven-response";
+      case COMPUTATION -> "urn:sourceanalysis:ontology-computation-reading-driven-response";
+      case BUSINESS_BINDING -> "urn:sourceanalysis:ontology-business-binding-reading-driven-response";
+    };
+  }
+
+  public static boolean isReadingDrivenSchema(String schemaId) {
+    for (OntologyUseKind kind : OntologyUseKind.values()) {
+      if (readingDrivenSchemaId(kind).equals(schemaId)) return true;
+    }
+    return false;
+  }
+
+  /** Ordinary model statements with task, source and typed-address transport constraints only. */
+  public static JsonNode schemaForReadingDriven(
+      OntologyUseKind kind, String taskRef, ObjectNode input) {
+    Context context = readingDrivenContext(kind, taskRef, input);
+    LinkedHashMap<String, JsonNode> root = commonRoot(context);
+    if (kind == OntologyUseKind.REFERENCE || kind == OntologyUseKind.BUSINESS_BINDING)
+      root.put("kindVariant", constText(context.variant()));
+    if (kind == OntologyUseKind.BUSINESS_BINDING) {
+      LinkedHashMap<String, JsonNode> bindings = new LinkedHashMap<>();
+      ObjectNode available = requireObject(input, "availableBindings");
+      for (String key : context.bindingKeys()) {
+        OntologyRecordRef relation = recordFrom(requireObject(available, key).get("relationRef"));
+        if (!"relations".equals(relation.category()))
+          throw new IllegalArgumentException("bindingRef must address an actual relation");
+        bindings.put(key, closed(fields("bindingRef", typedRecordReferenceConstant(relation),
+            "ontology", ref("readingOntology"))));
+      }
+      root.put("bindingResults", closed(bindings));
+    } else root.put("ontology", ref("readingOntology"));
+    ObjectNode schema = closed(root);
+    String id = readingDrivenSchemaId(kind);
+    schema.put("$schema", "https://json-schema.org/draft/2020-12/schema");
+    schema.put("$id", id);
+    schema.put("title", id.substring("urn:sourceanalysis:".length()));
+    ObjectNode defs = schema.putObject("$defs");
+    for (String category : OntologyRecordRef.CATEGORIES)
+      defs.set(recordRefDefinitionName(category), readingDrivenRecordReference(context, category));
+    defs.set("evidence", evidence(context));
+    defs.set("condition", condition(context));
+    defs.set("scopeRef", scopeRef(context));
+    defs.set("unknown", unknown(context));
+    defs.set("scopeAssessment", scopeAssessment(context));
+    defs.set("readingRecord", closed(readingDrivenRecordFields(context)));
+    LinkedHashMap<String, JsonNode> relationFields = readingDrivenRecordFields(context);
+    relationFields.put("fromEntityRef", anyOf(List.of(
+        recordRef(context, List.of("entities")), nullValue())));
+    relationFields.put("toEntityRef", anyOf(List.of(
+        recordRef(context, List.of("entities")), nullValue())));
+    defs.set("readingRelation", closed(relationFields));
+    LinkedHashMap<String, JsonNode> ontology = new LinkedHashMap<>();
+    for (String category : LOCAL_CATEGORIES)
+      ontology.put(category, array(ref("relations".equals(category)
+          ? "readingRelation" : "readingRecord")));
+    defs.set("readingOntology", closed(ontology));
+    return finalizeProviderSchema(schema, context);
+  }
+
+  private static LinkedHashMap<String, JsonNode> readingDrivenRecordFields(Context context) {
+    return fields(
+        "businessName", string(), "meaning", string(),
+        "relatedRefs", array(recordRef(context, OntologyRecordRef.CATEGORIES)),
+        "conditions", array(ref("condition")), "evidence", array(ref("evidence")),
+        "limitations", array(string()),
+        "details", array(closed(fields("name", string(), "value", string(),
+            "relatedRefs", array(recordRef(context, OntologyRecordRef.CATEGORIES))))));
+  }
+
+  private static ObjectNode readingDrivenRecordReference(Context context, String category) {
+    List<JsonNode> alternatives = new ArrayList<>();
+    if (LOCAL_CATEGORIES.contains(category)) {
+      String index = "(?:0|[1-9][0-9]*)";
+      List<JsonNode> paths = new ArrayList<>();
+      if (context.kind() == OntologyUseKind.BUSINESS_BINDING)
+        addMapPaths(paths, "/bindingResults/", context.bindingKeys(), "/ontology/" + category + "/" + index);
+      else paths.add(pathPattern("/ontology/" + category + "/" + index));
+      if (!paths.isEmpty()) alternatives.add(closed(fields(
+          "taskRef", constText(context.taskRef()), "category", constText(category),
+          "path", paths.size() == 1 ? paths.get(0) : anchoredPathAnyOf(paths))));
+    }
+    for (OntologyRecordRef reference : context.operationalReferences()) {
+      if (category.equals(reference.category()) && !context.taskRef().equals(reference.taskRef()))
+        alternatives.add(typedRecordReferenceConstant(reference));
+    }
+    return alternatives.isEmpty() ? impossible()
+        : alternatives.size() == 1 ? (ObjectNode) alternatives.get(0) : anyOf(alternatives);
+  }
+
+  /** Does not run historical semantic admission, correction or entity-category policies. */
+  private static Context readingDrivenContext(
+      OntologyUseKind kind, String taskRef, ObjectNode input) {
+    Objects.requireNonNull(kind, "kind");
+    requireText(taskRef, "taskRef");
+    Objects.requireNonNull(input, "input");
+    ObjectNode task = requireObject(input, "task");
+    if (!taskRef.equals(requiredText(task, "taskRef")) || !kind.name().equals(requiredText(task, "kind")))
+      throw new IllegalArgumentException("input task identity does not match ordinary reading");
+    List<String> sourceRefs = keysFromArray(input, "sourceUnits", "unitRef");
+    List<String> useRefs = keysFromArray(input, "uses", "useRef");
+    requireArray(input, "bodyStore");
+    requireArray(input, "necessaryLinks");
+    requireArray(input, "technicalGaps");
+    String variant = null;
+    if (kind == OntologyUseKind.REFERENCE || kind == OntologyUseKind.BUSINESS_BINDING) {
+      variant = requiredText(task, "kindVariant");
+      requireVariant(variant);
+    } else if (task.has("kindVariant"))
+      throw new IllegalArgumentException("ordinary LOCAL/COMPUTATION cannot carry kindVariant");
+    List<String> bindings = kind == OntologyUseKind.BUSINESS_BINDING
+        ? keysFromObject(input, "availableBindings") : List.of();
+    List<OntologyRecordRef> references = new ArrayList<>();
+    Map<String, Set<OntologyRecordRef>> actualByTask = new LinkedHashMap<>();
+    if (input.has("taskPrerequisites")) {
+      for (JsonNode value : requireArray(input, "taskPrerequisites")) {
+        ObjectNode snapshot = requireObjectNode(value, "taskPrerequisites entry");
+        String priorTask = requiredText(snapshot, "taskRef");
+        OntologyUseKind priorKind = OntologyUseKind.valueOf(requiredText(snapshot, "kind"));
+        String priorSchema = snapshot.has("schemaVersion") ? requiredText(snapshot, "schemaVersion") : null;
+        if (priorSchema != null && !isReadingDrivenSchema(priorSchema))
+          throw new IllegalArgumentException("unknown ordinary prerequisite schema identity");
+        List<OntologyRecordRef> actual = OntologyUsePrerequisites.completeRecordDirectory(
+            priorTask, priorKind, requireObject(snapshot, "response"), priorSchema);
+        Set<OntologyRecordRef> actualSet = new LinkedHashSet<>(actual);
+        if (taskRef.equals(priorTask) || actualByTask.putIfAbsent(priorTask, actualSet) != null)
+          throw new IllegalArgumentException("duplicate or current prerequisite taskRef");
+        for (OntologyRecordRef exposed : recordArray(snapshot, "validReferences")) {
+          if (!actualSet.contains(exposed))
+            throw new IllegalArgumentException("prerequisite reference is not an actual record");
+        }
+        requireObject(snapshot, "diagnostics");
+        references.addAll(actual);
+      }
+    }
+    List<OntologyRecordRef> supplied = new ArrayList<>(recordArray(input, "validReferenceCatalog"));
+    supplied.addAll(recordCatalog(input, "entityCatalog"));
+    if (kind == OntologyUseKind.BUSINESS_BINDING)
+      for (JsonNode binding : requireObject(input, "availableBindings"))
+        supplied.add(recordFrom(requireObjectNode(binding, "available binding").get("relationRef")));
+    for (OntologyRecordRef reference : supplied) {
+      Set<OntologyRecordRef> actual = actualByTask.get(reference.taskRef());
+      if (actual != null && !actual.contains(reference))
+        throw new IllegalArgumentException("supplied reference is not an actual prerequisite record");
+    }
+    references.addAll(supplied);
+    return new Context(kind, taskRef, false, false, bindings, sourceRefs, useRefs, List.of(),
+        variant, "REPORT_ONLY", List.of(), List.of(), List.of(), List.of(), List.of(),
+        List.of(), List.of(), List.of(), distinctRecords(references), List.of());
+  }
+
   static JsonNode schemaFor(OntologyUseKind kind, String taskRef, ObjectNode input) {
+    return schemaFor(kind, taskRef, input, false);
+  }
+
+  static JsonNode schemaForSelectedEndpoints(String taskRef, ObjectNode input) {
+    if (!"ontology-use-input-v2".equals(input.path("schemaVersion").asText()))
+      throw new IllegalArgumentException("selected endpoints require the existing scoped quote input");
+    return schemaFor(OntologyUseKind.REFERENCE, taskRef, input, true);
+  }
+
+  /** New frozen source-selection protocol; historical reference schemas retain their bytes. */
+  static JsonNode schemaForSourceSelection(String taskRef, ObjectNode input) {
+    if (!"ontology-use-input-v4".equals(input.path("schemaVersion").asText()))
+      throw new IllegalArgumentException("source selection requires grouped source units");
+    ObjectNode schema = (ObjectNode) schemaFor(OntologyUseKind.REFERENCE, taskRef, input, false);
+    JsonNode leaf = schema.at("/$defs/evidence/properties/unitKey");
+    if (!(leaf instanceof ObjectNode object) || object.size() != 2
+        || !"string".equals(object.path("type").asText()) || !object.path("enum").isArray())
+      throw new IllegalArgumentException("source selection requires finite evidence-unit choices");
+    TreeMap<Integer, List<String>> groups = new TreeMap<>();
+    Set<String> seen = new LinkedHashSet<>();
+    for (JsonNode value : object.path("enum")) {
+      if (!value.isTextual() || !value.textValue().matches("[A-Za-z_][A-Za-z_0-9-]*")
+          || !seen.add(value.textValue()))
+        throw new IllegalArgumentException("invalid evidence-unit choice");
+      groups.computeIfAbsent(value.textValue().length(), unused -> new ArrayList<>())
+          .add(value.textValue());
+    }
+    if (groups.isEmpty()) throw new IllegalArgumentException("empty evidence-unit choices");
+    ObjectNode alternatives = JSON.objectNode();
+    ArrayNode branches = alternatives.putArray("anyOf");
+    for (var group : groups.entrySet()) {
+      group.getValue().sort(Comparator.naturalOrder());
+      branches.add(JSON.objectNode().put("type", "string")
+          .put("minLength", group.getKey()).put("maxLength", group.getKey())
+          .put("pattern", "^(?:" + finiteChoiceTrie(group.getValue()) + ")$"));
+    }
+    ((ObjectNode) schema.at("/$defs/evidence/properties")).set("unitKey", alternatives);
+    requireProviderCompatible(schema);
+    if (countEnumValues(schema) > 1000)
+      throw new IllegalArgumentException("source selection exceeds Provider enum limit");
+    return schema;
+  }
+
+  private static String finiteChoiceTrie(List<String> words) {
+    if (words.size() == 1) {
+      StringBuilder literal = new StringBuilder();
+      for (char ch : words.get(0).toCharArray()) literal.append(escapePatternCharacter(ch));
+      return literal.toString();
+    }
+    TreeMap<Character, List<String>> children = new TreeMap<>();
+    for (String word : words) {
+      if (word.isEmpty()) throw new IllegalArgumentException("mixed finite-choice lengths");
+      children.computeIfAbsent(word.charAt(0), unused -> new ArrayList<>()).add(word.substring(1));
+    }
+    TreeMap<String, List<Character>> suffixes = new TreeMap<>();
+    for (var child : children.entrySet()) {
+      String suffix = child.getValue().get(0).isEmpty() ? "" : finiteChoiceTrie(child.getValue());
+      suffixes.computeIfAbsent(suffix, unused -> new ArrayList<>()).add(child.getKey());
+    }
+    List<String> branches = new ArrayList<>();
+    for (var suffix : suffixes.entrySet()) {
+      String head;
+      if (suffix.getValue().size() == 1) head = escapePatternCharacter(suffix.getValue().get(0));
+      else {
+        StringBuilder characters = new StringBuilder("[");
+        for (char ch : suffix.getValue()) {
+          if (ch == '-' || ch == ']' || ch == '^' || ch == '\\') characters.append('\\');
+          characters.append(ch);
+        }
+        head = characters.append(']').toString();
+      }
+      branches.add(head + suffix.getKey());
+    }
+    return branches.size() == 1 ? branches.get(0) : "(?:" + String.join("|", branches) + ")";
+  }
+
+  private static String escapePatternCharacter(char ch) {
+    return "\\^$.|?*+()[]{}".indexOf(ch) >= 0 ? "\\" + ch : String.valueOf(ch);
+  }
+
+  private static int countEnumValues(JsonNode node) {
+    int count = node.isObject() && node.path("enum").isArray() ? node.path("enum").size() : 0;
+    for (JsonNode child : node) count += countEnumValues(child);
+    return count;
+  }
+
+  private static JsonNode schemaFor(OntologyUseKind kind, String taskRef, ObjectNode input,
+      boolean selectedEndpoints) {
     boolean referenceV3 = kind == OntologyUseKind.REFERENCE
         && Set.of("ontology-use-input-v3", "ontology-use-input-v4").contains(input.path("schemaVersion").asText());
     boolean referenceV2 = kind == OntologyUseKind.REFERENCE
@@ -93,7 +339,8 @@ public final class OntologyUseWireContract {
     }
     ObjectNode schema = closed(rootFields);
     schema.put("$schema", "https://json-schema.org/draft/2020-12/schema");
-    String id = referenceV3 ? "urn:sourceanalysis:ontology-reference-response-v3"
+    String id = selectedEndpoints ? ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol()
+        : referenceV3 ? "urn:sourceanalysis:ontology-reference-response-v3"
         : referenceV2 ? "urn:sourceanalysis:ontology-reference-response-v2"
         : bindingV2 ? "urn:sourceanalysis:ontology-business-binding-response-v2" : schemaId(kind);
     schema.put("$id", id);
@@ -103,6 +350,8 @@ public final class OntologyUseWireContract {
     if (referenceV3) {
       List<String> unitKeys = keysFromArray(JSON.objectNode().set("referenceEvidenceUnits", OntologyUseRequestAssembler.referenceEvidenceMenu(input)), "referenceEvidenceUnits", "unitKey");
       defs.set("evidence", closed(fields("unitKey", unitKeys.isEmpty() ? impossible() : enumStrings(unitKeys))));
+    }
+    if (referenceV3 || selectedEndpoints) {
       ObjectNode relation = (ObjectNode) defs.path("relation");
       ObjectNode fields = (ObjectNode) relation.path("properties");
       fields.remove(List.of("fromEntityRef", "toEntityRef"));
@@ -2701,6 +2950,16 @@ public final class OntologyUseWireContract {
     for (String keyword : fieldNames(object)) {
       if (!allowed.contains(keyword)) {
         throw new IllegalArgumentException("unsupported Provider schema keyword: " + keyword);
+      }
+    }
+    if (object.has("maxLength")) {
+      JsonNode maximum = object.get("maxLength");
+      JsonNode minimum = object.get("minLength");
+      if (!"string".equals(object.path("type").asText()) || !maximum.isIntegralNumber()
+          || !maximum.canConvertToInt() || maximum.intValue() <= 0
+          || (minimum != null && (!minimum.isIntegralNumber() || !minimum.canConvertToInt()
+              || minimum.intValue() < 0 || minimum.intValue() > maximum.intValue()))) {
+        throw new IllegalArgumentException("invalid Provider schema string length bounds");
       }
     }
     if (object.has("$ref")) {

@@ -7,6 +7,7 @@ import java.util.Objects;
 public final class PreparedUse {
   private final UseTaskManifest.Task task;
   private final ObjectNode input;
+  private final ObjectNode modelEvidence;
   private final ObjectNode sourceMap;
   private final ObjectNode organizationReceipt;
 
@@ -15,8 +16,14 @@ public final class PreparedUse {
       ObjectNode input,
       ObjectNode sourceMap,
       ObjectNode organizationReceipt) {
+    this(task, input, null, sourceMap, organizationReceipt);
+  }
+
+  PreparedUse(UseTaskManifest.Task task, ObjectNode input, ObjectNode modelEvidence,
+      ObjectNode sourceMap, ObjectNode organizationReceipt) {
     this.task = Objects.requireNonNull(task, "task");
     this.input = Objects.requireNonNull(input, "input").deepCopy();
+    this.modelEvidence = modelEvidence == null ? this.input : modelEvidence.deepCopy();
     this.sourceMap = Objects.requireNonNull(sourceMap, "sourceMap").deepCopy();
     this.organizationReceipt =
         Objects.requireNonNull(organizationReceipt, "organizationReceipt").deepCopy();
@@ -26,10 +33,15 @@ public final class PreparedUse {
     return task;
   }
 
-  /** Returns the sole model-visible input object for this task. */
+  /** Returns the complete v1-qualified program validation basis. */
   public ObjectNode input() {
     return input.deepCopy();
   }
+
+  public ObjectNode validationBasis() { return input.deepCopy(); }
+
+  /** Returns the exact model-visible input; old rules expose the validation basis unchanged. */
+  public ObjectNode modelEvidence() { return modelEvidence.deepCopy(); }
 
   /** Returns the private, exact source mapping used to assemble the input. */
   public ObjectNode sourceMap() {

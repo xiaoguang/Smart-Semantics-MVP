@@ -252,25 +252,41 @@ public final class SourceAnalysisCli {
     private void translateExecuteStep(List<String> translated) {
       String target = option("--target", true);
       String materialId = option("--material-id", false);
+      String materialRun = option("--material-run", false);
+      String technicalConfig = option("--technical-config", false);
       String activityBatch = option("--activity-model-batch", false);
       String reuseBatch = option("--reuse-from-model-batch", false);
       String retryFailedBatch = option("--retry-failed-from-model-batch", false);
+      String activityReviewResume = option("--activity-review-resume", false);
+      String activityContinuation = option("--activity-continuation", false);
       String packetId = option("--packet-id", false);
       String catalogBatch = option("--catalog-from-model-batch", false);
       String focusQuestion = option("--focus-question", false);
       String runId = option("--run", false);
       boolean reuseOnly = flag("--reuse-only");
+      boolean processPreflight = flag("--process-preflight");
       requireOnly(
           "--target",
           "--material-id",
+          "--material-run",
+          "--technical-config",
           "--activity-model-batch",
           "--reuse-from-model-batch",
           "--retry-failed-from-model-batch",
+          "--activity-review-resume",
+          "--activity-continuation",
           "--packet-id",
           "--catalog-from-model-batch",
           "--focus-question",
           "--run",
-          "--reuse-only");
+          "--reuse-only",
+          "--process-preflight");
+      if (processPreflight && (!"repository-knowledge".equals(target)
+          || materialRun == null || technicalConfig == null || runId != null || reuseBatch != null
+          || retryFailedBatch != null || reuseOnly || activityReviewResume != null
+          || activityContinuation != null || catalogBatch != null)) {
+        throw new IllegalArgumentException("Process preflight requires its own read-only Step05 binding");
+      }
       if ("flow-interpretation".equals(target)) {
         if (activityBatch != null || catalogBatch != null || focusQuestion != null) {
           throw new IllegalArgumentException("Activity execution cannot use an Activity batch");
@@ -301,9 +317,29 @@ public final class SourceAnalysisCli {
       } else {
         throw new IllegalArgumentException("execute-step target is unsupported");
       }
+      if ((materialRun == null) != (technicalConfig == null)
+          || materialRun != null && (materialId != null || reuseOnly))
+        throw new IllegalArgumentException("fresh material selection is invalid");
+      if (activityReviewResume != null && (!"flow-interpretation".equals(target)
+          || materialRun == null || packetId != null || runId != null || reuseBatch != null
+          || retryFailedBatch != null)) {
+        throw new IllegalArgumentException("Activity REVIEW recovery requires its own frozen binding");
+      }
+      if (activityContinuation != null && (!"flow-interpretation".equals(target)
+          || materialRun == null || packetId != null || runId != null || reuseBatch != null
+          || retryFailedBatch != null || activityReviewResume != null || reuseOnly)) {
+        throw new IllegalArgumentException("Activity continuation requires its own frozen binding");
+      }
+      addOption(translated, "--activity-continuation", activityContinuation);
+      addOption(translated, "--activity-review-resume", activityReviewResume);
+      addOption(translated, "--material-run", materialRun);
+      addOption(translated, "--technical-config", technicalConfig);
       addOption(translated, "--reuse-from-model-batch", reuseBatch);
       if (reuseOnly) {
         translated.add("--reuse-only");
+      }
+      if (processPreflight) {
+        translated.add("--process-preflight");
       }
       addOption(translated, "--run", runId);
     }
@@ -388,7 +424,7 @@ public final class SourceAnalysisCli {
     }
 
     private static boolean isFlag(String option) {
-      return "--reuse-only".equals(option);
+      return "--reuse-only".equals(option) || "--process-preflight".equals(option);
     }
   }
 

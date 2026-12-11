@@ -26,6 +26,59 @@ class SourceAnalysisCliCapabilitiesTest {
             "source-preparation-input", "source-preparation-inventory",
             "source-preparation-issues", "source-preparation-result");
 
+    @Test
+    void sourceScopeCandidateReadingAdvertisesTheExactNewProtocolAndLegacyReadBoundary() throws Exception {
+        JsonNode result=JSON.readTree(SourceAnalysisCliCapabilities.json());
+        for(JsonNode command:result.path("executableCommands")) {
+            if ("inspect".equals(command.path("operation").asText())) {
+                assertThat(command.path("usage").asText()).contains("--prepare-second-reading-plan", "without dispatch");
+            }
+            if(!Set.of("start","execute-step").contains(command.path("operation").asText())) continue;
+            assertThat(command.path("usage").asText()).contains("ontology-source-scope-independent-reading",
+                    "presentationIdentities", "LOCAL", "ontology-precise-second-reading is read-only",
+                    "NOT_APPLIED", "source-scope-reading-task-slot", "focusQuestion", "default|fast");
+        }
+    }
+
+    @Test
+    void ordinaryAllRecordCapabilitiesDescribeTheCurrentSourceToResultChain() throws Exception {
+        JsonNode result = JSON.readTree(SourceAnalysisCliCapabilities.json());
+        Map<String, JsonNode> commands = new java.util.HashMap<>();
+        result.path("executableCommands").forEach(command -> commands.put(command.path("operation").asText(), command));
+        assertThat(commands.get("collect-code").path("usage").asText()).contains("frontend", "Java");
+        assertThat(commands.get("assemble-materials").path("usage").asText())
+                .contains("--product entry-evidence", "technical-analysis-config-with-entry-evidence");
+        assertThat(commands.get("start").path("usage").asText())
+                .contains("ordinaryReviewScope=ALL_MODEL_RECORDS", "ontology-reading-driven-claim-review",
+                        "READ_CHECK_ONLY", "use-and-source-context", "serviceTier=default",
+                        "omits selectedRecordRefs and existingClaimQuestions", "LEGACY_READING_MODE_READ_ONLY");
+        assertThat(commands.get("artifact").path("usage").asText())
+                .contains("ordinary model records", "independent opinions", "NOT_APPLIED", "JSON", "Markdown", "HTML");
+        assertThat(result.path("nonCallableStages").toString()).contains("collect-frontend", "not implemented");
+    }
+
+    @Test
+    void historicalOntologyArtifactsRemainQueryableWithoutAdvertisingLegacyDispatch() throws Exception {
+        Invocation invocation = invoke("capabilities", "--format", "json");
+        assertThat(invocation.exitCode()).isZero();
+        assertThat(invocation.stderr()).isEmpty();
+        JsonNode result = JSON.readTree(invocation.stdout());
+        Map<String, JsonNode> commands = new java.util.HashMap<>();
+        result.path("executableCommands").forEach(command -> commands.put(command.path("operation").asText(), command));
+        assertThat(commands.get("artifact").toString()).contains("ONTOLOGY_CANDIDATE_VIEW_HTML", "ontology-issue-guided-native-review");
+        for (String operation : Set.of("start", "execute-step")) {
+            assertThat(commands.get(operation).path("usage").asText())
+                    .contains("ontology-reading-driven-claim-review", "READ_CHECK_ONLY",
+                            "LEGACY_READING_MODE_READ_ONLY", "inspect", "artifact", "reopen")
+                    .doesNotContain("savedReviewRun", "savedReadingsFromRun", "nativeRepairRepresentation",
+                            "same-run authenticated continuation", "initial READ/CHECK");
+        }
+        assertThat(commands.get("execute-step").path("usage").asText())
+                .contains("--saved-outcomes-only true", "zero new model starts", "--close-interrupted true");
+        assertThat(commands.get("inspect").path("usage").asText())
+                .contains("--target ontology-refinement", "--refinement-plan ABSOLUTE_PATH");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"--help", "-h"})
     void helpIsStandaloneAndReadable(String option) {

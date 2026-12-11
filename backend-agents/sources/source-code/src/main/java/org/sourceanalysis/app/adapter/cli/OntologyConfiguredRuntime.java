@@ -27,6 +27,8 @@ import java.util.Map;
 import java.util.Set;
 import org.sourceanalysis.app.RepositoryAnalysisAgent;
 import org.sourceanalysis.app.adapter.provider.CodexSubscriptionProfile;
+import org.sourceanalysis.app.adapter.provider.CodexSubscriptionCallRecord;
+import org.sourceanalysis.app.adapter.provider.StructuredModelRequest;
 import org.sourceanalysis.app.adapter.provider.CodexSubscriptionStructuredProvider;
 import org.sourceanalysis.app.adapter.provider.StructuredModelProvider;
 import org.sourceanalysis.app.adapter.provider.StructuredModelRawCapture;
@@ -64,6 +66,10 @@ import org.sourceanalysis.app.analysis.knowledge.OntologyRefinementHistory;
 import org.sourceanalysis.app.analysis.knowledge.OntologyRefinementImport;
 import org.sourceanalysis.app.analysis.knowledge.OntologyRefinementInput;
 import org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial;
+import org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff;
+import org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition;
+import org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.PreparedStandaloneSourceScope;
+import org.sourceanalysis.app.analysis.knowledge.OntologySelectedCanonicalOutcomeReader;
 import org.sourceanalysis.app.analysis.knowledge.OntologyReviewedSupplement;
 import org.sourceanalysis.app.analysis.knowledge.OntologyUseCheckpoint;
 import org.sourceanalysis.app.analysis.persistence.publish.PersistenceMaterialReader;
@@ -125,7 +131,7 @@ public final class OntologyConfiguredRuntime {
   private static final String RAW_CANDIDATE_KEY_PREFIX = "raw-candidate-v1-";
   private static final OntologyRuntimeCodec ONTOLOGY_CODEC = new OntologyRuntimeCodec();
   private static final ArtifactStoreLimits STORE_LIMITS =
-      new ArtifactStoreLimits(1_000, 384_000_000L, 1_000_000_000L, 1_100);
+      new ArtifactStoreLimits(1_000, 1_000_000_000L, 1_000_000_000L, 1_100);
   private static final String CONFIG_SCHEMA = "repository-run-config-v5";
   private static final String LEGACY_ENTITY_CATALOG_READING_SCHEMA = "model-job-execution-config-v6";
   private static final String USE_TASK_READING_SCHEMA = "model-job-execution-config-v8";
@@ -162,6 +168,11 @@ public final class OntologyConfiguredRuntime {
   private static final String PROJECTED_SCOPED_USE_READING_SCHEMA = "model-job-execution-config-v30";
   private static final String SOURCE_BOUND_FIRST_LAYER_VALIDATION_SCHEMA = "model-job-execution-config-v38";
   private static final String FROZEN_PREFIX = "model-job-execution-config:";
+  private static final String NATIVE_MATERIAL_CONFIGURATION = "ontology-reading-from-technical-materials";
+  private static final List<String> NATIVE_PREPARATION_SOURCE_FIELDS = List.of(
+      "schemaVersion", "directorySha256", "sourcePacketSha256", "graphSha256", "scopesSha256",
+      "promptResourceBundleSha256", "goalsSha256", "sourceTaskCount", "scopeCount",
+      "firstReadingCheckpoint", "jointReadingCheckpoint", "budget");
   private static final Set<String> ROOT_FIELDS =
       Set.of("schemaVersion", "paths", "policies", "source", "ontology", "modelJobs");
   private static final Set<String> PATH_FIELDS =
@@ -216,6 +227,7 @@ public final class OntologyConfiguredRuntime {
           "useExecution",
           "refinementExecution",
           "orchestration");
+  private static final String SOURCE_SELECTION_EXECUTION_SCHEMA = OntologyUsePublicationContract.SOURCE_SELECTION_EXECUTION_CONFIGURATION;
   private static final Set<String> LEGACY_CATALOG_REFINEMENT_FIELDS =
       Set.of(
           "schemaVersion",
@@ -816,7 +828,7 @@ public final class OntologyConfiguredRuntime {
     try {
       JsonNode document = readDocument(config);
       return document instanceof ObjectNode object
-          && Set.of(CONFIG_SCHEMA, OntologyUsePublicationContract.USER_CONFIGURATION).contains(object.path("schemaVersion").asText());
+          && Set.of(CONFIG_SCHEMA, OntologyUsePublicationContract.USER_CONFIGURATION, NATIVE_MATERIAL_CONFIGURATION).contains(object.path("schemaVersion").asText());
     } catch (RuntimeException | IOException ignored) {
       return false;
     }
@@ -830,10 +842,24 @@ public final class OntologyConfiguredRuntime {
       PrintWriter errors) {
     try {
       Configuration configuration = Configuration.load(configFile);
+      if (options.contains("--object-group-review") || options.contains("--object-group-review-sha256")
+          || options.contains("--object-ref"))
+        return inspectObjectGroup(configuration, operation, options, output);
+      if (options.contains("--close-interrupted"))
+        return closeInterruptedRun(configuration, configFile, InterruptedCloseArguments.parse(operation, options), output);
+      if (options.contains("--closure-ref"))
+        return inspectInterruptedClosure(configuration, ClosureQueryArguments.parse(operation, options), output);
+      if (options.contains("--observation-ref"))
+        return inspectExecutionObservation(configuration, ObservationQueryArguments.parse(operation, options), output);
+      if (options.contains("--prepare-second-reading-plan"))
+        return prepareSecondReadingPlan(configuration, operation, options, output);
+      if (options.stream().anyMatch(value -> Set.of("--preparation-audit", "--audit-task-ref",
+          "--preparation-audit-ref", "--preparation-audit-mode").contains(value)))
+        return inspectPreparation(configuration, operation, options, output);
       Arguments arguments = Arguments.parse(operation, options);
       return switch (arguments.operation()) {
         case START -> start(configuration, arguments, output);
-        case EXECUTE -> executeStep(configuration, arguments, output);
+        case EXECUTE, RECOVER -> executeStep(configuration, configFile, arguments, output);
         case INSPECT -> inspect(configuration, arguments, output);
         case ARTIFACT -> artifact(configuration, arguments, output);
       };
@@ -853,9 +879,1163 @@ public final class OntologyConfiguredRuntime {
     }
   }
 
+  private static int inspectObjectGroup(Configuration configuration, String operation,
+      List<String> options, PrintWriter output) throws IOException {
+    var arguments = Arguments.optionMap(options);
+    Arguments.requireOnly(arguments,
+        Set.of("--run", "--format", "--object-group-review", "--object-group-review-sha256", "--object-ref"));
+    if (!"inspect".equals(operation) || !"json".equals(arguments.get("--format"))) throw invalid();
+    AnalysisRunId run = AnalysisRunId.parse(Arguments.required(arguments, "--run"));
+    Path file = declaredAbsoluteFile(Arguments.required(arguments, "--object-group-review"), false);
+    String reviewSha = Arguments.required(arguments, "--object-group-review-sha256");
+    requireHash(reviewSha);
+    if (Files.isSymbolicLink(file)) throw invalid();
+    byte[] bytes;
+    try (var input = Files.newInputStream(realRegularFile(file, false), LinkOption.NOFOLLOW_LINKS)) {
+      bytes = input.readNBytes(65_537);
+    }
+    if (bytes.length > 65_536 || !reviewSha.equals(sha256(bytes))
+        || !(CANONICAL.parseStrictJson(ImmutableBytes.copyOf(bytes)) instanceof ObjectNode declaration)
+        || !run.value().equals(text(declaration, "runId"))) throw invalid();
+    try (OpenedStores stores = OpenedStores.open(configuration)) {
+      var query = new ArtifactQuery(run.value(), BusinessOutputArtifactKey.ONTOLOGY_CATALOG,
+          null, 100_000_000, null);
+      var nativeReview = new java.util.concurrent.atomic.AtomicReference<OntologyReviewedComposition.VerifiedNativeReviews>();
+      boolean sharedSource = OntologyReviewedComposition.SHARED_SOURCE_OBJECT_GROUP_REVIEW
+          .equals(declaration.path("schemaVersion").asText());
+      var catalog = configuredArtifact(configuration, stores, run, query, false, sharedSource ? verified -> {
+        if (!nativeReview.compareAndSet(null, verified))
+          throw new IllegalStateException("OBJECT_GROUP_MULTIPLE_NATIVE_READS");
+      } : null);
+      ObjectNode result = OntologyReviewedComposition.inspectObjectGroup(catalog, declaration, reviewSha,
+          arguments.get("--object-ref"), nativeReview.get());
+      output.println(new String(CANONICAL.encodeCanonical(result).copyToByteArray(), StandardCharsets.UTF_8));
+      return 0;
+    }
+  }
+
+  private static int prepareSecondReadingPlan(Configuration configuration, String operation,
+      List<String> options, PrintWriter output) throws IOException {
+    var arguments = Arguments.optionMap(options);
+    Arguments.requireOnly(arguments, Set.of("--run", "--format", "--prepare-second-reading-plan"));
+    if (!"inspect".equals(operation) || !"json".equals(arguments.get("--format"))
+        || arguments.get("--run") == null) throw invalid();
+    AnalysisRunId firstRun = AnalysisRunId.parse(arguments.get("--run"));
+    Path requestFile = declaredAbsoluteFile(arguments.get("--prepare-second-reading-plan"), false);
+    byte[] bytes = SeparatedBusinessPlan.boundedBytes(realRegularFile(requestFile, false));
+    if (bytes.length > SeparatedBusinessPlan.MAX_PLAN_BYTES) throw invalid();
+    if (!(CANONICAL.parseStrictJson(ImmutableBytes.copyOf(bytes)) instanceof ObjectNode selection)) throw invalid();
+    boolean allRecords = "ALL_MODEL_RECORDS".equals(selection.path("ordinaryReviewScope").asText());
+    boolean omissionRouting = selection.has("omissions");
+    Set<String> allowed = new LinkedHashSet<>(Set.of("jointRun", "readingBudget", "serviceTier"));
+    allowed.add(allRecords ? "ordinaryReviewScope" : omissionRouting ? "omissions" : "sourceTaskRef");
+    if (allRecords && selection.has("selectedReviewGroupRef")) allowed.add("selectedReviewGroupRef");
+    if (!allRecords && !omissionRouting && selection.has("focusQuestion")) allowed.add("focusQuestion");
+    if (!allRecords && !omissionRouting && selection.has("writingEvidence")) allowed.add("writingEvidence");
+    requireFields(selection, allowed);
+    AnalysisRunId jointRun = AnalysisRunId.parse(text(selection, "jointRun"));
+    String selectedTask = allRecords || omissionRouting ? null : text(selection, "sourceTaskRef");
+    try (OpenedStores stores = OpenedStores.open(configuration)) {
+      var first = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), firstRun);
+      var joint = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), jointRun);
+      var firstOutput = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), firstRun)
+          .orElseThrow(OntologyConfiguredRuntime::invalid).ontologyOutput();
+      var jointOutput = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), jointRun)
+          .orElseThrow(OntologyConfiguredRuntime::invalid).ontologyOutput();
+      if (firstOutput == null || jointOutput == null || firstOutput.singleCheckpoint() == null
+          || jointOutput.catalogCheckpoint() == null) throw invalid();
+      var firstRef = firstOutput.singleCheckpoint();
+      var jointRef = jointOutput.catalogCheckpoint();
+      verifyNativeReviewParents(first, joint, firstOutput, jointOutput, firstRef, jointRef, true);
+      var basis = first.request().selectedSourceBasis();
+      var modules = new CurrentRecordPublicationStore(configuration, stores, basis);
+      var firstInputs = first.request().ontologyInputs();
+      if (omissionRouting) {
+        liveBudgetProof(configuration, firstInputs.modelExecutionConfigurationRef(), basis, firstRun,
+            object(selection, "readingBudget"));
+        modules.verifyPublicationBytes(jointRef, Set.of());
+        String sourceKey = OntologyPublicationSupport.sourceKeyFor(basis);
+        var graph = OntologyNativeReadingHandoff.authenticateTaskGraph(modules, firstRef, sourceKey);
+        Set<String> locals = new java.util.TreeSet<>();
+        for (JsonNode task : graph.toJson().path("tasks"))
+          if ("LOCAL".equals(task.path("kind").asText()) && firstInputs.selectedTaskRefs().contains(task.path("taskRef").asText()))
+            locals.add(task.path("taskRef").asText());
+        var outcomes = OntologySelectedCanonicalOutcomeReader.openWithFailedDispositions(modules, firstRef,
+            locals, sourceKey, firstInputs.scopeSelection().receiptSha256()).outcomes();
+        Map<String, ObjectNode> selected = new java.util.TreeMap<>();
+        for (var entry : outcomes.entrySet()) {
+          if (entry.getValue().kind() != OntologyUseKind.LOCAL || !entry.getValue().structureValid()
+              || !entry.getValue().contractComplete() || entry.getValue().response().isEmpty()) continue;
+          JsonNode ontology = entry.getValue().response().orElseThrow().toJson().path("ontology");
+          boolean empty = ontology.isObject();
+          for (JsonNode category : ontology) empty &= category.isArray() && category.isEmpty();
+          if (empty) selected.put(entry.getKey(), null);
+        }
+        for (JsonNode raw : array(selection, "omissions")) {
+          if (!(raw instanceof ObjectNode omission)) throw invalid();
+          requireFields(omission, Set.of("sourceTaskRef", "focusQuestion", "writingEvidence"));
+          String task = text(omission, "sourceTaskRef");
+          var local = outcomes.get(task);
+          if (local == null || local.kind() != OntologyUseKind.LOCAL || !local.structureValid()
+              || !local.contractComplete() || local.response().isEmpty()) throw invalid();
+          ObjectNode evidence = object(omission, "writingEvidence");
+          var paths = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.writingEvidencePaths(evidence, task);
+          var source = refinementSourceReader(stores).reopen(new VerifiedSourceInventoryReference(basis.preparedSource().publication()), paths);
+          org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.verifyWritingEvidence(evidence, task, basis.snapshotId().value(), source);
+          ObjectNode prior = selected.get(task);
+          if (prior != null && !sameCanonical(prior, omission))
+            throw new OntologyInputFailure("ONTOLOGY_OMISSION_TASK_SELECTION_CONFLICT");
+          selected.put(task, omission);
+        }
+        ObjectNode result = JsonNodeFactory.instance.objectNode().put("schemaVersion", "ontology-omission-reading-plans")
+            .put("businessDisposition", "NOT_APPLIED");
+        ArrayNode plans = result.putArray("plans");
+        for (var entry : selected.entrySet()) {
+          ObjectNode request = selection.deepCopy(); request.remove("omissions");
+          request.put("sourceTaskRef", entry.getKey());
+          if (entry.getValue() != null) {
+            request.set("focusQuestion", entry.getValue().get("focusQuestion"));
+            request.set("writingEvidence", entry.getValue().get("writingEvidence"));
+          }
+          ObjectNode plan = secondReadingPlan(firstRef, jointRef, request, false, entry.getKey());
+          SeparatedBusinessPlan.parse(null, CANONICAL.encodeCanonical(plan).copyToByteArray());
+          ObjectNode item = plans.addObject().put("sourceTaskRef", entry.getKey()); item.set("plan", plan);
+        }
+        output.write(new String(CANONICAL.encodeCanonical(result).copyToByteArray(), StandardCharsets.UTF_8));
+        return 0;
+      }
+      if (allRecords) {
+        // Exact persisted parents and the same active first-layer budget; no new allowance or start.
+        modules.verifyPublicationBytes(firstRef, Set.of());
+        liveBudgetProof(configuration, firstInputs.modelExecutionConfigurationRef(), basis, firstRun,
+            object(selection, "readingBudget"));
+      } else {
+        if (!firstInputs.selectedTaskRefs().contains(selectedTask)) throw invalid();
+        var local = OntologySelectedCanonicalOutcomeReader.open(modules, firstRef, Set.of(selectedTask),
+            OntologyPublicationSupport.sourceKeyFor(basis), firstInputs.scopeSelection().receiptSha256())
+            .outcomes().get(selectedTask);
+        if (local == null || local.kind() != OntologyUseKind.LOCAL || local.response().isEmpty()) throw invalid();
+      }
+      modules.verifyPublicationBytes(jointRef, Set.of());
+      ObjectNode plan = secondReadingPlan(firstRef, jointRef, selection, allRecords, selectedTask);
+      byte[] canonical = CANONICAL.encodeCanonical(plan).copyToByteArray();
+      SeparatedBusinessPlan.parse(null, canonical);
+      output.write(new String(canonical, StandardCharsets.UTF_8));
+      return 0;
+    }
+  }
+
+  /** New explicit-fast starts use six physical slots; saved budgets reopen their own ceiling. */
+  private static int freshReadingConcurrencyCeiling(boolean fast, int maxStarts) {
+    return Math.min(fast ? 6 : 8, maxStarts);
+  }
+
+  private static ObjectNode secondReadingPlan(ModulePublicationReference firstRef,
+      ModulePublicationReference jointRef, ObjectNode selection, boolean allRecords, String selectedTask) {
+      ObjectNode plan = JsonNodeFactory.instance.objectNode()
+          .put("schemaVersion", OntologyNativeReadingHandoff.ISSUE_GUIDED_PLAN)
+          .put("profile", "DERIVE_REVIEWED_BUSINESS_VIEW")
+          .put("nativeMemberReviewContract", allRecords ? OntologyRefinementMaterial.READING_DRIVEN_CLAIM_CONTRACT
+              : OntologyRefinementMaterial.SOURCE_SCOPE_INDEPENDENT_READING_CONTRACT)
+          .put("nativeReadingRepresentation", OntologyNativeReadingHandoff.USE_CONTEXT_REPRESENTATION)
+          .put("ordinaryReviewScope", allRecords ? "ALL_MODEL_RECORDS" : "ALL_SOURCE_SCOPES").put("reviewPhase", "READ_CHECK_ONLY")
+          .put("serviceTier", text(selection, "serviceTier"));
+      if (allRecords) plan.put("ordinaryInputRepresentation", OntologyRefinementMaterial.SAVED_MODEL_WITH_ENDPOINT_DEFINITIONS);
+      if (selection.has("selectedReviewGroupRef")) plan.set("selectedReviewGroupRef", selection.get("selectedReviewGroupRef"));
+      if (!allRecords) plan.put("requestRecipe", OntologyRefinementMaterial.SOURCE_SCOPE_STANDALONE_RECIPE);
+      plan.set("firstReadingCheckpoint", OntologyPublicationSupport.metadataNode(firstRef));
+      plan.set("jointReadingCheckpoint", OntologyPublicationSupport.metadataNode(jointRef));
+      plan.set("readingBudget", object(selection, "readingBudget"));
+      plan.putArray("tasks");
+      if (!allRecords) plan.putArray("selectedSourceTaskRefs").add(selectedTask);
+      if (selection.has("focusQuestion")) plan.set("focusQuestion", selection.get("focusQuestion"));
+      if (selection.has("writingEvidence")) plan.set("writingEvidence", selection.get("writingEvidence"));
+    return plan;
+  }
+
+  private record InterruptedCloseArguments(AnalysisRunId runId, String auditReference,
+      String expectedStateSha256, Path evidence) {
+    private static InterruptedCloseArguments parse(String operation, List<String> options) {
+      if (!"execute-step".equals(operation)) throw invalid();
+      var values = Arguments.optionMap(options);
+      Arguments.requireOnly(values, Set.of("--target", "--run", "--format", "--close-interrupted",
+          "--preparation-audit-ref", "--expected-state-sha256", "--closure-evidence"));
+      if (!"ontology-catalog".equals(values.get("--target"))
+          || !"true".equals(values.get("--close-interrupted"))
+          || !"json".equals(values.get("--format"))) throw invalid();
+      String audit = values.get("--preparation-audit-ref");
+      if (audit == null || !audit.startsWith("ontology-preparation-audit:")) throw invalid();
+      requireHash(audit.substring("ontology-preparation-audit:".length()));
+      String expected = values.get("--expected-state-sha256"); requireHash(expected);
+      String declared = values.get("--closure-evidence");
+      if (declared == null || !Path.of(declared).isAbsolute()) throw invalid();
+      return new InterruptedCloseArguments(AnalysisRunId.parse(values.get("--run")), audit,
+          expected, Path.of(declared).normalize());
+    }
+  }
+
+  /** Local CLI mutex only: it neither claims a legacy process nor reserves a model start. */
+  private static final class OntologyRunOperation implements AutoCloseable {
+    private final java.nio.channels.FileChannel channel;
+    private final java.nio.channels.FileLock lock;
+    private OntologyRunOperation(java.nio.channels.FileChannel channel, java.nio.channels.FileLock lock) {
+      this.channel = channel; this.lock = lock;
+    }
+    @Override public void close() throws IOException {
+      try { if (lock.isValid()) lock.release(); } finally { channel.close(); }
+    }
+  }
+
+  /** Small immutable events only; no manifest, model answer, environment or ancestor directory. */
+  private static final class ConfiguredExecutionObservation {
+    private final Configuration configuration;
+    private final OpenedStores stores;
+    private final AnalysisRunId run;
+    private final PrivateModelJobResultStore history;
+    private final ObjectNode identity;
+    private final String launchRef;
+    private String enteredRef;
+
+    private ConfiguredExecutionObservation(Configuration configuration, Path configFile,
+        OpenedStores stores, Arguments arguments, PersistedAnalysisRunRequest persisted) throws IOException {
+      this.configuration = configuration; this.stores = stores; this.run = arguments.runId();
+      this.history = new PrivateModelJobResultStore(configuration.journalDirectory(), run, "ontology-run-observation");
+      ProcessHandle process = ProcessHandle.current();
+      String start = process.info().startInstant().orElseThrow(
+          () -> new OntologyInputFailure("EXECUTION_OBSERVATION_UNAVAILABLE")).toString();
+      identity = JSON.createObjectNode().put("schemaVersion", "ontology-cli-operation-observation")
+          .put("attempt", java.util.UUID.randomUUID().toString()).put("runId", run.value())
+          .put("storeIdentitySha256", sha256(configuration.runStore().toRealPath().toString().getBytes(StandardCharsets.UTF_8)))
+          .put("requestSha256", sha256(persisted.canonicalJson().copyToByteArray()))
+          .put("frozenSha256", persisted.request().ontologyInputs().modelExecutionConfigurationRef().sha256().value())
+          .put("configurationSha256", sha256(boundedPrivateJson(configFile.toRealPath())))
+          .put("host", java.net.InetAddress.getLocalHost().getHostName()).put("pid", process.pid())
+          .put("processStartInstant", start).put("target", arguments.target().name())
+          .put("intent", arguments.savedOutcomesOnly() ? "RECOVER_SAVED_OUTCOMES" : "EXECUTE")
+          .put("beforeLifecycleState", RunStoreBootstrap.reopenAnalysisRun(stores.store(), run).lifecycleState().name())
+          .put("beforeStateSha256", preparationStateSha(configuration, run));
+      launchRef = save("LAUNCH_OBSERVED", null, null);
+    }
+
+    private String save(String event, Integer code, String failureCode) {
+      return save(event, code, failureCode, null);
+    }
+
+    private String save(String event, Integer code, String failureCode, Exception executionFailure) {
+      ObjectNode row = identity.deepCopy().put("event", event).put("observedAt", java.time.Instant.now().toString());
+      if (launchRef != null) row.put("launchRef", launchRef);
+      if (enteredRef != null) row.put("enteredRef", enteredRef);
+      if (code != null) row.put("commandReturnCode", code).put("osExitObserved", false);
+      if (failureCode != null) row.put("failureCode", failureCode);
+      if (executionFailure != null) {
+        var trace = new java.io.StringWriter(); executionFailure.printStackTrace(new PrintWriter(trace));
+        row.put("privateCause", trace.toString());
+      }
+      if ("EXECUTION_ENTERED".equals(event)) {
+        row.put("afterLifecycleState", "RUNNING");
+        try { row.put("afterStateSha256", preparationStateSha(configuration, run)); }
+        catch (IOException failure) { throw new OntologyInputFailure("EXECUTION_OBSERVATION_UNAVAILABLE"); }
+      }
+      String key = sha256(CANONICAL.encodeCanonical(row).copyToByteArray());
+      try { history.write(key, row); }
+      catch (RuntimeException failure) { throw new OntologyInputFailure("EXECUTION_OBSERVATION_UNAVAILABLE"); }
+      return "ontology-run-observation:" + key;
+    }
+
+    private void entered() {
+      if (enteredRef != null
+          || !("QUEUED".equals(identity.path("beforeLifecycleState").asText())
+              || ("RECOVER_SAVED_OUTCOMES".equals(identity.path("intent").asText())
+                  && "FAILED".equals(identity.path("beforeLifecycleState").asText())))
+          || RunStoreBootstrap.reopenAnalysisRun(stores.store(), run).lifecycleState()
+              != org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING)
+        throw new OntologyInputFailure("EXECUTION_OBSERVATION_STATE_MISMATCH");
+      enteredRef = save("EXECUTION_ENTERED", null, null);
+    }
+
+    private void enteredNativeContinuation(NativeInitialContinuation continuation,
+        SeparatedBusinessPlan plan, String continuationRef) {
+      requireNativeContinuationObservation(identity.path("beforeLifecycleState").asText(),enteredRef!=null,
+          RunStoreBootstrap.reopenAnalysisRun(stores.store(),run).lifecycleState()
+              == org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING,
+          "EXECUTE".equals(identity.path("intent").asText()) && continuation.matches(stores,run,plan));
+      identity.put("continuationRef",continuationRef);
+      enteredRef=save("EXECUTION_ENTERED",null,null);
+    }
+
+    private String returned(int code, Exception failure) {
+      return save("COMMAND_RETURNED", code, failure == null ? null : "CONTROLLED_EXECUTION_FAILURE", failure);
+    }
+  }
+
+  private record ObservationQueryArguments(AnalysisRunId runId, String key) {
+    private static ObservationQueryArguments parse(String operation, List<String> options) {
+      if (!"inspect".equals(operation)) throw invalid();
+      var values = Arguments.optionMap(options);
+      Arguments.requireOnly(values, Set.of("--run", "--format", "--observation-ref"));
+      if (!"json".equals(values.get("--format"))) throw invalid();
+      String reference = values.get("--observation-ref");
+      if (reference == null || !reference.startsWith("ontology-run-observation:")) throw invalid();
+      String key = reference.substring("ontology-run-observation:".length()); requireHash(key);
+      return new ObservationQueryArguments(AnalysisRunId.parse(values.get("--run")), key);
+    }
+  }
+
+  private static ObjectNode readExecutionObservation(Configuration configuration, AnalysisRunId run,
+      String key, PersistedAnalysisRunRequest persisted) throws IOException {
+    requireHash(key);
+    Path file = configuration.journalDirectory().resolve("model-jobs")
+        .resolve(run.value().substring("analysis-run:".length())).resolve("ontology-run-observation")
+        .resolve(key).resolve("reviewed-result.json");
+    if (!file.toRealPath().equals(file)) throw invalid();
+    JsonNode saved = CANONICAL.parseCanonical(ImmutableBytes.copyOf(boundedPrivateJson(file)));
+    if (!(saved instanceof ObjectNode row)) throw invalid();
+    if (!key.equals(sha256(CANONICAL.encodeCanonical(row).copyToByteArray()))
+        || !"ontology-cli-operation-observation".equals(row.path("schemaVersion").asText())
+        || !run.value().equals(row.path("runId").asText())
+        || !sha256(persisted.canonicalJson().copyToByteArray()).equals(row.path("requestSha256").asText())
+        || !persisted.request().ontologyInputs().modelExecutionConfigurationRef().sha256().value()
+            .equals(row.path("frozenSha256").asText())
+        || !sha256(configuration.runStore().toRealPath().toString().getBytes(StandardCharsets.UTF_8))
+            .equals(row.path("storeIdentitySha256").asText())
+        || !Set.of("LAUNCH_OBSERVED", "EXECUTION_ENTERED", "COMMAND_RETURNED").contains(row.path("event").asText()))
+      throw invalid();
+    return row;
+  }
+
+  private static int inspectExecutionObservation(Configuration configuration, ObservationQueryArguments args,
+      PrintWriter output) throws IOException {
+    try (OpenedStores stores = OpenedStores.open(configuration)) {
+      var persisted = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), args.runId());
+      ObjectNode event = readExecutionObservation(configuration, args.runId(), args.key(), persisted);
+      ObjectNode summary = JSON.createObjectNode().put("schemaVersion", "ontology-cli-observation-summary")
+          .put("operation", "inspect-execution-observation").put("runId", args.runId().value())
+          .put("observationRef", "ontology-run-observation:" + args.key())
+          .put("event", text(event, "event")).put("observedAt", text(event, "observedAt"))
+          .put("executionEntered", "EXECUTION_ENTERED".equals(text(event, "event")) || event.has("enteredRef"))
+          .put("commandReturned", "COMMAND_RETURNED".equals(text(event, "event")))
+          .put("osExitObserved", false).put("freshExecutionQualification", false)
+          .put("currentLifecycleState", RunStoreBootstrap.reopenAnalysisRun(stores.store(), args.runId()).lifecycleState().name())
+          .put("providerStarts", 0).put("budgetReservations", 0);
+      for (String field : List.of("launchRef", "enteredRef")) if (event.has(field)) {
+        String reference = text(event, field);
+        if (!reference.startsWith("ontology-run-observation:")) throw invalid();
+        ObjectNode parent = readExecutionObservation(configuration, args.runId(),
+            reference.substring("ontology-run-observation:".length()), persisted);
+        if (!event.path("attempt").equals(parent.path("attempt"))
+            || !event.path("pid").equals(parent.path("pid"))
+            || !event.path("processStartInstant").equals(parent.path("processStartInstant"))
+            || !event.path("configurationSha256").equals(parent.path("configurationSha256"))
+            || !("launchRef".equals(field) ? "LAUNCH_OBSERVED" : "EXECUTION_ENTERED").equals(text(parent, "event"))) throw invalid();
+        summary.put(field, reference);
+      }
+      if (event.has("commandReturnCode")) summary.set("commandReturnCode", event.get("commandReturnCode"));
+      if (event.has("failureCode")) summary.set("failureCode", event.get("failureCode"));
+      output.println(new String(CANONICAL.encodeCanonical(summary).copyToByteArray(), StandardCharsets.UTF_8));
+      return 0;
+    }
+  }
+
+  private static OntologyRunOperation acquireOntologyRunOperation(
+      Path journal, Path runStore, AnalysisRunId run) throws IOException {
+    if (!journal.isAbsolute() || !runStore.isAbsolute()
+        || Files.isSymbolicLink(journal) || Files.isSymbolicLink(runStore)
+        || !journal.toRealPath().equals(journal) || !runStore.toRealPath().equals(runStore)) throw invalid();
+    Path directory = journal.resolve("ontology-run-operations");
+    if (Files.isSymbolicLink(directory)) throw invalid();
+    Files.createDirectories(directory);
+    if (!directory.toRealPath().equals(directory)) throw invalid();
+    String key = sha256((runStore + "\n" + run.value()).getBytes(StandardCharsets.UTF_8));
+    Path file = directory.resolve(key + ".lock");
+    var channel = java.nio.channels.FileChannel.open(file,
+        StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+    try {
+      java.nio.channels.FileLock lock;
+      try { lock = channel.tryLock(); }
+      catch (java.nio.channels.OverlappingFileLockException busy) { lock = null; }
+      if (lock == null) throw new OntologyInputFailure("ONTOLOGY_RUN_OPERATION_BUSY");
+      if (Files.isSymbolicLink(file) || !directory.toRealPath().equals(directory)) {
+        lock.release(); throw invalid();
+      }
+      return new OntologyRunOperation(channel, lock);
+    } catch (IOException | RuntimeException failure) { channel.close(); throw failure; }
+  }
+
+  /** Corroboration, not authorization: the caller still verifies the Store, host and live process. */
+  private static void validateInterruptedOwnerBindings(
+      ObjectNode declaration, ObjectNode launch, ObjectNode exit) {
+    try {
+      if (!"ontology-cli-execution-observation".equals(text(launch, "schemaVersion"))
+          || !"ontology-cli-exit-observation".equals(text(exit, "schemaVersion"))) throw invalid();
+      for (String field : List.of("runId", "requestSha256", "frozenSha256", "configurationSha256"))
+        if (!text(declaration, field).equals(text(launch, field))) throw invalid();
+      for (String field : List.of("runId", "processStartInstant", "host"))
+        if (!text(launch, field).equals(text(exit, field))) throw invalid();
+      if (!launch.path("pid").isIntegralNumber() || launch.path("pid").asLong() <= 0
+          || !launch.get("pid").equals(exit.get("pid"))
+          || !text(object(declaration, "launch"), "sha256").equals(text(exit, "launchSha256"))
+          || !exit.path("exitCode").isIntegralNumber()) throw invalid();
+      java.time.Instant began = java.time.Instant.parse(text(launch, "processStartInstant"));
+      if (java.time.Instant.parse(text(exit, "observedAt")).isBefore(began)) throw invalid();
+      List<String> command = new ArrayList<>();
+      for (JsonNode argument : array(launch, "arguments")) {
+        if (!argument.isTextual()) throw invalid();
+        command.add(argument.textValue());
+      }
+      int runIndex = command.indexOf("--run");
+      if (!command.contains("execute-step") || runIndex < 0 || runIndex + 1 >= command.size()
+          || !text(declaration, "runId").equals(command.get(runIndex + 1))) throw invalid();
+    } catch (RuntimeException unverified) {
+      throw new OntologyInputFailure("NEEDS_OWNER_CONFIRMATION");
+    }
+  }
+
+  private static void verifyInterruptedOwnerNow(ObjectNode launch) {
+    try {
+      if (!java.net.InetAddress.getLocalHost().getHostName().equals(text(launch, "host")))
+        throw new OntologyInputFailure("OWNER_CHECK_UNAVAILABLE");
+      long pid = launch.path("pid").asLong(-1);
+      if (pid <= 0) throw new OntologyInputFailure("OWNER_CHECK_UNAVAILABLE");
+      var process = ProcessHandle.of(pid);
+      if (process.isPresent() && process.orElseThrow().isAlive()) {
+        var started = process.orElseThrow().info().startInstant();
+        if (started.isEmpty() || !started.orElseThrow().equals(
+            java.time.Instant.parse(text(launch, "processStartInstant"))))
+          throw new OntologyInputFailure("OWNER_CHECK_UNAVAILABLE");
+        throw new OntologyInputFailure("OWNER_EXECUTION_ACTIVE");
+      }
+      if (launch.has("runId")) try (var processes = ProcessHandle.allProcesses()) {
+        boolean other = processes.filter(value -> value.pid() != ProcessHandle.current().pid())
+            .map(value -> value.info().arguments()).flatMap(java.util.Optional::stream)
+            .map(List::of).anyMatch(args -> isConcurrentOntologyExecutor(args, text(launch, "runId")));
+        if (other) throw new OntologyInputFailure("OWNER_EXECUTION_ACTIVE");
+      }
+    } catch (OntologyInputFailure failure) { throw failure; }
+    catch (IOException | RuntimeException unavailable) {
+      throw new OntologyInputFailure("OWNER_CHECK_UNAVAILABLE");
+    }
+  }
+
+  private static boolean isConcurrentOntologyExecutor(List<String> arguments, String runId) {
+    // A new close contender is excluded by the same mutex; it is not the legacy worker being closed.
+    if (!arguments.contains("org.sourceanalysis.app.adapter.cli.SourceAnalysisCli")
+        || !arguments.contains("execute-step") || arguments.contains("--close-interrupted")) return false;
+    int run = arguments.indexOf("--run");
+    return run >= 0 && run + 1 < arguments.size() && runId.equals(arguments.get(run + 1));
+  }
+
+  /** Produced only after authenticating a bounded declaration; never a caller-supplied verified flag. */
+  private record VerifiedInterruptedExecution(ObjectNode owner, String evidenceKind,
+      ObjectNode facts, ObjectNode acceptance, List<ObjectNode> references) {
+    private void checkCurrentOwner() {
+      if (acceptance == null) verifyInterruptedOwnerNow(owner);
+      else verifyHistoricalOwnerNow(owner);
+    }
+    private void recheckReferences() throws IOException {
+      for (ObjectNode reference : references) readClosureEvidenceFile(reference);
+    }
+  }
+
+  /**
+   * The operator accepts one exact wrapper command, not arbitrary shell syntax. JSON pointers
+   * address fields in a bounded original record; no conversation, shell or tool-session parser runs.
+   * Approval is an explicit local operational trust boundary, not an inferred business decision.
+   */
+  private static VerifiedInterruptedExecution authenticateHistoricalCommandExecution(
+      ObjectNode declaration, Path runStore) throws IOException {
+    try {
+      requireFields(declaration, Set.of("schemaVersion", "runId", "requestSha256", "frozenSha256",
+          "configurationSha256", "stateSha256", "storeIdentitySha256", "completion",
+          "supportingRecords", "acceptance"));
+      if (!"ontology-historical-command-close-evidence".equals(text(declaration, "schemaVersion"))) throw invalid();
+      ObjectNode accepted = object(declaration, "acceptance");
+      requireFields(accepted, Set.of("runId", "requestSha256", "frozenSha256", "configurationSha256",
+          "stateSha256", "storeIdentitySha256", "acceptedBy", "acceptedAt", "approvalReference",
+          "operation", "commandReview", "singleHostLocalStore", "commandSha256", "toolSessionId",
+          "exitCode", "status", "startedAtMillis", "completedAtMillis", "historicalPid", "cliArguments"));
+      for (String field : List.of("runId", "requestSha256", "frozenSha256", "configurationSha256",
+          "stateSha256", "storeIdentitySha256"))
+        if (!text(declaration, field).equals(text(accepted, field))) throw invalid();
+      for (String field : List.of("requestSha256", "frozenSha256", "configurationSha256", "stateSha256",
+          "storeIdentitySha256", "commandSha256")) requireHash(text(accepted, field));
+      AnalysisRunId.parse(text(declaration, "runId"));
+      if (!runStore.toRealPath().equals(runStore)
+          || !sha256(runStore.toString().getBytes(StandardCharsets.UTF_8)).equals(text(accepted, "storeIdentitySha256"))
+          || !"CLOSE_INTERRUPTED_ONLY".equals(text(accepted, "operation"))
+          || !"ONE_FOREGROUND_EXECUTION".equals(text(accepted, "commandReview"))
+          || !accepted.path("singleHostLocalStore").isBoolean()
+          || !accepted.path("singleHostLocalStore").booleanValue()
+          || text(accepted, "acceptedBy").isBlank() || text(accepted, "approvalReference").isBlank()
+          || !accepted.path("historicalPid").isIntegralNumber() || accepted.path("historicalPid").asLong() <= 0)
+        throw invalid();
+      java.time.Instant acceptedAt = java.time.Instant.parse(text(accepted, "acceptedAt"));
+      ObjectNode completion = object(declaration, "completion");
+      requireFields(completion, Set.of("record", "commandPointer", "sessionPointer", "exitCodePointer",
+          "statusPointer", "startedAtPointer", "completedAtPointer"));
+      ObjectNode recordReference = object(completion, "record");
+      ObjectNode raw = readClosureEvidenceFile(recordReference);
+      var references = new ArrayList<ObjectNode>(); references.add(recordReference);
+      var supporting = array(declaration, "supportingRecords");
+      if (supporting.isEmpty() || supporting.size() > 16) throw invalid();
+      var distinct = new LinkedHashSet<String>(); distinct.add(text(recordReference, "sha256"));
+      for (JsonNode item : supporting) {
+        if (!(item instanceof ObjectNode reference) || !distinct.add(text(reference, "sha256"))) throw invalid();
+        readClosureEvidenceFile(reference); references.add(reference);
+      }
+      JsonNode command = historicalField(raw, completion, "commandPointer");
+      if (!(command instanceof ArrayNode args) || args.isEmpty()) throw invalid();
+      for (JsonNode arg : args) if (!arg.isTextual()) throw invalid();
+      if (!sha256(CANONICAL.encodeCanonical(command).copyToByteArray()).equals(text(accepted, "commandSha256"))
+          || !historicalField(raw, completion, "sessionPointer").isTextual()
+          || !historicalField(raw, completion, "sessionPointer").asText().equals(text(accepted, "toolSessionId"))
+          || !historicalField(raw, completion, "exitCodePointer").isIntegralNumber()
+          || !historicalField(raw, completion, "exitCodePointer").equals(accepted.get("exitCode"))
+          || !historicalField(raw, completion, "statusPointer").isTextual()
+          || !historicalField(raw, completion, "statusPointer").asText().equals(text(accepted, "status"))
+          || !Set.of("completed", "failed").contains(text(accepted, "status"))) throw invalid();
+      JsonNode began = historicalField(raw, completion, "startedAtPointer");
+      JsonNode ended = historicalField(raw, completion, "completedAtPointer");
+      if (!began.isIntegralNumber() || !ended.isIntegralNumber()
+          || !accepted.path("startedAtMillis").isIntegralNumber() || !accepted.path("completedAtMillis").isIntegralNumber()
+          || began.asLong() != accepted.path("startedAtMillis").asLong()
+          || ended.asLong() != accepted.path("completedAtMillis").asLong()
+          || began.asLong() <= 0 || ended.asLong() < began.asLong()
+          || acceptedAt.isBefore(java.time.Instant.ofEpochMilli(ended.asLong()))) throw invalid();
+      var cli = new ArrayList<String>();
+      for (JsonNode arg : array(accepted, "cliArguments")) {
+        if (!arg.isTextual()) throw invalid(); cli.add(arg.textValue());
+      }
+      validateInterruptedCliBinding(declaration, cli);
+      ObjectNode owner = JSON.createObjectNode().put("runId", text(declaration, "runId"))
+          .put("pid", accepted.path("historicalPid").asLong());
+      ObjectNode facts = JSON.createObjectNode().put("historicalHostKnown", false)
+          .put("historicalProcessStartKnown", false).put("toolSessionId", text(accepted, "toolSessionId"))
+          .put("historicalPid", accepted.path("historicalPid").asLong())
+          .put("exitCode", accepted.path("exitCode").asInt()).put("originalFailureCause", "UNKNOWN");
+      return new VerifiedInterruptedExecution(owner, "HISTORICAL_COMMAND_ACCEPTANCE", facts,
+          accepted.deepCopy(), List.copyOf(references));
+    } catch (OntologyInputFailure failure) { throw failure; }
+    catch (RuntimeException invalidEvidence) {
+      throw new OntologyInputFailure("NEEDS_HISTORICAL_EXECUTION_REVIEW");
+    }
+  }
+
+  private static JsonNode historicalField(ObjectNode raw, ObjectNode selectors, String field) {
+    String pointer = text(selectors, field);
+    if (!pointer.startsWith("/") || pointer.length() > 512) throw invalid();
+    JsonNode value = raw.at(pointer);
+    if (value.isMissingNode() || value.isNull()) throw invalid();
+    return value;
+  }
+
+  private static VerifiedInterruptedExecution authenticateObservedCommandExecution(
+      ObjectNode declaration, Path runStore, Path journal) throws IOException {
+    requireFields(declaration, Set.of("schemaVersion", "runId", "requestSha256", "frozenSha256",
+        "configurationSha256", "stateSha256", "launch", "entered"));
+    if (!"ontology-observed-operation-close-evidence".equals(text(declaration, "schemaVersion"))) throw invalid();
+    ObjectNode launch = readClosureEvidenceFile(object(declaration, "launch"));
+    ObjectNode entered = readClosureEvidenceFile(object(declaration, "entered"));
+    String storeSha = sha256(runStore.toRealPath().toString().getBytes(StandardCharsets.UTF_8));
+    String launchKey = sha256(CANONICAL.encodeCanonical(launch).copyToByteArray());
+    String entryKey = sha256(CANONICAL.encodeCanonical(entered).copyToByteArray());
+    Path phase = journal.resolve("model-jobs").resolve(text(declaration, "runId").substring("analysis-run:".length()))
+        .resolve("ontology-run-observation");
+    for (var pair : List.of(List.of("launch", launchKey), List.of("entered", entryKey))) {
+      Path expected = phase.resolve(pair.get(1)).resolve("reviewed-result.json");
+      if (!expected.equals(absolutePrivatePath(text(object(declaration, pair.get(0)), "path")))) throw invalid();
+    }
+    for (ObjectNode event : List.of(launch, entered)) {
+      if (!"ontology-cli-operation-observation".equals(event.path("schemaVersion").asText())
+          || !storeSha.equals(event.path("storeIdentitySha256").asText())) throw invalid();
+      for (String field : List.of("runId", "requestSha256", "frozenSha256", "configurationSha256"))
+        if (!text(declaration, field).equals(text(event, field))) throw invalid();
+    }
+    for (String field : List.of("attempt", "pid", "host", "processStartInstant", "intent", "target",
+        "beforeLifecycleState", "beforeStateSha256"))
+      if (!launch.path(field).equals(entered.path(field)) || launch.path(field).isMissingNode()) throw invalid();
+    if (!"LAUNCH_OBSERVED".equals(text(launch, "event"))
+        || !"EXECUTION_ENTERED".equals(text(entered, "event"))
+        || !"CATALOG".equals(text(launch, "target"))
+        || !"EXECUTE".equals(text(launch, "intent"))
+        || !"QUEUED".equals(text(launch, "beforeLifecycleState"))
+        || !"RUNNING".equals(text(entered, "afterLifecycleState"))
+        || !text(declaration, "stateSha256").equals(text(entered, "afterStateSha256"))
+        || !("ontology-run-observation:" + launchKey).equals(text(entered, "launchRef"))
+        || java.time.Instant.parse(text(entered, "observedAt")).isBefore(java.time.Instant.parse(text(launch, "observedAt"))))
+      throw new OntologyInputFailure("NEEDS_OWNER_CONFIRMATION");
+    ObjectNode facts = JSON.createObjectNode().put("historicalHostKnown", true)
+        .put("historicalProcessStartKnown", true).put("historicalOsExitCodeKnown", false)
+        .put("originalFailureCause", "UNKNOWN");
+    return new VerifiedInterruptedExecution(launch, "RUNTIME_EXECUTION_OBSERVATIONS", facts, null,
+        List.of(object(declaration, "launch"), object(declaration, "entered")));
+  }
+
+  private static void validateInterruptedCliBinding(ObjectNode declaration, List<String> command) throws IOException {
+    int config = command.indexOf("--config"), target = command.indexOf("--target"), run = command.indexOf("--run");
+    if (!command.contains("org.sourceanalysis.app.adapter.cli.SourceAnalysisCli")
+        || java.util.Collections.frequency(command, "execute-step") != 1
+        || java.util.Collections.frequency(command, "--config") != 1
+        || java.util.Collections.frequency(command, "--target") != 1
+        || java.util.Collections.frequency(command, "--run") != 1
+        || config < 0 || config + 1 >= command.size() || target < 0 || target + 1 >= command.size()
+        || run < 0 || run + 1 >= command.size()
+        || !text(declaration, "runId").equals(command.get(run + 1))
+        || !"ontology-catalog".equals(command.get(target + 1))
+        || command.contains("--close-interrupted") || command.contains("--saved-outcomes-only")
+        || !sha256(boundedPrivateJson(absolutePrivatePath(command.get(config + 1))))
+            .equals(text(declaration, "configurationSha256")))
+      throw new OntologyInputFailure("NEEDS_OWNER_CONFIRMATION");
+  }
+
+  private static void verifyHistoricalOwnerNow(ObjectNode owner) {
+    try {
+      long pid = owner.path("pid").asLong(-1);
+      if (pid <= 0) throw new OntologyInputFailure("OWNER_CHECK_UNAVAILABLE");
+      // Missing historical start time is never reconstructed. A live/reused PID requires review.
+      if (ProcessHandle.of(pid).filter(ProcessHandle::isAlive).isPresent())
+        throw new OntologyInputFailure("OWNER_EXECUTION_ACTIVE");
+      try (var processes = ProcessHandle.allProcesses()) {
+        if (processes.filter(value -> value.pid() != ProcessHandle.current().pid())
+            .map(value -> value.info().arguments()).flatMap(java.util.Optional::stream)
+            .map(List::of).anyMatch(args -> isConcurrentOntologyExecutor(args, text(owner, "runId"))))
+          throw new OntologyInputFailure("OWNER_EXECUTION_ACTIVE");
+      }
+    } catch (OntologyInputFailure failure) { throw failure; }
+    catch (RuntimeException unavailable) { throw new OntologyInputFailure("OWNER_CHECK_UNAVAILABLE"); }
+  }
+
+  private static ObjectNode readClosureEvidenceFile(ObjectNode reference) throws IOException {
+    requireFields(reference, Set.of("path", "sha256"));
+    requireHash(text(reference, "sha256"));
+    Path file = absolutePrivatePath(text(reference, "path"));
+    if (!file.toRealPath().equals(file)) throw invalid();
+    byte[] bytes = boundedPrivateJson(file);
+    if (!sha256(bytes).equals(text(reference, "sha256")))
+      throw new OntologyInputFailure("CLOSURE_EVIDENCE_DRIFT");
+    JsonNode value = CANONICAL.parseStrictJson(ImmutableBytes.copyOf(bytes));
+    if (!(value instanceof ObjectNode object)) throw invalid();
+    return object;
+  }
+
+  private static java.util.Optional<ObjectNode> readClosureResult(Configuration configuration,
+      AnalysisRunId run, String key) throws IOException {
+    Path file = configuration.journalDirectory().resolve("model-jobs")
+        .resolve(run.value().substring("analysis-run:".length()))
+        .resolve("ontology-interrupted-close").resolve(key).resolve("reviewed-result.json");
+    if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) return java.util.Optional.empty();
+    if (!file.toRealPath().equals(file)) throw invalid();
+    JsonNode value = CANONICAL.parseCanonical(ImmutableBytes.copyOf(boundedPrivateJson(file)));
+    if (!(value instanceof ObjectNode object)) throw invalid();
+    return java.util.Optional.of(object);
+  }
+
+  private static int closeInterruptedRun(Configuration configuration, Path configFile,
+      InterruptedCloseArguments arguments, PrintWriter output) throws IOException {
+    try { return performInterruptedRunClose(configuration, configFile, arguments, output); }
+    catch (RuntimeException | IOException failure) {
+      String code = failure instanceof OntologyInputFailure ? failure.getMessage() : "CLOSURE_EVIDENCE_NOT_AUTHENTICATED";
+      var trace = new java.io.StringWriter(); failure.printStackTrace(new PrintWriter(trace));
+      ObjectNode refusal = JSON.createObjectNode().put("schemaVersion", "ontology-interrupted-run-close-refusal")
+          .put("runId", arguments.runId().value()).put("auditRef", arguments.auditReference())
+          .put("expectedStateSha256", arguments.expectedStateSha256()).put("code", code)
+          .put("privateCause", trace.toString()).put("providerStarts", 0).put("budgetReservations", 0);
+      String key = sha256(CANONICAL.encodeCanonical(refusal).copyToByteArray());
+      new PrivateModelJobResultStore(configuration.journalDirectory(), arguments.runId(),
+          "ontology-interrupted-close-refusal").writeTerminalFailure(key, refusal);
+      output.println(new String(CANONICAL.encodeCanonical(JSON.createObjectNode()
+          .put("schemaVersion", "ontology-interrupted-run-close-summary").put("operation", "close-interrupted-run")
+          .put("runId", arguments.runId().value()).put("closed", false).put("code", code)
+          .put("closureRef", "ontology-interrupted-close-refusal:" + key)
+          .put("businessPublicationCreated", false).put("providerStarts", 0).put("budgetReservations", 0))
+          .copyToByteArray(), StandardCharsets.UTF_8));
+      return 2;
+    }
+  }
+
+  private static int performInterruptedRunClose(Configuration configuration, Path configFile,
+      InterruptedCloseArguments arguments, PrintWriter output) throws IOException {
+    try (OpenedStores stores = OpenedStores.open(configuration)) {
+      RunStoreBootstrap.reopenAnalysisRun(stores.store(), arguments.runId());
+      try (var operation = acquireOntologyRunOperation(configuration.journalDirectory(),
+          configuration.runStore(), arguments.runId())) {
+        var persisted = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), arguments.runId());
+        var request = persisted.request(); var inputs = request.ontologyInputs();
+        if (inputs == null || inputs.operation() != OntologyRunInputs.Operation.CATALOG
+            || inputs.scopeSelection() == null || inputs.scopeSelection().readingKind() != null
+            || RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), arguments.runId()).isPresent()) throw invalid();
+        if (!arguments.evidence().toRealPath().equals(arguments.evidence())) throw invalid();
+        byte[] evidenceBytes = boundedPrivateJson(arguments.evidence());
+        JsonNode parsed = CANONICAL.parseStrictJson(ImmutableBytes.copyOf(evidenceBytes));
+        if (!(parsed instanceof ObjectNode declaration)) throw invalid();
+        boolean historical = "ontology-historical-command-close-evidence".equals(declaration.path("schemaVersion").asText());
+        boolean observedOperation = "ontology-observed-operation-close-evidence".equals(declaration.path("schemaVersion").asText());
+        if (!historical && !observedOperation) {
+          requireFields(declaration, Set.of("schemaVersion", "runId", "requestSha256", "frozenSha256",
+              "configurationSha256", "stateSha256", "launch", "exit"));
+          if (!"ontology-interrupted-run-closure-evidence".equals(text(declaration, "schemaVersion"))) throw invalid();
+        }
+        String requestSha = sha256(persisted.canonicalJson().copyToByteArray());
+        if (!arguments.runId().value().equals(text(declaration, "runId"))
+            || !requestSha.equals(text(declaration, "requestSha256"))
+            || !inputs.modelExecutionConfigurationRef().sha256().value().equals(text(declaration, "frozenSha256"))
+            || !sha256(boundedPrivateJson(configFile.toRealPath())).equals(text(declaration, "configurationSha256"))
+            || !arguments.expectedStateSha256().equals(text(declaration, "stateSha256")))
+          throw new OntologyInputFailure("CLOSURE_IDENTITY_MISMATCH");
+        VerifiedInterruptedExecution owner;
+        if (historical) owner = authenticateHistoricalCommandExecution(declaration, configuration.runStore().toRealPath());
+        else if (observedOperation) owner = authenticateObservedCommandExecution(declaration,
+            configuration.runStore().toRealPath(), configuration.journalDirectory());
+        else {
+        ObjectNode launch; ObjectNode exit;
+        try {
+        launch = readClosureEvidenceFile(object(declaration, "launch"));
+        exit = readClosureEvidenceFile(object(declaration, "exit"));
+        requireFields(launch, Set.of("schemaVersion", "runId", "requestSha256", "frozenSha256",
+            "configurationSha256", "host", "pid", "processStartInstant", "arguments"));
+        requireFields(exit, Set.of("schemaVersion", "runId", "host", "pid", "processStartInstant",
+            "launchSha256", "exitCode", "observedAt"));
+        } catch (OntologyInputFailure drift) { throw drift; }
+        catch (RuntimeException incompleteOwner) { throw new OntologyInputFailure("NEEDS_OWNER_CONFIRMATION"); }
+        validateInterruptedOwnerBindings(declaration, launch, exit);
+        List<String> command = new ArrayList<>(); array(launch, "arguments").forEach(value -> command.add(value.asText()));
+        validateInterruptedCliBinding(declaration, command);
+        owner = new VerifiedInterruptedExecution(launch, "COMPLETE_PROCESS_OBSERVATION", null, null,
+            List.of(object(declaration, "launch"), object(declaration, "exit")));
+        }
+        owner.checkCurrentOwner();
+        var auditStore = new PrivateModelJobResultStore(configuration.journalDirectory(), arguments.runId(),
+            "ontology-preparation-audit");
+        String auditKey = arguments.auditReference().substring("ontology-preparation-audit:".length());
+        ObjectNode audit = auditStore.readTerminalFailure(auditKey).orElseThrow(OntologyConfiguredRuntime::invalid);
+        requireClosurePreparationAudit(audit);
+        ArrayNode scope = JSON.createArrayNode(); inputs.selectedTaskRefs().stream().sorted().forEach(scope::add);
+        if (!auditKey.equals(sha256(CANONICAL.encodeCanonical(audit).copyToByteArray()))
+            || !audit.path("complete").asBoolean(false)
+            || !arguments.runId().value().equals(audit.path("runId").asText())
+            || !requestSha.equals(audit.path("requestSha256").asText())
+            || !inputs.modelExecutionConfigurationRef().sha256().value().equals(audit.path("frozenSha256").asText())
+            || !sha256(CANONICAL.encodeCanonical(scope).copyToByteArray()).equals(audit.path("scopeSha256").asText())
+            || !arguments.expectedStateSha256().equals(audit.path("stateSha256AtRead").asText())
+            || !arguments.expectedStateSha256().equals(audit.path("stateSha256After").asText()))
+          throw new OntologyInputFailure("CLOSURE_AUDIT_MISMATCH");
+        // The saved observation is only a binding; sources and the complete old frozen identity are rechecked now.
+        Prepared prepared = prepareForInspection(configuration, stores, request);
+        ObjectNode budget = verifyInterruptedTerminalBudget(configuration, arguments.runId(), request, prepared);
+        ObjectNode intent = JSON.createObjectNode().put("schemaVersion", "ontology-interrupted-run-close-intent")
+            .put("runId", arguments.runId().value()).put("requestSha256", requestSha)
+            .put("frozenSha256", inputs.modelExecutionConfigurationRef().sha256().value())
+            .put("expectedStateSha256", arguments.expectedStateSha256())
+            .put("storeIdentitySha256", sha256(configuration.runStore().toRealPath().toString().getBytes(StandardCharsets.UTF_8)))
+            .put("evidenceSha256", sha256(evidenceBytes)).put("auditRef", arguments.auditReference());
+        intent.set("budget", budget);
+        if (historical || observedOperation) {
+          intent.put("evidenceKind", owner.evidenceKind());
+          if (historical) intent.put("acceptanceSha256", sha256(CANONICAL.encodeCanonical(owner.acceptance()).copyToByteArray()));
+          intent.set("historicalFacts", owner.facts());
+        }
+        String key = sha256(CANONICAL.encodeCanonical(intent).copyToByteArray());
+        var history = new PrivateModelJobResultStore(configuration.journalDirectory(), arguments.runId(),
+            "ontology-interrupted-close");
+        var prior = RunStoreBootstrap.reopenAnalysisRun(stores.store(), arguments.runId());
+        String currentSha = preparationStateSha(configuration, arguments.runId());
+        var oldResult = readClosureResult(configuration, arguments.runId(), key);
+        if (oldResult.isPresent()) {
+          ObjectNode result = oldResult.orElseThrow();
+          Path intentFile = configuration.journalDirectory().resolve("model-jobs")
+              .resolve(arguments.runId().value().substring("analysis-run:".length()))
+              .resolve("ontology-interrupted-close").resolve(key).resolve("decision-result.json");
+          if (!intentFile.toRealPath().equals(intentFile)
+              || !CANONICAL.encodeCanonical(intent).equals(ImmutableBytes.copyOf(boundedPrivateJson(intentFile))))
+            throw new OntologyInputFailure("CLOSURE_RESULT_UNCERTAIN");
+          if (!"ontology-interrupted-run-close-result".equals(result.path("schemaVersion").asText())
+              || !arguments.runId().value().equals(result.path("runId").asText())
+              || !"FAILED".equals(prior.lifecycleState().name())
+              || !key.equals(result.path("intentSha256").asText())
+              || !requestSha.equals(result.path("requestSha256").asText())
+              || !currentSha.equals(result.path("afterStateSha256").asText()))
+            throw new OntologyInputFailure("CLOSURE_RESULT_UNCERTAIN");
+          output.println(new String(CANONICAL.encodeCanonical(closureSummary(arguments.runId(), key, true)).copyToByteArray(), StandardCharsets.UTF_8));
+          return 0;
+        }
+        if (!"RUNNING".equals(prior.lifecycleState().name()))
+          throw new OntologyInputFailure("CLOSURE_RESULT_UNCERTAIN");
+        if (!currentSha.equals(arguments.expectedStateSha256()))
+          throw new OntologyInputFailure("CLOSURE_STATE_DRIFT");
+        // Recheck the owner and ledger immediately before the only allowed lifecycle mutation.
+        owner.checkCurrentOwner();
+        if (!budget.equals(verifyInterruptedTerminalBudget(configuration, arguments.runId(), request, prepared)))
+          throw new OntologyInputFailure("CLOSURE_BUDGET_DRIFT");
+        owner.recheckReferences();
+        if (!sha256(evidenceBytes).equals(sha256(boundedPrivateJson(arguments.evidence())))
+            || !text(declaration, "configurationSha256").equals(sha256(boundedPrivateJson(configFile.toRealPath()))))
+          throw new OntologyInputFailure("CLOSURE_EVIDENCE_DRIFT");
+        history.writeDecision(key, intent);
+        RunStoreBootstrap.transitionAnalysisRun(stores.store(), arguments.runId(),
+            org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING,
+            org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED);
+        ObjectNode result = JSON.createObjectNode().put("schemaVersion", "ontology-interrupted-run-close-result")
+            .put("runId", arguments.runId().value()).put("intentSha256", key).put("requestSha256", requestSha)
+            .put("beforeStateSha256", currentSha).put("afterStateSha256", preparationStateSha(configuration, arguments.runId()))
+            .put("lifecycleState", "FAILED").put("originalFailureCause", "UNKNOWN")
+            .put("providerStarts", 0).put("budgetReservations", 0).put("businessPublicationCreated", false);
+        if (historical || observedOperation) {
+          result.put("evidenceKind", owner.evidenceKind());
+          result.set("historicalFacts", owner.facts());
+        }
+        if (historical) {
+          result.set("currentOperationalDecision", JSON.createObjectNode()
+              .put("acceptanceSha256", intent.path("acceptanceSha256").asText())
+              .put("acceptedBy", text(owner.acceptance(), "acceptedBy"))
+              .put("acceptedAt", text(owner.acceptance(), "acceptedAt"))
+              .put("approvalReference", text(owner.acceptance(), "approvalReference"))
+              .put("operation", "CLOSE_INTERRUPTED_ONLY"));
+        }
+        writeInterruptedCloseResult(history, key, result);
+        output.println(new String(CANONICAL.encodeCanonical(closureSummary(arguments.runId(), key, false)).copyToByteArray(), StandardCharsets.UTF_8));
+        return 0;
+      }
+    }
+  }
+
+  /** A missing acknowledgement after the transition is uncertain, never a clean refusal. */
+  private static void writeInterruptedCloseResult(PrivateModelJobResultStore history, String key, ObjectNode result) {
+    try { history.write(key, result); }
+    catch (RuntimeException failure) {
+      var uncertain = new OntologyInputFailure("CLOSURE_RESULT_UNCERTAIN");
+      uncertain.initCause(failure); throw uncertain;
+    }
+  }
+
+  private static ObjectNode closureSummary(AnalysisRunId run, String key, boolean idempotent) {
+    return JSON.createObjectNode().put("schemaVersion", "ontology-interrupted-run-close-summary")
+        .put("operation", "close-interrupted-run").put("runId", run.value()).put("lifecycleState", "FAILED")
+        .put("closureRef", "ontology-interrupted-close:" + key).put("idempotent", idempotent)
+        .put("providerStarts", 0).put("budgetReservations", 0).put("businessPublicationCreated", false);
+  }
+
+  /** The existing budget Reader verifies ancestry and event closure; no new cohort or reservation. */
+  private static ObjectNode verifyInterruptedTerminalBudget(Configuration configuration, AnalysisRunId run,
+      AnalysisRunRequest request, Prepared prepared) {
+    ObjectNode budget = object(object(prepared.frozen, "orchestration"), "budget");
+    var store = new PrivateModelJobResultStore(configuration.journalDirectory(), run, "ontology-entry-pair");
+    var binding = store.reopenOntologyReadingBudget(text(budget, "cohortId"), text(budget, "sourceBasisSha256"),
+        strictSortedStrings(array(budget, "completeGeneratedEntryIds")), positiveInt(budget, "maxStarts"),
+        positiveInt(budget, "cohortMaxConcurrency"));
+    ObjectNode snapshot = store.ontologyReadingBudget(binding);
+    if (snapshot.path("inFlight").asInt(-1) != 0) throw new OntologyInputFailure("CLOSURE_UNKNOWN_STARTED");
+    int terminals = 0;
+    for (String ref : request.ontologyInputs().selectedTaskRefs()) {
+      if (prepared.useExecutionContext.manifest().task(ref).kind() == OntologyUseKind.LOCAL) continue;
+      String key = sha256(ref.getBytes(StandardCharsets.UTF_8));
+      var started = store.readOntologyStarted(key);
+      var saved = store.readOntologyOutcome(key);
+      if (started.isEmpty() && saved.isEmpty()) continue;
+      if (started.isEmpty() || saved.isEmpty()) throw new OntologyInputFailure("CLOSURE_UNKNOWN_STARTED");
+      var outcome = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome.fromJson(saved.orElseThrow());
+      if (!outcome.executionComplete() || !ref.equals(outcome.taskRef())
+          || outcome.kind() != prepared.useExecutionContext.manifest().task(ref).kind()
+          || !ref.equals(started.orElseThrow().path("taskRef").asText())
+          || !outcome.inputFingerprint().equals(started.orElseThrow().path("fingerprint").asText()))
+        throw new OntologyInputFailure("CLOSURE_UNKNOWN_STARTED");
+      // Decode the real raw capture when present; timeout/no-capture remains a genuine terminal failure.
+      var raw = store.readOntologyRaw(key);
+      if (outcome.structureValid() && (raw.isEmpty()
+          || raw.orElseThrow().status() != org.sourceanalysis.app.adapter.provider.StructuredModelRawCapture.Status.COMPLETE
+          || !CANONICAL.canonicalizeStrictJson(raw.orElseThrow().capturedUtf8())
+              .equals(outcome.response().orElseThrow().canonicalJson())))
+        throw new OntologyInputFailure("CLOSURE_RAW_MISMATCH");
+      if (outcome.preparedSnapshot() == null
+          || !prepared.useExecutionContext.providerExecutionIdentity()
+              .equals(outcome.preparedSnapshot().path("executionIdentity")))
+        throw new OntologyInputFailure("CLOSURE_IDENTITY_MISMATCH");
+      terminals++;
+    }
+    snapshot.put("authenticatedTerminalTasks", terminals);
+    return snapshot;
+  }
+
+  private record ClosureQueryArguments(AnalysisRunId runId, String reference, String phase, String key) {
+    private static ClosureQueryArguments parse(String operation, List<String> options) {
+      if (!"inspect".equals(operation)) throw invalid();
+      var values = Arguments.optionMap(options);
+      Arguments.requireOnly(values, Set.of("--run", "--closure-ref", "--format"));
+      if (!"json".equals(values.get("--format"))) throw invalid();
+      String ref = values.get("--closure-ref");
+      if (ref == null) throw invalid();
+      String phase = ref.startsWith("ontology-interrupted-close:") ? "ontology-interrupted-close"
+          : ref.startsWith("ontology-interrupted-close-refusal:") ? "ontology-interrupted-close-refusal" : null;
+      if (phase == null) throw invalid();
+      String key = ref.substring(phase.length() + 1); requireHash(key);
+      return new ClosureQueryArguments(AnalysisRunId.parse(values.get("--run")), ref, phase, key);
+    }
+  }
+
+  /** Reads an exact operations receipt, not a new source authorization or a request preparation. */
+  private static int inspectInterruptedClosure(Configuration configuration, ClosureQueryArguments args,
+      PrintWriter output) throws IOException {
+    try (OpenedStores stores = OpenedStores.open(configuration)) {
+      var persisted = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), args.runId());
+      var current = RunStoreBootstrap.reopenAnalysisRun(stores.store(), args.runId());
+      ObjectNode summary = JSON.createObjectNode().put("schemaVersion", "ontology-interrupted-run-close-query")
+          .put("runId", args.runId().value()).put("closureRef", args.reference())
+          .put("currentLifecycleState", current.lifecycleState().name())
+          .put("providerStarts", 0).put("budgetReservations", 0).put("freshExecutionQualification", false);
+      if ("ontology-interrupted-close-refusal".equals(args.phase())) {
+        ObjectNode refusal = new PrivateModelJobResultStore(configuration.journalDirectory(), args.runId(), args.phase())
+            .readTerminalFailure(args.key()).orElseThrow(OntologyConfiguredRuntime::invalid);
+        if (!args.key().equals(sha256(CANONICAL.encodeCanonical(refusal).copyToByteArray()))
+            || !args.runId().value().equals(refusal.path("runId").asText())) throw invalid();
+        summary.put("resultAvailable", true).put("historicalCloseAccepted", false);
+        summary.set("code", refusal.get("code"));
+      } else {
+        Path intentFile = configuration.journalDirectory().resolve("model-jobs")
+            .resolve(args.runId().value().substring("analysis-run:".length())).resolve(args.phase())
+            .resolve(args.key()).resolve("decision-result.json");
+        if (!intentFile.toRealPath().equals(intentFile)) throw invalid();
+        JsonNode intent = CANONICAL.parseCanonical(ImmutableBytes.copyOf(boundedPrivateJson(intentFile)));
+        if (!args.key().equals(sha256(CANONICAL.encodeCanonical(intent).copyToByteArray()))
+            || !args.runId().value().equals(intent.path("runId").asText())
+            || !sha256(persisted.canonicalJson().copyToByteArray()).equals(intent.path("requestSha256").asText())
+            || !persisted.request().ontologyInputs().modelExecutionConfigurationRef().sha256().value()
+                .equals(intent.path("frozenSha256").asText())) throw invalid();
+        var result = readClosureResult(configuration, args.runId(), args.key());
+        summary.put("resultAvailable", result.isPresent());
+        if (result.isPresent()) {
+          ObjectNode value = result.orElseThrow();
+          if (!"ontology-interrupted-run-close-result".equals(value.path("schemaVersion").asText())
+              || !args.key().equals(value.path("intentSha256").asText())
+              || !args.runId().value().equals(value.path("runId").asText())
+              || !intent.path("requestSha256").equals(value.path("requestSha256"))) throw invalid();
+          summary.put("historicalCloseAccepted", true).put("historicalLifecycleState", "FAILED");
+          summary.put("businessPublicationCreated", false);
+          if (intent.has("evidenceKind")) {
+            if (!intent.path("evidenceKind").equals(value.path("evidenceKind"))
+                || !intent.path("historicalFacts").equals(value.path("historicalFacts"))) throw invalid();
+            summary.set("evidenceKind", intent.get("evidenceKind"));
+            summary.set("historicalFacts", intent.get("historicalFacts"));
+            if (intent.has("acceptanceSha256")) {
+              if (!intent.path("acceptanceSha256").equals(value.path("currentOperationalDecision").path("acceptanceSha256"))) throw invalid();
+              summary.set("currentOperationalDecision", JSON.createObjectNode()
+                  .put("operation", "CLOSE_INTERRUPTED_ONLY")
+                  .put("acceptanceSha256", intent.path("acceptanceSha256").asText()));
+            }
+          }
+        } else summary.put("historicalCloseAccepted", false).put("code", "CLOSURE_RESULT_UNCERTAIN");
+      }
+      output.println(new String(CANONICAL.encodeCanonical(summary).copyToByteArray(), StandardCharsets.UTF_8));
+      return 0;
+    }
+  }
+
+  /** Readiness proves preparation under current code, never old-run closure authority. */
+  private static void requireClosurePreparationAudit(ObjectNode audit) {
+    if (!"ontology-use-preparation-audit".equals(audit.path("schemaVersion").asText())
+        || audit.has("executionAuthorized")) throw invalid();
+  }
+
+  private record PreparationAuditArguments(AnalysisRunId runId, List<String> tasks, String reference, boolean currentReadiness) {
+    private static PreparationAuditArguments parse(String operation, List<String> options) {
+      if (!"inspect".equals(operation)) throw invalid();
+      List<String> ordinary = new ArrayList<>();
+      var tasks = new java.util.TreeSet<String>();
+      for (int i = 0; i < options.size(); i += 2) {
+        if (i + 1 >= options.size()) throw invalid();
+        if ("--audit-task-ref".equals(options.get(i))) {
+          if (options.get(i + 1).isBlank() || !tasks.add(options.get(i + 1))) throw invalid();
+        } else { ordinary.add(options.get(i)); ordinary.add(options.get(i + 1)); }
+      }
+      var values = Arguments.optionMap(ordinary);
+      Arguments.requireOnly(values, Set.of("--run", "--format", "--preparation-audit", "--preparation-audit-ref", "--preparation-audit-mode"));
+      if (!"json".equals(values.get("--format"))) throw invalid();
+      var run = AnalysisRunId.parse(values.get("--run"));
+      String reference = values.get("--preparation-audit-ref");
+      boolean currentReadiness = "current-readiness".equals(values.get("--preparation-audit-mode"));
+      if (values.containsKey("--preparation-audit-mode") && !currentReadiness) throw invalid();
+      if (reference != null) {
+        if (values.containsKey("--preparation-audit") || values.containsKey("--preparation-audit-mode") || !tasks.isEmpty()
+            || !reference.startsWith("ontology-preparation-audit:")) throw invalid();
+        requireHash(reference.substring("ontology-preparation-audit:".length()));
+      } else if (!"true".equals(values.get("--preparation-audit")) || tasks.isEmpty()) throw invalid();
+      return new PreparationAuditArguments(run, List.copyOf(tasks), reference, currentReadiness);
+    }
+  }
+
+  private static int inspectPreparation(Configuration configuration, String operation,
+      List<String> options, PrintWriter output) throws IOException {
+    var arguments = PreparationAuditArguments.parse(operation, options);
+    try (OpenedStores stores = OpenedStores.open(configuration)) {
+      var saved = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), arguments.runId());
+      var inputs = saved.request().ontologyInputs();
+      if (inputs == null || inputs.operation() != OntologyRunInputs.Operation.CATALOG
+          || inputs.scopeSelection() == null || inputs.scopeSelection().readingKind() != null)
+        throw invalid();
+      var journal = new PrivateModelJobResultStore(configuration.journalDirectory(), arguments.runId(),
+          "ontology-preparation-audit");
+      ObjectNode receipt;
+      String key;
+      if (arguments.reference() != null) {
+        key = arguments.reference().substring("ontology-preparation-audit:".length());
+        receipt = journal.readTerminalFailure(key).orElseThrow(OntologyConfiguredRuntime::invalid);
+        if (!key.equals(sha256(CANONICAL.encodeCanonical(receipt).copyToByteArray()))
+            || !arguments.runId().value().equals(receipt.path("runId").asText())
+            || !sha256(saved.canonicalJson().copyToByteArray()).equals(receipt.path("requestSha256").asText()))
+          throw invalid();
+      } else {
+        if (!inputs.selectedTaskRefs().containsAll(arguments.tasks())) throw invalid();
+        String stateSha = preparationStateSha(configuration, arguments.runId());
+        receipt = JsonNodeFactory.instance.objectNode().put("schemaVersion", arguments.currentReadiness()
+            ? "ontology-current-readiness-audit" : "ontology-use-preparation-audit")
+            .put("runId", arguments.runId().value())
+            .put("requestSha256", sha256(saved.canonicalJson().copyToByteArray()))
+            .put("stateSha256AtRead", stateSha)
+            .put("frozenSha256", inputs.modelExecutionConfigurationRef().sha256().value());
+        long started = System.nanoTime();
+        try {
+          PreparedInspection inspection = prepareInspectionBindings(configuration, stores, saved.request(), arguments.currentReadiness());
+          Prepared prepared = inspection.prepared();
+          receipt.put("frozenIdentityReproduced", !arguments.currentReadiness());
+          if (arguments.currentReadiness()) {
+            receipt.put("historicalFrozenAuthenticated", true).put("executionAuthorized", false);
+            receipt.put("currentFrozenSha256", prepared.frozen.path("useExecution").path("useManifest").isEmpty()
+                ? preparationFrozenSha256(prepared.frozen, prepared.useExecutionContext.manifest())
+                : sha256(CANONICAL.encodeCanonical(prepared.frozen).copyToByteArray()));
+            receipt.set("currentExecutionIdentity", prepared.frozen.path("useExecution").path("executionBinding").deepCopy());
+          }
+          var modules = scopedPrerequisiteStore(configuration, stores,
+              inputs.scopeSelection().prerequisiteRuns().stream().map(OntologyRunInputs.PrerequisiteRun::runId).toList(),
+              saved.request().selectedSourceBasis(), prepared.useExecutionContext.manifest());
+          var executor = new PersistedOntologyRunExecutor(stores.store(), ignored -> {
+              throw new IllegalStateException("READ_ONLY_PREPARATION_CANNOT_EXECUTE");
+            }, modules, stores.evidenceSteps(), ignored -> {
+              throw new IllegalStateException("READ_ONLY_PREPARATION_CANNOT_DISPATCH");
+            }, prepared.outputControls, prepared.useExecutionContext, null,
+            scopedProjectionVerifier(stores.store(), configuration.journalDirectory()));
+          receipt.setAll(arguments.currentReadiness()
+              ? executor.inspectCurrentScopedPreparation(arguments.runId(), arguments.tasks(), inspection.historicalExecutionIdentity())
+              : executor.inspectScopedPreparation(arguments.runId(), arguments.tasks()));
+          receipt.put("complete", true);
+        } catch (RuntimeException failure) {
+          receipt.put("complete", false);
+          receipt.put("sharedFailure", "SOURCE_CONFIGURATION_OR_CONTROL_NOT_AUTHENTICATED");
+          var trace = new java.io.StringWriter();
+          failure.printStackTrace(new java.io.PrintWriter(trace));
+          receipt.put("privateCause", trace.toString());
+          if(failure instanceof OntologyInputFailure problem && problem.frozenComparison!=null)
+            receipt.set("frozenComparison",problem.frozenComparison.deepCopy());
+          ArrayNode tasks = receipt.putArray("tasks");
+          for (String ref : arguments.tasks()) tasks.addObject().put("taskRef", ref)
+              .put("disposition", "NOT_REACHED");
+        }
+        receipt.put("elapsedMillis", (System.nanoTime() - started) / 1_000_000L);
+        receipt.put("providerStarts", 0).put("budgetReservations", 0);
+        if (arguments.currentReadiness()) receipt.put("executionAuthorized", false);
+        receipt.put("stateSha256AtRead", stateSha);
+        receipt.put("stateSha256After", preparationStateSha(configuration, arguments.runId()));
+        if (!stateSha.equals(receipt.path("stateSha256After").asText()))
+          throw new OntologyInputFailure("ONTOLOGY_PREPARATION_STATE_CHANGED_DURING_READ");
+        key = sha256(CANONICAL.encodeCanonical(receipt).copyToByteArray());
+        journal.writeTerminalFailure(key, receipt);
+      }
+      boolean currentReadiness = "ontology-current-readiness-audit".equals(receipt.path("schemaVersion").asText());
+      if (!currentReadiness && !"ontology-use-preparation-audit".equals(receipt.path("schemaVersion").asText())) throw invalid();
+      if (currentReadiness && (!receipt.has("executionAuthorized") || receipt.path("executionAuthorized").asBoolean(true))) throw invalid();
+      ObjectNode summary = JsonNodeFactory.instance.objectNode()
+          .put("schemaVersion", currentReadiness ? "ontology-current-readiness-audit-summary" : "ontology-preparation-audit-summary")
+          .put("runId", arguments.runId().value()).put("auditRef", "ontology-preparation-audit:" + key)
+          .put("complete", receipt.path("complete").asBoolean(false))
+          .put("providerStarts", 0).put("budgetReservations", 0);
+      if (currentReadiness) {
+        summary.put("executionAuthorized", false);
+        for (String field : List.of("frozenSha256", "currentFrozenSha256", "currentExecutionIdentity", "historicalFrozenAuthenticated", "frozenIdentityReproduced", "control"))
+          if (receipt.has(field)) summary.set(field, receipt.get(field));
+      }
+      if (receipt.has("sharedFailure")) summary.set("sharedFailure", receipt.get("sharedFailure"));
+      if (receipt.has("continuationBudget")) summary.set("continuationBudget", receipt.get("continuationBudget"));
+      ArrayNode rows = summary.putArray("tasks");
+      for (JsonNode task : array(receipt, "tasks")) {
+        ObjectNode row = rows.addObject();
+        for (String field : List.of("taskRef", "kind", "disposition", "fingerprint", "code", "savedStatus", "historicalAuthenticated", "historicalFingerprint", "historicalSavedStatus", "currentFingerprintMatchesSaved", "historicalDependencyTaskRefs", "currentDependencyTaskRefs", "businessConclusion"))
+          if (task.has(field)) row.set(field, task.get(field));
+      }
+      output.println(new String(CANONICAL.encodeCanonical(summary).copyToByteArray(), StandardCharsets.UTF_8));
+      // Reading an existing failed observation succeeds; its completeness is still reported.
+      return arguments.reference() != null || receipt.path("complete").asBoolean(false) ? 0 : 2;
+    }
+  }
+
+  private static String preparationStateSha(Configuration configuration, AnalysisRunId run) throws IOException {
+    Path directory = configuration.runStore().resolve("analysis-runs").resolve(run.value());
+    Path file = directory.resolve("run-state.json");
+    if (Files.isSymbolicLink(directory) || !directory.toRealPath().equals(directory)
+        || Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw invalid();
+    return sha256(boundedPrivateJson(file));
+  }
+
+  private static Prepared prepareForInspection(Configuration configuration, OpenedStores stores,
+      AnalysisRunRequest request) throws IOException {
+    return prepareInspectionBindings(configuration, stores, request, false).prepared();
+  }
+
+  /** Transient small owner binding; never frozen, persisted or exposed as execution authority. */
+  private record PreparedInspection(Prepared prepared, ObjectNode historicalExecutionIdentity) {}
+
+  private static PreparedInspection prepareInspectionBindings(Configuration configuration, OpenedStores stores,
+      AnalysisRunRequest request, boolean currentReadiness) throws IOException {
+    var inputs = request.ontologyInputs();
+    ObjectNode header = readPreparationFrozenHeader(configuration.journalDirectory(),
+        inputs.modelExecutionConfigurationRef());
+    UseTaskManifest sharedManifest = null;
+    if (OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(text(header, "schemaVersion"))) {
+      // A shared reference is not the old omitted inline manifest. Authenticate its real owner.
+      FrozenConfiguration checked = stores.reopenFrozen(configuration, inputs.modelExecutionConfigurationRef());
+      if (checked.kind() != FrozenConfigurationKind.SHARED_SOURCE_BOUND_FIRST_LAYER_VALIDATION
+          || checked.verifiedManifest() == null) throw invalid();
+      header = checked.document();
+      sharedManifest = checked.verifiedManifest();
+    } else if (!Set.of(SOURCE_BOUND_FIRST_LAYER_VALIDATION_SCHEMA,
+        OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION,
+        OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION)
+        .contains(text(header, "schemaVersion"))) throw invalid();
+    ObjectNode orchestration = object(header, "orchestration");
+    ObjectNode scope = object(orchestration, "scope");
+    ObjectNode budget = object(orchestration, "budget");
+    Path cohort = configuration.journalDirectory().resolve("ontology-reading-budgets-v2")
+        .resolve(text(budget, "cohortId"));
+    for (String file : List.of("initialization.json", "limits.json", "reservation.lock"))
+      if (Files.isSymbolicLink(cohort.resolve(file))
+          || !Files.isRegularFile(cohort.resolve(file), LinkOption.NOFOLLOW_LINKS))
+        throw new OntologyInputFailure("ONTOLOGY_PREPARATION_AUDIT_EXISTING_BUDGET_REQUIRED");
+    if (!request.selectedSourceBasis().equals(OntologyRuntimeCodec.decodeSelectedSourceBasis(object(header, "sourceBasis"))))
+      throw invalid();
+    var args = new Arguments(Operation.INSPECT, Target.CATALOG, null, null, null, null, 0,
+        true, strictSortedStrings(array(scope, "includeEntryIds")), positiveInt(budget, "maxStarts"),
+        inputs.scopeSelection().readingKind(),
+        inputs.scopeSelection().prerequisiteRuns().stream().map(OntologyRunInputs.PrerequisiteRun::runId).toList(), true);
+    Prepared prepared = prepareScoped(configuration, stores, args, object(header, "useExecution"),
+        strictSortedStrings(array(scope, "explicitLegacyTaskRefs")), text(orchestration, "modelProtocol"),
+        text(object(header, "modelEvidenceProjection"), "ruleVersion"),
+        text(object(header, "firstLayerRules"), "validationPolicy"), sharedManifest,
+        new PreparationInspection(inputs, header, currentReadiness));
+    return new PreparedInspection(prepared, object(object(header, "useExecution"), "executionBinding").deepCopy());
+  }
+
   private static int start(Configuration configuration, Arguments arguments, PrintWriter output)
       throws IOException {
-    if (configuration.semanticUsePublication()
+    if (arguments.target() != Target.REFINEMENT
+        && (!arguments.scoped() || !arguments.affectedTaskRefs().isEmpty()
+            || arguments.sourceSelectionGoal() != null || arguments.nativeCorrectionGoal() != null))
+      throw new OntologyInputFailure("LEGACY_READING_MODE_READ_ONLY");
+    if (configuration.sourceSelectionPolicy() != (arguments.sourceSelectionGoal() != null)) throw invalid();
+    SeparatedBusinessPlan separated = arguments.target() == Target.REFINEMENT
+        ? SeparatedBusinessPlan.detect(arguments.refinementPlan()) : null;
+    if (arguments.target() == Target.REFINEMENT
+        && (separated == null || preciseReadingPlan(separated.document()) || !ordinaryIndependentReadingPlan(separated.document())
+            || !"READ_CHECK_ONLY".equals(separated.document().path("reviewPhase").asText())))
+      throw new OntologyInputFailure("LEGACY_READING_MODE_READ_ONLY");
+    if ((configuration.semanticUsePublication() || configuration.nativeMaterialSelection())
+        && !(separated != null && (separated.nativeFirstReading() || separated.savedReferenceCore()))
+        && !(arguments.sourceSelectionGoal() != null && configuration.nativeMaterialSelection()
+            && configuration.sourceSelectionPolicy())
         && (!arguments.scoped() || arguments.target() == Target.REFINEMENT
             || !arguments.affectedTaskRefs().isEmpty())) throw invalid();
     if (arguments.target() == Target.SINGLE && arguments.firstRoundModelBatch() != null) {
@@ -868,42 +2048,13 @@ public final class OntologyConfiguredRuntime {
       throw invalid();
     }
 
-    SeparatedBusinessPlan separated = arguments.target() == Target.REFINEMENT
-        ? SeparatedBusinessPlan.detect(arguments.refinementPlan()) : null;
     if (separated != null) {
       return startSeparatedBusiness(configuration, arguments, output, separated);
     }
-    RefinementPlan refinementPlan =
-        arguments.target() == Target.REFINEMENT
-            ? RefinementPlan.load(arguments.refinementPlan())
-            : null;
-    boolean scopedRefinement =
-        refinementPlan != null && (refinementPlan.isScopedBusinessView() || refinementPlan.isReviewedScopedBusinessView() || refinementPlan.isCanonicalRelationAdoption() || refinementPlan.isProtectedTargetCorrection() || refinementPlan.usesReferenceBindingContract());
-    if (scopedRefinement && (arguments.scoped() || arguments.firstRoundModelBatch() != null)
-        || (!arguments.scoped()
-            && arguments.target().requiresFirstRound()
-            && !scopedRefinement
-            && arguments.firstRoundModelBatch() == null)) throw invalid();
+    // The guards above admit only scoped first-layer starts here; ordinary refinement
+    // has already returned through startSeparatedBusiness. Historical helpers stay readable.
     try (OpenedStores stores = OpenedStores.open(configuration)) {
-      ModulePublicationReference first =
-          !arguments.scoped() && arguments.target().requiresFirstRound() && !scopedRefinement
-              ? reopenFirstRound(stores, arguments.firstRoundModelBatch())
-              : null;
-      Prepared prepared =
-          arguments.scoped()
-              ? prepareScoped(configuration, stores, arguments)
-              : arguments.target() == Target.REFINEMENT
-                  ? scopedRefinement
-                      ? refinementPlan.isProtectedTargetCorrection() ? prepareProtectedByTarget(configuration, stores, refinementPlan)
-                          : prepareScopedRefinement(configuration, stores, refinementPlan)
-                      : prepareRefinement(configuration, stores, first, refinementPlan)
-                  : prepareUseTaskReadings(configuration, stores, arguments.target(), first);
-      if (arguments.nativeCorrectionGoal() != null) {
-        JsonNode wire = CANONICAL.parseCanonical(ImmutableBytes.copyOf(readBytes(arguments.nativeCorrectionGoal())));
-        if (!(wire instanceof ObjectNode goalWire)) throw invalid();
-        prepared = attachNativeGoal(configuration, stores, prepared,
-            org.sourceanalysis.app.analysis.knowledge.OntologyNativeReferenceRecordCorrectionGoal.parse(goalWire));
-      }
+      Prepared prepared = prepareScoped(configuration, stores, arguments);
       ArtifactReference frozenRef = writeFrozen(configuration, prepared.frozen());
       OntologyRunInputs queuedInputs = prepared.inputs(frozenRef);
       RepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(stores.store());
@@ -912,7 +2063,8 @@ public final class OntologyConfiguredRuntime {
       AnalysisRunReference queued = agent.start(request);
       if (arguments.json()) {
         output.println(SourceAnalysisCliCommandResult.json("start", request, queued, null,
-            arguments.scoped() ? scopedSummaryKinds(prepared.frozen, queuedInputs) : Set.of()));
+            arguments.scoped() ? scopedSummaryKinds(prepared.frozen, queuedInputs,
+                prepared.useExecutionContext == null ? null : prepared.useExecutionContext.manifest()) : Set.of()));
       } else {
         output.printf("runId=%s%n", queued.runId().value());
         output.printf("lifecycleState=%s%n", queued.lifecycleState());
@@ -1451,7 +2603,12 @@ public final class OntologyConfiguredRuntime {
   }
 
   private record LiveScopePreparation(ObjectNode declaration, ObjectNode selection,
-      ObjectNode sourceProjection, ObjectNode providerIdentity, ArrayNode replacementWitnesses) {}
+      ObjectNode sourceProjection, ObjectNode providerIdentity, ArrayNode replacementWitnesses,
+      OntologyArtifactReader parentReader, OntologyArtifactReader.VerifiedCatalogRead parent) {}
+
+  private record LiveReadPreparation(ObjectNode frozen, OntologyArtifactReader parentReader,
+      OntologyArtifactReader.VerifiedCatalogRead parent,
+      OntologyUseExecutionContext.ScopedReadingBudgetProof budgetProof) {}
 
   private static boolean liveParentVersionAllowed(String planSchema, String parentSchema) {
     return "ontology-refinement-plan-v22".equals(planSchema) && SAVED_SCOPED_CORRECTIONS_SCHEMA.equals(parentSchema)
@@ -1463,6 +2620,1084 @@ public final class OntologyConfiguredRuntime {
             && Set.of(SAVED_SCOPED_CORRECTIONS_SCHEMA, SCOPED_LIVE_REVIEW_SCHEMA, SCOPED_LIVE_DEPENDENCY_AND_REVIEW_SCHEMA,
                 SCOPED_LIVE_CITATION_REPLACEMENT_SCHEMA, OntologyCitationLifecycleContract.LIVE_CONFIGURATION)
                 .contains(parentSchema);
+  }
+
+  private static final String NATIVE_CONTINUATION_CONFIGURATION = "ontology-execution-native-review-with-retained-reference-cores";
+
+  private record NativeReviewScopePreparation(
+      org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedNativeHandoff handoff,
+      org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedTaskGraph graph,
+      ObjectNode scopes, ArrayNode goals, ObjectNode provider, ObjectNode budget, ObjectNode binding,
+      ObjectNode issueFocus, String issueFocusSha256,
+      org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.NativeCurrentCorrectionContext currentContext,
+      org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeContinuation carrier,
+      org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedWritingEvidence writingEvidence,
+      PreparedStandaloneSourceScope standaloneScope) {
+    private NativeReviewScopePreparation(
+        org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedNativeHandoff handoff,
+        org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedTaskGraph graph,
+        ObjectNode scopes,ArrayNode goals,ObjectNode provider,ObjectNode budget,ObjectNode binding,
+        ObjectNode issueFocus,String issueFocusSha256,
+        org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.NativeCurrentCorrectionContext currentContext) {
+      this(handoff,graph,scopes,goals,provider,budget,binding,issueFocus,issueFocusSha256,currentContext,null,null,null);
+    }
+
+    private NativeReviewScopePreparation(
+        OntologyNativeReadingHandoff.VerifiedNativeHandoff handoff, OntologyNativeReadingHandoff.VerifiedTaskGraph graph,
+        ObjectNode scopes, ArrayNode goals, ObjectNode provider, ObjectNode budget, ObjectNode binding,
+        ObjectNode issueFocus, String issueFocusSha256,
+        org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.NativeCurrentCorrectionContext currentContext,
+        org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeContinuation carrier,
+        org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedWritingEvidence writingEvidence) {
+      this(handoff,graph,scopes,goals,provider,budget,binding,issueFocus,issueFocusSha256,currentContext,carrier,writingEvidence,null);
+    }
+  }
+
+  private static boolean nativeParentLifecycleAllowed(boolean issueGuided,
+      org.sourceanalysis.app.runtime.AnalysisRunLifecycleState state) {
+    return state == org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FINISHED
+        || issueGuided && state == org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED;
+  }
+
+  /** Native parents supply the semantics; only the selected source slices are reopened. */
+  private static void verifyNativeReviewParents(PersistedAnalysisRunRequest first, PersistedAnalysisRunRequest joint,
+      OntologyRunOutput firstOutput, OntologyRunOutput jointOutput, ModulePublicationReference firstRef,
+      ModulePublicationReference jointRef, boolean issueGuided) {
+    for (var owner : List.of(first, joint))
+      if (!nativeParentLifecycleAllowed(issueGuided, owner.analysisRun().lifecycleState())
+          || owner.request().requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
+          || owner.request().ontologyInputs().scopeSelection() == null) throw invalid();
+    AnalysisRunRequest firstRequest = first.request(), jointRequest = joint.request();
+    var firstInputs = firstRequest.ontologyInputs(); var jointInputs = jointRequest.ontologyInputs();
+    if (firstInputs.operation() != OntologyRunInputs.Operation.SINGLE
+        || jointInputs.operation() != OntologyRunInputs.Operation.CATALOG
+        || firstOutput == null || jointOutput == null || !firstRef.equals(firstOutput.singleCheckpoint())
+        || !jointRef.equals(jointOutput.catalogCheckpoint())
+        || !firstRequest.selectedSourceBasis().equals(jointRequest.selectedSourceBasis())
+        || !firstRequest.selectedSourceBasis().equals(firstOutput.sourceBasis())
+        || !jointRequest.selectedSourceBasis().equals(jointOutput.sourceBasis())
+        || !firstInputs.evidenceInput().step05Reference().equals(firstOutput.evidencePublication())
+        || !jointInputs.evidenceInput().step05Reference().equals(jointOutput.evidencePublication())
+        || !firstOutput.evidencePublication().equals(jointOutput.evidencePublication())
+        || !firstInputs.manifestFingerprint().equals(firstOutput.manifestFingerprint())
+        || !jointInputs.manifestFingerprint().equals(jointOutput.manifestFingerprint())
+        || !firstInputs.manifestFingerprint().equals(jointInputs.manifestFingerprint())
+        || !firstInputs.scopeSelection().receiptSha256().equals(jointInputs.scopeSelection().receiptSha256()))
+      throw new IllegalArgumentException("NATIVE_PARENT_SOURCE_OR_SCOPE_DIFFERS");
+  }
+
+  private static NativeReviewScopePreparation prepareNativeReviewScope(Configuration configuration,
+      OpenedStores stores, SeparatedBusinessPlan plan, ObjectNode frozenProvider) throws IOException {
+    return prepareNativeReviewScope(configuration, stores, plan, frozenProvider, true);
+  }
+
+  private static NativeReviewScopePreparation prepareNativeReviewScope(Configuration configuration,
+      OpenedStores stores, SeparatedBusinessPlan plan, ObjectNode frozenProvider, boolean mayBindCampaign) throws IOException {
+    if(plan.nativeContinuation())return prepareNativeContinuationScope(configuration,stores,plan,frozenProvider);
+    if(plan.currentNativeReviewRun()!=null)
+      return prepareCurrentNativeReviewScope(configuration,stores,plan,frozenProvider,mayBindCampaign);
+    if (!plan.nativeFirstReading()) throw invalid();
+    var firstRef = plan.semanticHandoffCheckpoint(); var jointRef = plan.baseViewCheckpoint();
+    var first = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), firstRef.address().runId());
+    var joint = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), jointRef.address().runId());
+    var firstOutput = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), firstRef.address().runId())
+        .orElseThrow(OntologyConfiguredRuntime::invalid).ontologyOutput();
+    var jointOutput = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), jointRef.address().runId())
+        .orElseThrow(OntologyConfiguredRuntime::invalid).ontologyOutput();
+    verifyNativeReviewParents(first, joint, firstOutput, jointOutput, firstRef, jointRef, plan.issueGuidedNative());
+    AnalysisRunRequest firstRequest = first.request(), jointRequest = joint.request();
+    var firstInputs = firstRequest.ontologyInputs(); var jointInputs = jointRequest.ontologyInputs();
+    var modules = new CurrentRecordPublicationStore(configuration, stores, firstRequest.selectedSourceBasis());
+    String sourceKey = OntologyPublicationSupport.sourceKeyFor(firstRequest.selectedSourceBasis());
+    var graph = org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff
+        .authenticateTaskGraph(modules, firstRef, sourceKey);
+    boolean delta = plan.nativeSourceSelectionDelta();
+    org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedNativeHandoff handoff;
+    if (delta) {
+      handoff = authenticateNativeDelta(configuration, stores, modules, graph, firstRef, jointRef, jointRequest, plan);
+    } else {
+    Set<String> locals = new java.util.TreeSet<>(), pairs = new java.util.TreeSet<>();
+    Set<String> firstDeclared = new java.util.HashSet<>(), jointDeclared = new java.util.HashSet<>();
+    for (JsonNode task : graph.toJson().path("tasks")) {
+      String ref = task.path("taskRef").asText();
+      boolean local = "LOCAL".equals(task.path("kind").asText());
+      if (firstInputs.selectedTaskRefs().contains(ref)) {
+        firstDeclared.add(ref);
+        if (local && (firstInputs.scopeSelection().readingKind() == null
+            || firstInputs.scopeSelection().readingKind() == OntologyUseKind.LOCAL)) locals.add(ref);
+      }
+      if (jointInputs.selectedTaskRefs().contains(ref)) {
+        jointDeclared.add(ref);
+        if (!local && (jointInputs.scopeSelection().readingKind() == null
+            || jointInputs.scopeSelection().readingKind().name().equals(task.path("kind").asText()))) pairs.add(ref);
+      }
+    }
+    if (!firstDeclared.equals(firstInputs.selectedTaskRefs()) || !jointDeclared.equals(jointInputs.selectedTaskRefs())
+        || locals.isEmpty() || pairs.isEmpty()) throw new IllegalArgumentException("NATIVE_PARENT_TASK_MEMBERSHIP_DIFFERS");
+    var chunks = new ArrayList<org.sourceanalysis.app.analysis.knowledge.OntologySelectedCanonicalOutcomeReader.VerifiedSelection>();
+    for (var group : List.of(Map.entry(firstRef, locals), Map.entry(jointRef, pairs))) {
+      List<String> refs = List.copyOf(group.getValue());
+      for (int offset = 0; offset < refs.size(); offset += 32) {
+        chunks.add(org.sourceanalysis.app.analysis.knowledge.OntologySelectedCanonicalOutcomeReader.openWithFailedDispositions(
+            modules, group.getKey(), Set.copyOf(refs.subList(offset, Math.min(refs.size(), offset + 32))),
+            sourceKey, firstInputs.scopeSelection().receiptSha256()));
+      }
+    }
+    handoff = plan.issueGuidedNative() ? org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.authenticateIssueGuided(
+        chunks, firstRequest.selectedSourceBasis(), refinementSourceReader(stores), configuration.journalDirectory(),
+        org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.usesBusinessUseContexts(plan.document().path("nativeReadingRepresentation").asText()))
+        : org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.authenticate(
+        chunks, firstRequest.selectedSourceBasis(), refinementSourceReader(stores), configuration.journalDirectory());
+    }
+    requireReadingDrivenReviewRecords(plan.document(), handoff.directory());
+    org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedWritingEvidence writingEvidence = null;
+    if (plan.document().has("writingEvidence")) {
+      var selected = plan.document().at("/selectedSourceTaskRefs/0").asText();
+      ObjectNode declaration = object(plan.document(), "writingEvidence");
+      var basis = firstRequest.selectedSourceBasis();
+      if (basis.kind() != SelectedSourceBasis.Kind.PREPARED_V1) throw invalid();
+      var paths = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.writingEvidencePaths(declaration, selected);
+      var source = refinementSourceReader(stores).reopen(
+          new VerifiedSourceInventoryReference(basis.preparedSource().publication()), paths);
+      writingEvidence = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.verifyWritingEvidence(
+          declaration, selected, basis.snapshotId().value(), source);
+    }
+    String focusQuestion = OntologyRefinementMaterial.sourceScopeFocusQuestion(plan.document());
+    boolean standalone = standaloneSourceScopePlan(plan.document());
+    Set<String> selectedCandidateTasks = candidateReadingPlan(plan.document())
+        ? preciseSourceTaskRefs(plan.document(), handoff.directory()) : null;
+    ObjectNode scopes = standalone ? null : sourceScopeIndependentReadingPlan(plan.document())
+        ? org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.sourceScopeIndependentReadingScopes(
+            handoff,graph,selectedCandidateTasks,writingEvidence,focusQuestion)
+        : preciseReadingPlan(plan.document())
+        ? org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.preciseSecondReadingScopes(handoff,graph,selectedCandidateTasks)
+        : org.sourceanalysis.app.analysis.knowledge.OntologySecondReadingScopePlanner.plan(handoff, graph,
+            plan.document().has("primaryReviewRole")?text(plan.document(),"primaryReviewRole"):null);
+    if (plan.issueGuidedNative() && !allReadingDrivenClaims(plan.document())) scopes = (ordinaryIndependentReadingPlan(plan.document()) || delta)
+        ? org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.selectExactMemberReviewScopes(scopes, plan.selectedNativeRecordRefs())
+        : org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.selectNativeReviewScopes(scopes, plan.selectedNativeRecordRefs());
+    var metadata = delta ? modules.readingMetadata(jointRef) : modules.readingMetadata();
+    if (!configuration.journalDirectory().toRealPath().toString().equals(metadata.originalJournalDirectory()))
+      throw new IllegalArgumentException("NATIVE_BUDGET_JOURNAL_DIFFERS");
+    ObjectNode budgetProof = metadata.budget().deepCopy();
+    if (plan.document().has("readingCampaign")) {
+      ObjectNode campaign = object(plan.document(), "readingCampaign");
+      validateNativeCampaignDeclaration(campaign);
+      ObjectNode declaredParent = object(campaign, "priorBudget"), grant = object(campaign, "authorization");
+      if (!text(budgetProof, "cohortId").equals(text(declaredParent, "cohortId"))
+          || !text(budgetProof, "sourceBasisSha256").equals(text(declaredParent, "sourceBasisSha256"))
+          || !budgetProof.path("completeGeneratedEntryIds").equals(declaredParent.path("entryIds"))
+          || positiveInt(budgetProof, "maxStarts") != positiveInt(declaredParent, "maxStarts")
+          || positiveInt(budgetProof, "cohortMaxConcurrency") != positiveInt(declaredParent, "maxConcurrency")
+          || positiveInt(grant, "maxNewStarts") != positiveInt(object(plan.document(), "readingBudget"), "maxNewStarts"))
+        throw new OntologyInputFailure("ONTOLOGY_NATIVE_CAMPAIGN_PARENT_DIFFERS");
+      var journal = new PrivateModelJobResultStore(configuration.journalDirectory(), jointRef.address().runId(), "ontology-refinement");
+      var parent = reopenNativeBudget(journal, budgetProof);
+      var child = mayBindCampaign ? journal.bindAuthorizedReadingCampaign(parent, grant)
+          : journal.reopenAuthorizedReadingCampaign(parent, grant);
+      int concurrency = positiveInt(object(plan.document(), "readingBudget"), "maxConcurrency");
+      if (concurrency > child.maxConcurrency()) throw invalid();
+      budgetProof.put("cohortId", child.cohortId()).put("maxStarts", child.maxStarts())
+          .put("maxConcurrency", concurrency).put("cohortMaxConcurrency", child.maxConcurrency());
+    }
+    if (frozenProvider == null && plan.savedNativeReviewRun() != null)
+      frozenProvider = object(savedNativeReviewHeader(configuration, stores, plan).execution(), "providerIdentity");
+    ObjectNode provider = frozenProvider == null
+        ? providerExecutionIdentity(configuration, true, "fast".equals(nativeServiceTier(plan.document()))).identity()
+        : frozenProvider.deepCopy();
+    validateExecutionBinding(provider);
+    ObjectNode runtime = object(provider, "runtimeIdentity");
+    if ((!ordinaryIndependentReadingPlan(plan.document())
+            && (!"gpt-5.6-luna".equals(text(runtime, "model")) || !"low".equals(text(runtime, "reasoningEffort"))))
+        || !nativeServiceTier(plan.document()).equals(text(provider, "serviceTier"))) throw invalid();
+    ObjectNode model = nativeModelIdentity(provider);
+    boolean readingDrivenClaims = ordinaryIndependentReadingPlan(plan.document());
+    boolean allClaims = allReadingDrivenClaims(plan.document());
+    ObjectNode ordinaryMenu = readingDrivenClaims && !allClaims
+        ? currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(plan.document(), "existingClaimQuestions")))) : null;
+    if (readingDrivenClaims && !allClaims) {
+      Set<String> targets = new java.util.TreeSet<>();
+      for (JsonNode question : array(ordinaryMenu, "questions"))
+        for (JsonNode target : question.path("targetRefs")) targets.add(target.asText());
+      if (!targets.equals(new java.util.TreeSet<>(plan.selectedNativeRecordRefs()))) throw invalid();
+    }
+    ReadingDrivenMaterials allMaterials = allClaims
+        ? readAllReadingDrivenMaterials(configuration, stores, handoff, selectedCandidateTasks) : null;
+    PreparedStandaloneSourceScope standaloneScope = standalone
+        ? org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.prepareStandaloneSourceScope(
+            handoff, graph, selectedCandidateTasks, allMaterials.saved(),
+            allMaterials.restored(), model, writingEvidence, focusQuestion)
+        : null;
+    if (standaloneScope != null) scopes = standaloneScope.scopes();
+    ArrayNode goals = standaloneScope != null ? standaloneScope.goals() : sourceScopeIndependentReadingPlan(plan.document())
+        ? org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.prepareSourceScopeIndependentReadingGoals(
+            handoff,scopes,allMaterials.saved(),allMaterials.restored(),model,
+            array(plan.document(),"presentationIdentities"),writingEvidence,focusQuestion)
+        : preciseReadingPlan(plan.document())
+        ? org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.preparePreciseSecondReadingGoals(
+            handoff,scopes,allMaterials.saved(),allMaterials.restored(),model)
+        : allClaims
+        ? org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.prepareAllReadingDrivenClaimReviewGoals(
+            handoff, scopes, allMaterials.saved(), allMaterials.restored(), model,
+            ordinaryInputRepresentation(plan.document()), selectedReviewGroupRef(plan.document()))
+        : readingDrivenClaims
+        ? org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.prepareReadingDrivenClaimReviewGoals(
+            handoff, scopes, ordinaryMenu, readExistingClaimMaterial(configuration, handoff,
+                text(ordinaryMenu, "materialTaskRef")), model)
+        : plan.issueGuidedNative() ? org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.prepareIssueGuidedNativeReviewGoals(handoff, scopes, model,plan.document().has("nativeReadingRepresentation")?text(plan.document(),"nativeReadingRepresentation"):null)
+        : org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.prepareNativeReviewGoals(handoff, scopes, model);
+    ObjectNode issueFocus = null; String issueFocusSha256 = null;
+    if (plan.document().has("nativeIssueFocus")) {
+      var focusFile = SeparatedFileDeclaration.parse(object(plan.document(),"nativeIssueFocus"));
+      JsonNode focus = CANONICAL.parseCanonical(readCurrentCorrectionFile(focusFile));
+      if (!(focus instanceof ObjectNode declaredFocus)) throw invalid();
+      issueFocus = declaredFocus; issueFocusSha256 = focusFile.sha256();
+      goals = org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.withNativeIssueFocus(goals,issueFocus,issueFocusSha256);
+    }
+    ObjectNode blindCheckContinuation = null;
+    if (plan.savedNativeReadingsRun() != null) {
+      verifySavedNativeReadingOwner(configuration, stores, plan);
+      var historicalJournal = new PrivateModelJobResultStore(configuration.journalDirectory(), plan.savedNativeReadingsRun(), "ontology-refinement");
+      var shared = reopenNativeBudget(historicalJournal, budgetProof);
+      if (sourceScopeIndependentReadingPlan(plan.document())) {
+        if (goals.size() != 1) throw invalid();
+        ObjectNode goal = (ObjectNode) goals.get(0);
+        blindCheckContinuation = prepareBlindCheckContinuation(configuration, stores, plan, provider, goal, historicalJournal, shared);
+        goals.set(0, org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.bindSavedNativeProposal(
+            goal, historicalJournal, plan.savedNativeReadingsRun(), text(blindCheckContinuation, "sourceTask"), shared));
+      } else {
+        goals = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.bindAvailableSavedNativeProposals(
+            goals, historicalJournal, plan.savedNativeReadingsRun(), shared);
+      }
+    }
+    if (!readingDrivenClaims) {
+    goals=org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.withNativeRepairRepresentation(goals,
+        plan.document().has("nativeRepairRepresentation")?text(plan.document(),"nativeRepairRepresentation"):null);
+    goals=org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.withNativeReadingRepresentation(goals,
+        plan.document().has("nativeReadingRepresentation")?text(plan.document(),"nativeReadingRepresentation"):null);
+    if (delta) handoff.withAuthenticatedSourceDirectionContexts(goals);
+    goals=org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.prepareNativeMemberReviewGoals(goals,handoff,handoff.currentView(),
+        plan.document().has("nativeMemberReviewContract")?text(plan.document(),"nativeMemberReviewContract"):null);
+    }
+    ObjectNode binding = JsonNodeFactory.instance.objectNode().put("schemaVersion", plan.issueGuidedNative() ? "ontology-issue-guided-native-preparation-binding" : "ontology-native-review-preparation-binding")
+        .put("directorySha256", sha256(CANONICAL.encodeCanonical(handoff.directory()).copyToByteArray()))
+        .put("sourcePacketSha256", sha256(CANONICAL.encodeCanonical(handoff.sourcePacket()).copyToByteArray()))
+        .put("graphSha256", sha256(CANONICAL.encodeCanonical(graph.toJson()).copyToByteArray()))
+        .put("scopesSha256", sha256(CANONICAL.encodeCanonical(scopes).copyToByteArray()))
+        .put("promptResourceBundleSha256", resourceDigest(readingDrivenClaims
+            ? readingDrivenClaimResources(plan.document(), goals) : List.of(
+            "/prompts/evidence-ontology/native-second-reading/common.zh.txt",
+            "/prompts/evidence-ontology/native-second-reading/read.zh.txt",
+            "/prompts/evidence-ontology/native-second-reading/check.zh.txt",
+            "/prompts/evidence-ontology/native-second-reading/output.zh.txt",
+            "/prompts/evidence-ontology/scoped-live-v2/common.zh.txt",
+            "/prompts/evidence-ontology/scoped-live-v2/correct.zh.txt",
+            "/prompts/evidence-ontology/scoped-live-v2/check.zh.txt",
+            "/prompts/evidence-ontology/scoped-live-v2/output.zh.txt")).value())
+        .put("goalsSha256", sha256(CANONICAL.encodeCanonical(goals).copyToByteArray()))
+        .put("sourceTaskCount", handoff.directory().path("tasks").size()).put("scopeCount", goals.size());
+    binding.set("firstReadingCheckpoint", OntologyPublicationSupport.metadataNode(firstRef));
+    binding.set("jointReadingCheckpoint", OntologyPublicationSupport.metadataNode(jointRef));
+    binding.set("budget", budgetProof);
+    if (writingEvidence != null) binding.put("writingEvidenceSha256", writingEvidence.selectionSha256());
+    if (blindCheckContinuation != null) binding.set("blindCheckContinuation", blindCheckContinuation);
+    if (delta) binding.put("nativeSourceSelectionMode", "affected-joint-stage");
+    if (plan.document().has("historicalPreflightCompletion"))
+      binding.set("historicalPreflightWitness", prepareHistoricalNativePreflights(configuration,stores,plan,budgetProof).receipt());
+    return new NativeReviewScopePreparation(handoff, graph, scopes, goals, provider, budgetProof, binding,
+        issueFocus, issueFocusSha256,null,null,writingEvidence,standaloneScope);
+  }
+
+  /** Selects only the joint's frozen affected stage and its exact declared dependency owners. */
+  private static org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedNativeHandoff authenticateNativeDelta(
+      Configuration configuration, OpenedStores stores, CurrentRecordPublicationStore modules,
+      org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedTaskGraph graph,
+      ModulePublicationReference firstRef, ModulePublicationReference jointRef, AnalysisRunRequest jointRequest,
+      SeparatedBusinessPlan plan) throws IOException {
+    var inputs = jointRequest.ontologyInputs();
+    var routing = OntologyFrozenSourceRouting.read(configuration.journalDirectory(), inputs.modelExecutionConfigurationRef());
+    if (!"ontology-source-selection-reading-execution".equals(routing.schemaVersion()) || routing.projection().isEmpty())
+      throw new OntologyInputFailure("NATIVE_DELTA_SOURCE_CONTRACT_REQUIRED");
+    String useManifestSha256 = text(graph.toJson(), "manifestSha256");
+    if (!useManifestSha256.equals(text(routing.projection().orElseThrow().identity(), "useManifestSha256"))
+        || !inputs.scopeSelection().receiptSha256().equals(text(routing.projection().orElseThrow().identity(), "scopeReceiptSha256")))
+      throw new OntologyInputFailure("NATIVE_DELTA_MANIFEST_OR_SCOPE_DIFFERS");
+    // Read this owner's exact declarations without restoring any shared manifest body tree.
+    // Publication, graph, captures and source authority are authenticated separately below.
+    ObjectNode frozen = readPreparationFrozenHeader(configuration.journalDirectory(), inputs.modelExecutionConfigurationRef());
+    ObjectNode orchestration = object(frozen, "orchestration"), frozenScope = object(orchestration, "scope");
+    if (!Set.copyOf(strictSortedStrings(array(routing.projection().orElseThrow().selectedScope(), "taskRefs"))).equals(inputs.selectedTaskRefs())
+        || !OntologyRuntimeCodec.prerequisiteRunsToJson(inputs.scopeSelection().prerequisiteRuns()).equals(orchestration.path("prerequisiteRuns")))
+      throw new OntologyInputFailure("NATIVE_DELTA_REQUEST_SCOPE_DIFFERS");
+    List<String> targets = strictSortedStrings(array(frozenScope, "affectedTaskRefs"));
+    if (targets.isEmpty() || !inputs.selectedTaskRefs().containsAll(targets))
+      throw new OntologyInputFailure("NATIVE_DELTA_STAGE_DIFFERS");
+    String sourceKey = OntologyPublicationSupport.sourceKeyFor(jointRequest.selectedSourceBasis());
+    var joint = org.sourceanalysis.app.analysis.knowledge.OntologySelectedCanonicalOutcomeReader.openWithFailedDispositions(
+        modules, jointRef, Set.copyOf(targets), sourceKey, inputs.scopeSelection().receiptSha256());
+    if (!Set.copyOf(strictSortedStrings(array(object(joint.header(), "context"), "selectedTaskRefs"))).equals(Set.copyOf(targets)))
+      throw new OntologyInputFailure("NATIVE_DELTA_STAGE_DIFFERS");
+    Map<String, JsonNode> tasks = new LinkedHashMap<>();
+    for (JsonNode task : graph.toJson().path("tasks")) {
+      if (!(task instanceof ObjectNode taskObject)) throw invalid();
+      String ref = text(taskObject, "taskRef");
+      if (tasks.putIfAbsent(ref, task) != null || !task.path("dependencyTaskRefs").isArray()) throw invalid();
+    }
+    if (!tasks.keySet().containsAll(inputs.selectedTaskRefs())) throw invalid();
+    Set<String> closure = new java.util.TreeSet<>();
+    java.util.ArrayDeque<String> pending = new java.util.ArrayDeque<>(targets);
+    while (!pending.isEmpty()) {
+      String ref = pending.removeFirst();
+      if (!closure.add(ref)) continue;
+      JsonNode task = tasks.get(ref);
+      if (task == null) throw new OntologyInputFailure("NATIVE_DELTA_DEPENDENCY_MISSING");
+      for (JsonNode dependency : task.path("dependencyTaskRefs")) {
+        if (!dependency.isTextual() || !tasks.containsKey(dependency.asText())) throw invalid();
+        pending.addLast(dependency.asText());
+      }
+    }
+    for (String ref : targets) if (!Set.of("REFERENCE", "BUSINESS_BINDING").contains(tasks.get(ref).path("kind").asText()))
+      throw new OntologyInputFailure("NATIVE_DELTA_TARGET_KIND_INVALID");
+    Map<OntologyRunInputs.PrerequisiteRun, PersistedAnalysisRunRequest> priors = new LinkedHashMap<>();
+    Map<OntologyRunInputs.PrerequisiteRun, Set<String>> members = new LinkedHashMap<>();
+    for (var prior : inputs.scopeSelection().prerequisiteRuns()) {
+      var saved = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), prior.runId());
+      var output = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), prior.runId()).orElseThrow(OntologyConfiguredRuntime::invalid);
+      var priorInputs = saved.request().ontologyInputs();
+      if (saved.request().requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS || priorInputs == null
+          || priorInputs.scopeSelection() == null || !jointRequest.selectedSourceBasis().equals(saved.request().selectedSourceBasis())
+          || output.ontologyOutput() == null || !sourceKey.equals(prior.sourceKey())
+          || !prior.useManifestSha256().equals(useManifestSha256)) throw invalid();
+      var expected = priorInputs.operation() == OntologyRunInputs.Operation.SINGLE
+          ? output.ontologyOutput().singleCheckpoint() : output.ontologyOutput().catalogCheckpoint();
+      if (!prior.checkpoint().equals(expected)) throw invalid();
+      priors.put(prior, saved); members.put(prior, new java.util.TreeSet<>());
+    }
+    if (priors.keySet().stream().noneMatch(prior -> firstRef.equals(prior.checkpoint())))
+      throw new OntologyInputFailure("NATIVE_DELTA_FIRST_OWNER_DIFFERS");
+    for (String ref : closure) if (!targets.contains(ref)) {
+      boolean local = "LOCAL".equals(tasks.get(ref).path("kind").asText());
+      OntologyRunInputs.PrerequisiteRun owner = null;
+      for (var entry : priors.entrySet()) {
+        var priorInputs = entry.getValue().request().ontologyInputs();
+        boolean priorLocal = priorInputs.operation() == OntologyRunInputs.Operation.SINGLE;
+        if (local != priorLocal || !priorInputs.selectedTaskRefs().contains(ref)
+            || priorInputs.scopeSelection().readingKind() != null
+                && !priorInputs.scopeSelection().readingKind().name().equals(tasks.get(ref).path("kind").asText())) continue;
+        if (owner != null) throw new OntologyInputFailure("NATIVE_DELTA_DEPENDENCY_OWNER_AMBIGUOUS");
+        owner = entry.getKey();
+      }
+      if (owner == null || local && !firstRef.equals(owner.checkpoint()))
+        throw new OntologyInputFailure("NATIVE_DELTA_DEPENDENCY_OWNER_MISSING");
+      members.get(owner).add(ref);
+    }
+    var selections = new ArrayList<org.sourceanalysis.app.analysis.knowledge.OntologySelectedCanonicalOutcomeReader.VerifiedSelection>();
+    for (var entry : members.entrySet()) if (!entry.getValue().isEmpty()) {
+      var prior = entry.getKey(); var priorInputs = priors.get(prior).request().ontologyInputs();
+      List<String> selected = List.copyOf(entry.getValue());
+      for (int offset = 0; offset < selected.size(); offset += 32) {
+        var selection = org.sourceanalysis.app.analysis.knowledge.OntologySelectedCanonicalOutcomeReader.openWithFailedDispositions(
+            modules, prior.checkpoint(), Set.copyOf(selected.subList(offset, Math.min(selected.size(), offset + 32))),
+            sourceKey, priorInputs.scopeSelection().receiptSha256());
+        ObjectNode context = object(selection.header(), "context");
+        if (!prior.useManifestSha256().equals(text(context, "manifestSha256"))
+            || !prior.outcomeTaskRefsSha256().equals(sha256(CANONICAL.encodeCanonical(array(context, "selectedTaskRefs")).copyToByteArray())))
+          throw new OntologyInputFailure("NATIVE_DELTA_PREREQUISITE_STAGE_DIFFERS");
+        selections.add(selection);
+      }
+    }
+    selections.add(joint);
+    var handoff = org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.authenticateIssueGuidedDelta(
+        selections, graph, jointRef, targets, jointRequest.selectedSourceBasis(), refinementSourceReader(stores),
+        configuration.journalDirectory(), org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.usesBusinessUseContexts(
+            plan.document().path("nativeReadingRepresentation").asText()));
+    for (String ref : plan.selectedNativeRecordRefs()) {
+      JsonNode selected = null;
+      for (JsonNode row : handoff.directory().path("records")) if (ref.equals(row.path("recordRef").asText())) selected = row;
+      if (selected == null || !targets.contains(selected.at("/nativeRef/taskRef").asText()))
+        throw new OntologyInputFailure("NATIVE_DELTA_PRIMARY_NOT_IN_JOINT_STAGE");
+    }
+    return handoff;
+  }
+
+  private record NativeCurrentFrame(AnalysisRunId run,PersistedAnalysisRunRequest request,AnalysisRunOutput output,
+      FrozenConfiguration frozen,SeparatedBusinessPlan plan,ObjectNode execution,ObjectNode report) {}
+  private record OpenedNativeCurrentSource(NativeReviewScopePreparation prepared,
+      org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews verified,
+      OntologyArtifactReader reader,OntologyArtifactReader.VerifiedCatalogRead catalog,NativeCurrentFrame frame) {}
+
+  private static void verifyCumulativeSourceRequest(OpenedStores stores, SeparatedBusinessPlan plan, ObjectNode execution) {
+    var source = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), plan.inputSourceRun());
+    if (!referenceNode(new ArtifactReference(source.analysisRun().analysisRunRequestReference().analysisRunRequestId(),
+        source.analysisRun().analysisRunRequestReference().sha256())).equals(object(execution, "sourceRequestReference"))) throw invalid();
+  }
+
+  private static org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedCumulativeNative
+      prepareCumulativeNative(Configuration configuration, OpenedStores stores, SeparatedBusinessPlan plan,
+          ObjectNode expectedBinding) throws IOException {
+    if (!plan.cumulativeNative()) throw invalid();
+    AnalysisRunId sourceRun = plan.inputSourceRun();
+    var sourceRequest = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), sourceRun);
+    FrozenConfiguration sourceFrozen = stores.reopenFrozen(configuration,
+        sourceRequest.request().ontologyInputs().modelExecutionConfigurationRef());
+    if (sourceFrozen.kind() != FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW) throw invalid();
+    ObjectNode sourceExecution = object(sourceFrozen.document(), "refinementExecution");
+    var sourcePlan = SeparatedBusinessPlan.parse(null, CANONICAL.encodeCanonical(object(sourceExecution, "plan")).copyToByteArray());
+    if (!sourcePlan.nativeSourceSelectionDelta() || sourcePlan.cumulativeNative()
+        || !sourcePlan.selectedNativeRecordRefs().equals(plan.selectedNativeRecordRefs())
+        || !sourcePlan.document().path("firstReadingCheckpoint").equals(plan.document().path("firstReadingCheckpoint"))
+        || !sourcePlan.document().path("jointReadingCheckpoint").equals(plan.document().path("jointReadingCheckpoint"))) throw invalid();
+    var source = reopenNativeCurrentSource(configuration, stores, sourceRun, sourcePlan);
+    AnalysisRunId businessRun = AnalysisRunId.parse(text(plan.document(), "cumulativeBusinessParentRun"));
+    var businessRequest = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), businessRun);
+    var businessOutput = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), businessRun)
+        .orElseThrow(OntologyConfiguredRuntime::invalid);
+    var reader = configuredArtifactReader(configuration, stores, businessRun, BusinessOutputArtifactKey.ONTOLOGY_CATALOG);
+    if (!(reader instanceof OntologyArtifactReader businessReader)) throw invalid();
+    var businessCatalog = businessReader.readVerifiedCatalog(businessRun, businessOutput, 32 * 1048576);
+    var verified = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openCumulativeNative(
+        source.verified(), source.reader(), source.catalog(), sourceRun, source.frame().output(),
+        source.frame().request().request().ontologyInputs().modelExecutionConfigurationRef(),
+        businessReader, businessCatalog, businessRun, businessOutput,
+        businessRequest.request().ontologyInputs().modelExecutionConfigurationRef(), plan.selectedNativeRecordRefs());
+    if (expectedBinding != null && !sameCanonical(expectedBinding, verified.binding()))
+      throw new OntologyInputFailure("ONTOLOGY_CUMULATIVE_NATIVE_PREPARATION_DRIFT");
+    return verified;
+  }
+
+  /** Parent metadata is collected first; one authenticated first-layer handoff is replayed forwards. */
+  private static NativeReviewScopePreparation prepareCurrentNativeReviewScope(Configuration configuration,
+      OpenedStores stores,SeparatedBusinessPlan plan,ObjectNode frozenProvider,boolean mayBindCampaign)throws IOException {
+    var parent=reopenNativeCurrentSource(configuration,stores,plan.currentNativeReviewRun(),plan);
+    ObjectNode provider=frozenProvider==null?providerExecutionIdentity(configuration,true,"fast".equals(nativeServiceTier(plan.document()))).identity():frozenProvider;
+    return currentNativePreparation(configuration,stores,plan,provider,parent.prepared(),parent.verified(),parent.reader(),parent.catalog(),parent.frame(),mayBindCampaign);
+  }
+
+  private static OpenedNativeCurrentSource reopenNativeCurrentSource(Configuration configuration,
+      OpenedStores stores,AnalysisRunId sourceRun,SeparatedBusinessPlan plan)throws IOException {
+    List<NativeCurrentFrame> frames=new ArrayList<>();Set<AnalysisRunId> seen=new java.util.HashSet<>();
+    AnalysisRunId next=sourceRun;SeparatedBusinessPlan childPlan=plan;
+    while(next!=null) {
+      if(!seen.add(next)||frames.size()>=64)throw new OntologyInputFailure("ONTOLOGY_NATIVE_CURRENT_PARENT_CYCLE_OR_DEPTH");
+      var request=RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(),next);
+      var output=RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(),next).orElseThrow(OntologyConfiguredRuntime::invalid);
+      if(!Set.of(org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FINISHED,org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED)
+          .contains(request.analysisRun().lifecycleState()) || request.request().requestKind()!=AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
+          || output.ontologyOutput()==null || output.ontologyOutput().catalogCheckpoint()==null)throw invalid();
+      FrozenConfiguration frozen=stores.reopenFrozen(configuration,request.request().ontologyInputs().modelExecutionConfigurationRef());
+      if(frozen.kind()!=FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW)throw invalid();
+      ObjectNode execution=object(frozen.document(),"refinementExecution");
+      var sourcePlan=SeparatedBusinessPlan.parse(null,CANONICAL.encodeCanonical(object(execution,"plan")).copyToByteArray());
+      if(!sourcePlan.issueGuidedNative() || sourcePlan.nativeContinuation() || sourcePlan.savedNativeReviewRun()!=null && !completedCurrentMemberPlan(sourcePlan)
+          || !sameCanonical(object(sourcePlan.document(),"firstReadingCheckpoint"),object(plan.document(),"firstReadingCheckpoint"))
+          || !sameCanonical(object(sourcePlan.document(),"jointReadingCheckpoint"),object(plan.document(),"jointReadingCheckpoint"))
+          || !existingClaimPlan(childPlan.document()) && !nativeCurrentSelectionCompatible(sourcePlan.selectedNativeRecordRefs(),childPlan.selectedNativeRecordRefs(),childPlan.document().path("nativeReadingRepresentation").asText(),
+              additionalNativeMembers(childPlan,next,request.request().selectedSourceBasis(),sourcePlan.selectedNativeRecordRefs())))
+        throw new OntologyInputFailure("ONTOLOGY_NATIVE_CURRENT_PARENT_SCOPE_DIFFERS");
+      var journal=new PrivateModelJobResultStore(configuration.journalDirectory(),next,"ontology-refinement");
+      ObjectNode report=journal.readActivityReadingPlan("native-review-execution").orElseThrow(OntologyConfiguredRuntime::invalid);
+      if(report.path("unknownStarts").asInt(-1)!=0)throw new OntologyInputFailure("ONTOLOGY_NATIVE_CURRENT_PARENT_TERMINAL_UNKNOWN");
+      frames.add(new NativeCurrentFrame(next,request,output,frozen,sourcePlan,execution,report));
+      childPlan=sourcePlan;next=sourcePlan.currentNativeReviewRun();
+    }
+    java.util.Collections.reverse(frames);
+    NativeReviewScopePreparation prepared=null;
+    org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews verified=null;
+    OntologyArtifactReader parentReader=null;OntologyArtifactReader.VerifiedCatalogRead parentCatalog=null;
+    NativeCurrentFrame parentFrame=null;
+    for(NativeCurrentFrame frame:frames) {
+      prepared=prepared==null?regenerateNativeReview(configuration,stores,frame.plan(),frame.execution())
+          :currentNativePreparation(configuration,stores,frame.plan(),object(frame.execution(),"providerIdentity"),prepared,verified,parentReader,parentCatalog,parentFrame);
+      if(!sameCanonical(prepared.binding(),object(frame.execution(),"nativePreparation")))throw new OntologyInputFailure("ONTOLOGY_NATIVE_CURRENT_PARENT_PREPARATION_DRIFT");
+      var journal=new PrivateModelJobResultStore(configuration.journalDirectory(),frame.run(),"ontology-refinement");
+      var shared=reopenNativeBudget(journal,prepared.budget());
+      verified=frame.plan().savedNativeReviewRun()!=null?openSavedNativeReview(configuration,stores,frame.plan(),prepared).verified()
+          :openPreparedNativeReviews(configuration, prepared,stores,frame.plan(),journal,frame.run(),shared,
+              positiveInt(object(frame.plan().document(),"readingBudget"),"maxNewStarts"),frame.report());
+      ObjectNode normalized=object(frame.frozen().document(),"normalizedConfig");
+      var sourceRegistry=loadRegistry(realRegularFile(Path.of(text(object(normalized,"policies"),"output")),false));
+      var sourceStores=stores.withOutputRegistry(sourceRegistry);
+      var checked=verified;
+      parentReader=OntologyArtifactReader.forNativeFirstReadingReviews(sourceStores.outputModules(),sourceStores.evidenceSteps(),()->checked,
+          frame.request().request().ontologyInputs().modelExecutionConfigurationRef());
+      parentCatalog=parentReader.readVerifiedCatalog(frame.run(),frame.output(),32*1048576);
+      parentFrame=frame;
+    }
+    if(prepared==null || verified==null || parentFrame==null)throw invalid();
+    return new OpenedNativeCurrentSource(prepared,verified,parentReader,parentCatalog,parentFrame);
+  }
+
+  /** Metadata is walked backwards; native and retained authorities are consumed once going forwards. */
+  private static NativeReviewScopePreparation prepareNativeContinuationScope(Configuration configuration,
+      OpenedStores stores,SeparatedBusinessPlan plan,ObjectNode frozenProvider)throws IOException {
+    List<NativeCurrentFrame> frames=new ArrayList<>();Set<AnalysisRunId> seen=new java.util.HashSet<>();
+    AnalysisRunId next=plan.currentNativeReviewRun();NativeCurrentFrame savedFrame=null;
+    while(next!=null) {
+      if(!seen.add(next)||seen.size()>64)throw new OntologyInputFailure("ONTOLOGY_NATIVE_CURRENT_PARENT_CYCLE_OR_DEPTH");
+      var request=RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(),next);
+      var output=RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(),next).orElseThrow(OntologyConfiguredRuntime::invalid);
+      if(!nativeParentLifecycleAllowed(true,request.analysisRun().lifecycleState())
+          || request.request().requestKind()!=AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
+          || output.ontologyOutput()==null || output.ontologyOutput().catalogCheckpoint()==null
+          || !request.request().selectedSourceBasis().equals(output.selectedSourceBasis()))throw invalid();
+      FrozenConfiguration frozen=stores.reopenFrozen(configuration,request.request().ontologyInputs().modelExecutionConfigurationRef());
+      ObjectNode execution=object(frozen.document(),"refinementExecution");
+      var sourcePlan=SeparatedBusinessPlan.parse(null,CANONICAL.encodeCanonical(object(execution,"plan")).copyToByteArray());
+      var frame=new NativeCurrentFrame(next,request,output,frozen,sourcePlan,execution,null);
+      if(frozen.kind()==FrozenConfigurationKind.SAVED_REFERENCE_CORE && sourcePlan.savedReferenceCore()) {savedFrame=frame;break;}
+      if(frozen.kind()!=FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW || !sourcePlan.nativeContinuation()
+          || !sourcePlan.selectedNativeRecordRefs().equals(plan.selectedNativeRecordRefs())
+          || !sourcePlan.document().path("firstReadingCheckpoint").equals(plan.document().path("firstReadingCheckpoint"))
+          || !sourcePlan.document().path("jointReadingCheckpoint").equals(plan.document().path("jointReadingCheckpoint")))
+        throw new OntologyInputFailure("ONTOLOGY_NATIVE_CONTINUATION_PARENT_DIFFERS");
+      frames.add(frame);next=sourcePlan.currentNativeReviewRun();
+    }
+    if(savedFrame==null)throw new OntologyInputFailure("ONTOLOGY_NATIVE_CONTINUATION_SAVED_CORE_REQUIRED");
+    var base=reopenNativeCurrentSource(configuration,stores,savedFrame.plan().baseViewCheckpoint().address().runId(),plan);
+    if(!base.frame().output().ontologyOutput().catalogCheckpoint().equals(savedFrame.plan().baseViewCheckpoint())
+        || !base.frame().plan().selectedNativeRecordRefs().equals(plan.selectedNativeRecordRefs()))throw invalid();
+    OpenedStores savedStores=stores.withOutputRegistry(frozenOutputRegistry(savedFrame.frozen()));
+    var saved=prepareSavedReferenceCore(configuration,savedStores,savedFrame.plan(),base.reader());
+    if(!sameCanonical(saved.binding(),object(savedFrame.execution(),"savedReferenceCoreBinding")))throw invalid();
+    var savedAuthority=saved;
+    var reader=OntologyArtifactReader.forSavedReferenceCore(savedStores.outputModules(),savedStores.evidenceSteps(),()->savedAuthority,
+        savedFrame.request().request().ontologyInputs().modelExecutionConfigurationRef());
+    var catalog=reader.readVerifiedCatalog(savedFrame.run(),savedFrame.output(),32*1048576);
+    var carrier=org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openNativeContinuation(base.verified(),saved,
+        reader,catalog,savedFrame.run(),savedFrame.output(),savedFrame.request().request().ontologyInputs().modelExecutionConfigurationRef(),catalog.reference().sha256().value());
+    NativeReviewScopePreparation prepared=base.prepared();base=null;
+    java.util.Collections.reverse(frames);
+    for(NativeCurrentFrame frame:frames) {
+      prepared=currentNativeContinuationPreparation(configuration,frame.plan(),object(frame.execution(),"providerIdentity"),prepared,carrier);
+      if(!sameCanonical(prepared.binding(),object(frame.execution(),"nativePreparation")))
+        throw new OntologyInputFailure("ONTOLOGY_NATIVE_CURRENT_PARENT_PREPARATION_DRIFT");
+      var result=adoptNativeSavedMethodPairs(configuration,frame.plan(),prepared,frame.run(),
+          frame.request().request().ontologyInputs().modelExecutionConfigurationRef());
+      requireNativeSavedMethodReceipt(configuration,frame.run(),nativeSavedMethodSummary(frame.plan(),result),false);
+      var resultAuthority=result;
+      OpenedStores sourceStores=stores.withOutputRegistry(frozenOutputRegistry(frame.frozen()));
+      reader=OntologyArtifactReader.forNativeContinuation(sourceStores.outputModules(),sourceStores.evidenceSteps(),()->resultAuthority,
+          frame.request().request().ontologyInputs().modelExecutionConfigurationRef());
+      catalog=reader.readVerifiedCatalog(frame.run(),frame.output(),32*1048576);
+      carrier=org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openNativeContinuation(result.nativeComponent(),result,
+          reader,catalog,frame.run(),frame.output(),frame.request().request().ontologyInputs().modelExecutionConfigurationRef(),catalog.reference().sha256().value());
+    }
+    ObjectNode provider=frozenProvider==null?prepared.provider():frozenProvider;
+    return currentNativeContinuationPreparation(configuration,plan,provider,prepared,carrier);
+  }
+
+  private static NativeReviewScopePreparation currentNativeContinuationPreparation(Configuration configuration,SeparatedBusinessPlan plan,
+      ObjectNode provider,NativeReviewScopePreparation parent,
+      org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeContinuation carrier)throws IOException {
+    if(!plan.nativeContinuation() || carrier==null || !plan.currentNativeReviewRun().value().equals(carrier.sourceProof().path("sourceRun").asText()))throw invalid();
+    validateExecutionBinding(provider);
+    requireNativeSavedOnlyModelIdentity(provider,parent.provider());
+    var current=carrier.currentCorrections(parent.goals(),text(plan.document(),"nativeRepairRepresentation"),false,
+        text(plan.document(),"nativeReadingRepresentation"));
+    if(plan.document().has("nativeDeclaredRepairQuestions")) {
+      ObjectNode declaration=currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(plan.document(),"nativeDeclaredRepairQuestions"))));
+      requireFields(declaration,Set.of("schemaVersion","sourceRun","sourceCatalogSha256","sourceBasisKey","questions"));
+      List<String> targets=new ArrayList<>();for(JsonNode question:array(declaration,"questions")) {if(!(question instanceof ObjectNode row))throw invalid();targets.add(text(row,"recordRef"));}
+      if(targets.isEmpty() || targets.size()!=new java.util.HashSet<>(targets).size()
+          || !new java.util.HashSet<>(targets).equals(new java.util.HashSet<>(strictSortedStrings(array(plan.document(),"currentRecordTargets")))))throw invalid();
+      ObjectNode scopes=org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.selectExactMemberReviewScopes(
+          org.sourceanalysis.app.analysis.knowledge.OntologySecondReadingScopePlanner.plan(parent.handoff(),parent.graph(),
+              plan.document().has("primaryReviewRole")?text(plan.document(),"primaryReviewRole"):null),targets);
+      ArrayNode goals=org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.prepareIssueGuidedNativeReviewGoals(
+          parent.handoff(),scopes,nativeModelIdentity(provider),text(plan.document(),"nativeReadingRepresentation"));
+      for(JsonNode goal:goals)object((ObjectNode)goal,"sourceMap").put("nativeProgramCitationSelection",text(plan.document(),"nativeProgramCitationSelection"));
+      current=current.withDeclaredCurrentRepairQuestions(scopes,goals,declaration);
+    }
+    current=current.withExpressionRepairContract(text(plan.document(),"nativeExpressionRepairContract"));
+    if(plan.document().has("nativeContextSourceProjection"))current=current.withIncludedTaskSourceProjection();
+    current=withDeclaredNativeEndpointContext(current,plan.document());
+    current=current.validateCurrentRecords(text(plan.document(),"currentRecordValidation"));
+    ObjectNode selection=readNativeSavedMethodDeclaration(plan);
+    ObjectNode binding=currentNativePreparationBinding(parent.binding());
+    binding.put("goalsSha256",sha256(CANONICAL.encodeCanonical(current.preparedGoals()).copyToByteArray()))
+        .put("scopesSha256",sha256(CANONICAL.encodeCanonical(current.preparedScopes()).copyToByteArray()))
+        .put("scopeCount",current.preparedGoals().size())
+        .put("nativeContinuationBindingSha256",sha256(CANONICAL.encodeCanonical(carrier.binding()).copyToByteArray()))
+        .put("nativeSavedMethodPairsSha256",sha256(CANONICAL.encodeCanonical(selection).copyToByteArray()));
+    binding.set("priorNativeReview",current.sourceProof());binding.set("budget",parent.budget().deepCopy());
+    return new NativeReviewScopePreparation(parent.handoff(),parent.graph(),current.preparedScopes(),current.preparedGoals(),provider.deepCopy(),
+        parent.budget().deepCopy(),binding,parent.issueFocus(),parent.issueFocusSha256(),current,carrier,null);
+  }
+
+  /** Resolve only frozen local declarations; captures remain owned by the configured journal. */
+  private static ObjectNode readNativeSavedMethodDeclaration(SeparatedBusinessPlan plan)throws IOException {
+    ObjectNode declaration=currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(plan.document(),"nativeSavedMethodPairs"))));
+    requireFields(declaration,Set.of("schemaVersion","targets"));
+    String schema=text(declaration,"schemaVersion");boolean relationSets="ontology-saved-native-relation-set-pairs".equals(schema);
+    if(!Set.of("ontology-saved-native-method-pairs","ontology-saved-native-relation-set-pairs").contains(schema)
+        || array(declaration,"targets").isEmpty())throw invalid();
+    AnalysisRunId owner=null;Set<String> targets=new java.util.HashSet<>();
+    for(JsonNode value:declaration.path("targets")) {
+      if(!(value instanceof ObjectNode target))throw invalid();
+      requireFields(target,relationSets?Set.of("recordRef","stableIdentity","sourceRun","sourceGoal","expectedCurrentSha256","correct","check")
+          :Set.of("recordRef","stableIdentity","sourceRun","sourceGoal","sourceReport","sourceBudget","expectedCurrentSha256","correct","check"));
+      AnalysisRunId selected=AnalysisRunId.parse(text(target,"sourceRun"));
+      if(owner!=null && !owner.equals(selected) || !targets.add(text(target,"recordRef")))throw invalid();owner=selected;
+      requireHash(text(target,"stableIdentity"));requireHash(text(target,"expectedCurrentSha256"));
+      for(String file:relationSets?List.of("sourceGoal"):List.of("sourceGoal","sourceReport"))currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(target,file))));
+      if(!relationSets)validateNativeSavedMethodBudget(object(target,"sourceBudget"));
+      for(String role:List.of("correct","check")) {
+        ObjectNode capture=object(target,role);Set<String> fields=new java.util.HashSet<>(Set.of("taskRef","inputFingerprint","outcomeSha256","rawSha256","responseSha256"));
+        if(relationSets) {fields.add("sourceBudget");if("check".equals(role))fields.add("sourceRun");}
+        requireFields(capture,fields);
+        text(capture,"taskRef");for(String field:List.of("inputFingerprint","outcomeSha256","rawSha256","responseSha256"))requireHash(text(capture,field));
+        if(relationSets) {
+          validateNativeSavedMethodBudget(object(capture,"sourceBudget"));
+          if("check".equals(role))AnalysisRunId.parse(text(capture,"sourceRun"));
+        }
+      }
+    }
+    if(plan.document().has("currentRecordTargets")
+        && !targets.equals(new java.util.HashSet<>(strictSortedStrings(array(plan.document(),"currentRecordTargets")))))throw invalid();
+    return declaration;
+  }
+
+  private static void validateNativeSavedMethodBudget(ObjectNode budget) {
+    requireFields(budget,Set.of("cohortId","sourceBasisSha256","entryIds","maxStarts","maxConcurrency"));
+    requireHash(text(budget,"cohortId"));requireHash(text(budget,"sourceBasisSha256"));strictSortedStrings(array(budget,"entryIds"));
+    positiveInt(budget,"maxStarts");positiveInt(budget,"maxConcurrency");
+  }
+
+  private static org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeContinuation adoptNativeSavedMethodPairs(
+      Configuration configuration,SeparatedBusinessPlan plan,NativeReviewScopePreparation prepared,AnalysisRunId publicationRun,ArtifactReference input)throws IOException {
+    if(!plan.nativeContinuation() || prepared.carrier()==null || prepared.currentContext()==null)throw invalid();
+    ObjectNode declaration=readNativeSavedMethodDeclaration(plan);
+    if(!sha256(CANONICAL.encodeCanonical(declaration).copyToByteArray()).equals(prepared.binding().path("nativeSavedMethodPairsSha256").asText()))throw invalid();
+    AnalysisRunId sourceRun=AnalysisRunId.parse(declaration.at("/targets/0/sourceRun").asText());
+    var sourceJournal=new PrivateModelJobResultStore(configuration.journalDirectory(),sourceRun,"ontology-refinement");
+    var history=reopenNativeBudget(sourceJournal,prepared.budget());
+    var next=prepared.currentContext().adoptSavedRepairMethodPairs(declaration,sourceJournal,history,publicationRun,input);
+    return prepared.carrier().withNativeResult(next);
+  }
+
+  private static ObjectNode nativeSavedMethodSummary(SeparatedBusinessPlan plan,
+      org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeContinuation result) {
+    ObjectNode binding=result.nativeComponent().binding();
+    ObjectNode report=JsonNodeFactory.instance.objectNode().put("schemaVersion","ontology-native-saved-method-publication")
+        .put("planSha256",plan.sha256()).put("modelStarts",0).put("newModelStarts",0).put("startAttempts",0).put("unknownStarts",0)
+        .put("inheritedModelStarts",binding.path("inheritedModelStarts").asInt())
+        .put("nativeBindingSha256",sha256(CANONICAL.encodeCanonical(binding).copyToByteArray()));
+    for(String field:List.of("tasks","sessions","supplements","dispositions"))report.putArray(field);
+    report.set("nativeSavedMethodPairs",binding.path("nativeSavedMethodPairs").deepCopy());return report;
+  }
+
+  private static void requireNativeSavedMethodReceipt(Configuration configuration,AnalysisRunId run,ObjectNode expected,boolean mayWrite) {
+    var journal=new PrivateModelJobResultStore(configuration.journalDirectory(),run,"ontology-refinement");
+    var actual=journal.readActivityReadingPlan("native-review-execution");
+    if(actual.isPresent()) {if(!sameCanonical(actual.get(),expected))throw invalid();}
+    else if(mayWrite)journal.writeDecision("native-review-execution",expected);
+    else throw new OntologyInputFailure("ONTOLOGY_NATIVE_SAVED_METHOD_RECEIPT_MISSING");
+  }
+
+  private static boolean nativeCurrentSelectionCompatible(List<String> parent,List<String> selected,String representation) {
+    if(org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.usesBusinessUseContexts(representation) && selected.isEmpty())return false;
+    if(parent.equals(selected))return true;
+    return org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.usesBusinessUseContexts(representation)
+        && !selected.isEmpty() && new java.util.HashSet<>(selected).size()==selected.size() && parent.containsAll(selected);
+  }
+
+  private static boolean nativeCurrentSelectionCompatible(List<String> parent,List<String> selected,String representation,List<String> additions) {
+    if(additions.isEmpty())return nativeCurrentSelectionCompatible(parent,selected,representation);
+    if(!org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.usesBusinessUseContexts(representation))return false;
+    Set<String> expected=new java.util.HashSet<>(parent),extra=new java.util.HashSet<>(additions),actual=new java.util.HashSet<>(selected);
+    if(extra.size()!=additions.size() || actual.size()!=selected.size() || extra.stream().anyMatch(parent::contains))return false;
+    expected.addAll(extra);return expected.equals(actual);
+  }
+
+  private static List<String> validateNativeMemberExtension(ObjectNode declaration,String parentRun,String sourceKey,
+      List<String> parent,List<String> selected,String representation) {
+    requireFields(declaration,Set.of("schemaVersion","baseParentRun","sourceBasisKey","author","authorizationRef","additionalRecordRefs"));
+    if(!"ontology-authorized-member-review-extension".equals(text(declaration,"schemaVersion"))
+        || !parentRun.equals(text(declaration,"baseParentRun")) || !sourceKey.equals(text(declaration,"sourceBasisKey"))
+        || text(declaration,"author").isBlank() || text(declaration,"authorizationRef").isBlank())throw invalid();
+    List<String> additions=strictSortedStrings(array(declaration,"additionalRecordRefs"));
+    if(additions.isEmpty() || !nativeCurrentSelectionCompatible(parent,selected,representation,additions))throw invalid();return additions;
+  }
+  private static List<String> additionalNativeMembers(SeparatedBusinessPlan plan,AnalysisRunId parentRun,
+      SelectedSourceBasis basis,List<String> parent)throws IOException {
+    if(!plan.document().has("additionalMemberReviews"))return List.of();
+    ObjectNode declaration=currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(plan.document(),"additionalMemberReviews"))));
+    return validateNativeMemberExtension(declaration,parentRun.value(),OntologyPublicationSupport.sourceKeyFor(basis),parent,
+        plan.selectedNativeRecordRefs(),plan.document().path("nativeReadingRepresentation").asText());
+  }
+
+  private static NativeReviewScopePreparation currentNativePreparation(Configuration configuration,OpenedStores stores,SeparatedBusinessPlan plan,
+      ObjectNode provider,NativeReviewScopePreparation parent,
+      org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews verified,
+      OntologyArtifactReader reader,OntologyArtifactReader.VerifiedCatalogRead published,NativeCurrentFrame frame) throws IOException {
+    return currentNativePreparation(configuration,stores,plan,provider,parent,verified,reader,published,frame,false);
+  }
+  private static NativeReviewScopePreparation currentNativePreparation(Configuration configuration,OpenedStores stores,SeparatedBusinessPlan plan,
+      ObjectNode provider,NativeReviewScopePreparation parent,
+      org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews verified,
+      OntologyArtifactReader reader,OntologyArtifactReader.VerifiedCatalogRead published,NativeCurrentFrame frame,boolean mayBindCampaign) throws IOException {
+    if(parent==null||verified==null||frame==null||!frame.run().equals(plan.currentNativeReviewRun()))throw invalid();
+    validateExecutionBinding(provider);
+    if(!nativeModelIdentity(provider).equals(nativeModelIdentity(parent.provider())))throw new OntologyInputFailure("ONTOLOGY_NATIVE_CURRENT_MODEL_DIFFERS");
+    boolean extend=plan.document().path("continueUnreviewedScopes").asBoolean();
+    List<String> currentTargets=plan.document().has("currentRecordTargets")?strictSortedStrings(array(plan.document(),"currentRecordTargets")):plan.selectedNativeRecordRefs();
+    org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.NativeCurrentCorrectionContext current;
+    boolean existingClaims = existingClaimPlan(plan.document());
+    if (existingClaims) {
+      ObjectNode menu = currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(plan.document(), "existingClaimQuestions"))));
+      Set<String> questionTargets = new java.util.TreeSet<>();
+      for (JsonNode question : array(menu, "questions")) for (JsonNode ref : question.path("targetRefs")) questionTargets.add(ref.asText());
+      if (!questionTargets.equals(new java.util.TreeSet<>(plan.selectedNativeRecordRefs()))) throw invalid();
+      current = verified.currentCorrections(parent.goals(), text(plan.document(), "nativeRepairRepresentation"), reader, published,
+          frame.run(), frame.output(), frame.request().request().ontologyInputs().modelExecutionConfigurationRef(), false);
+      ObjectNode savedMaterial = readExistingClaimMaterial(configuration, parent.handoff(), text(menu, "materialTaskRef"));
+      current = ordinaryIndependentReadingPlan(plan.document())
+          ? current.withReadingDrivenClaimReview(menu, savedMaterial, nativeModelIdentity(provider))
+          : programMaterialPlan(plan.document())
+          ? current.withProgramMaterialReview(menu, savedMaterial, nativeModelIdentity(provider))
+          : current.withExistingClaimReview(menu, savedMaterial, nativeModelIdentity(provider));
+    } else if(plan.document().has("additionalMemberReviews")) {
+      List<String> additions=additionalNativeMembers(plan,frame.run(),frame.request().request().selectedSourceBasis(),frame.plan().selectedNativeRecordRefs());
+      ObjectNode scopes=org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.mergeAdditionalMemberReviewScopes(parent.scopes(),
+          org.sourceanalysis.app.analysis.knowledge.OntologySecondReadingScopePlanner.plan(parent.handoff(),parent.graph(),
+              plan.document().has("primaryReviewRole")?text(plan.document(),"primaryReviewRole"):null),additions);
+      ArrayNode goals=org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.prepareIssueGuidedNativeReviewGoals(parent.handoff(),scopes,nativeModelIdentity(provider),plan.document().has("nativeReadingRepresentation")?text(plan.document(),"nativeReadingRepresentation"):null);
+      current=verified.reviewAdditionalCurrentMembers(parent.goals(),scopes,goals,plan.selectedNativeRecordRefs(),additions,currentTargets,
+          text(plan.document(),"nativeRepairRepresentation"),reader,published,frame.run(),frame.output(),
+          frame.request().request().ontologyInputs().modelExecutionConfigurationRef(),text(plan.document(),"nativeReadingRepresentation"));
+    } else if(plan.document().path("reviewCurrentRecords").asBoolean()) {
+      current=verified.reviewCurrentRecords(parent.goals(),text(plan.document(),"nativeRepairRepresentation"),reader,published,
+          frame.run(),frame.output(),frame.request().request().ontologyInputs().modelExecutionConfigurationRef(),
+          plan.document().path("repairMissingMeasureReferences").asBoolean(),text(plan.document(),"nativeReadingRepresentation"),
+          currentTargets,"READ_CHECK_ONLY".equals(plan.document().path("reviewPhase").asText()));
+    } else if(extend) {
+      ObjectNode scopes=org.sourceanalysis.app.analysis.knowledge.OntologySecondReadingScopePlanner.plan(parent.handoff(),parent.graph(),
+          plan.document().has("primaryReviewRole")?text(plan.document(),"primaryReviewRole"):null);
+      ArrayNode goals=org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.prepareIssueGuidedNativeReviewGoals(parent.handoff(),scopes,nativeModelIdentity(provider),plan.document().has("nativeReadingRepresentation")?text(plan.document(),"nativeReadingRepresentation"):null);
+      var journal=new PrivateModelJobResultStore(configuration.journalDirectory(),frame.run(),"ontology-refinement");
+      if(plan.savedNativeReadingsRun()!=null)verifySavedNativeReadingOwner(configuration,stores,plan);
+      current=verified.continueUnreviewedScopes(parent.goals(),scopes,goals,text(plan.document(),"nativeRepairRepresentation"),reader,published,
+          frame.run(),frame.output(),frame.request().request().ontologyInputs().modelExecutionConfigurationRef(),
+          plan.document().path("repairMissingMeasureReferences").asBoolean(),journal,reopenNativeBudget(journal,parent.budget()),plan.savedNativeReadingsRun(),"READ_CHECK_ONLY".equals(plan.document().path("reviewPhase").asText()),
+          plan.document().has("nativeReadingRepresentation")?text(plan.document(),"nativeReadingRepresentation"):null);
+    } else current=verified.currentCorrections(parent.goals(),text(plan.document(),"nativeRepairRepresentation"),reader,published,
+        frame.run(),frame.output(),frame.request().request().ontologyInputs().modelExecutionConfigurationRef(),
+        plan.document().path("repairMissingMeasureReferences").asBoolean(),
+        plan.document().has("nativeReadingRepresentation")?text(plan.document(),"nativeReadingRepresentation"):null);
+    if(plan.document().path("reviewCurrentRecords").asBoolean() && plan.savedNativeReadingsRun()!=null) {
+      verifySavedNativeReadingOwner(configuration,stores,plan);
+      var savedJournal=new PrivateModelJobResultStore(configuration.journalDirectory(),plan.savedNativeReadingsRun(),"ontology-refinement");
+      current=current.bindSavedCurrentReadings(savedJournal,plan.savedNativeReadingsRun(),reopenNativeBudget(savedJournal,parent.budget()));
+    }
+    if(!existingClaims && org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.usesBusinessUseContexts(plan.document().path("nativeReadingRepresentation").asText()))
+      current=current.restrictCorrectionTargets(currentTargets);
+    if(plan.document().has("nativeLocalCallStateRepairContract"))
+      current=current.withLocalCallStateRepairContract(text(plan.document(),"nativeLocalCallStateRepairContract"));
+    if(plan.document().has("nativeContextSourceProjection"))current=current.withIncludedTaskSourceProjection();
+    current=withDeclaredNativeEndpointContext(current,plan.document());
+    if(plan.document().has("currentRecordValidation"))current=current.validateCurrentRecords(text(plan.document(),"currentRecordValidation"));
+    if(!existingClaims && plan.document().has("nativeMemberReviewContract"))current=current.withMemberReviewContract(text(plan.document(),"nativeMemberReviewContract"));
+    if(plan.document().has("nativeSupplementalCorrectionAllowance")) {
+      ObjectNode allowance=currentCorrectionObject(readCurrentCorrectionFile(
+          SeparatedFileDeclaration.parse(object(plan.document(),"nativeSupplementalCorrectionAllowance"))));
+      Set<String> allowanceFields=new java.util.HashSet<>(Set.of("schemaVersion","authorization","mechanismGate","targets"));
+      if(allowance.has("revisionClosure")) {
+        allowanceFields.add("revisionClosure");
+        if(!"reviewed-structural-issue-closure".equals(text(allowance,"revisionClosure")))throw invalid();
+      }
+      requireFields(allowance,allowanceFields);
+      if(!"ontology-native-supplemental-correction-request".equals(text(allowance,"schemaVersion")))throw invalid();
+      var journal=new PrivateModelJobResultStore(configuration.journalDirectory(),frame.run(),"ontology-refinement");
+      current=current.bindSupplementalCorrections(
+          readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(allowance,"authorization"))),
+          readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(allowance,"mechanismGate"))),
+          array(allowance,"targets"),journal,reopenNativeBudget(journal,parent.budget()),
+          allowance.has("revisionClosure")?text(allowance,"revisionClosure"):null);
+    }
+    if(plan.document().has("nativeSavedCorrectionRechecks")) {
+      var journal=new PrivateModelJobResultStore(configuration.journalDirectory(),frame.run(),"ontology-refinement");
+      ObjectNode declaration=currentCorrectionObject(readCurrentCorrectionFile(
+          SeparatedFileDeclaration.parse(object(plan.document(),"nativeSavedCorrectionRechecks"))));
+      verifySavedCorrectionCheckOwners(configuration,stores,plan,declaration);
+      current=current.bindSavedCorrectionRechecks(declaration,journal,reopenNativeBudget(journal,parent.budget()),stores.store());
+    }
+    if(plan.document().has("nativeSavedMemberWholeReviews")) {
+      var journal=new PrivateModelJobResultStore(configuration.journalDirectory(),frame.run(),"ontology-refinement");
+      current=current.bindSavedMemberWholeReviews(currentCorrectionObject(readCurrentCorrectionFile(
+          SeparatedFileDeclaration.parse(object(plan.document(),"nativeSavedMemberWholeReviews")))),journal,reopenNativeBudget(journal,parent.budget()));
+    }
+    ObjectNode budget=parent.budget().deepCopy();int concurrency=positiveInt(object(plan.document(),"readingBudget"),"maxConcurrency");
+    if(plan.document().has("readingCampaign")) {
+      var journal=new PrivateModelJobResultStore(configuration.journalDirectory(),frame.run(),"ontology-refinement");
+      budget=currentNativeBudget(plan,parent.budget(),journal,mayBindCampaign,configuration.journalDirectory());
+      current=current.withDispatchBudget(journal,reopenNativeBudget(journal,parent.budget()),reopenNativeBudget(journal,budget));
+    }
+    ObjectNode binding=currentNativePreparationBinding(parent.binding());
+    if (programMaterialPlan(plan.document())) binding.put("promptResourceBundleSha256", resourceDigest(List.of(
+        "/prompts/evidence-ontology/program-owned-material-review/common.zh.txt", "/prompts/evidence-ontology/program-owned-material-review/read.zh.txt",
+        "/prompts/evidence-ontology/program-owned-material-review/check.zh.txt")).value());
+    else if (existingClaims) binding.put("promptResourceBundleSha256", resourceDigest(List.of(
+        "/prompts/evidence-ontology/existing-claim-review/common.zh.txt", "/prompts/evidence-ontology/existing-claim-review/read.zh.txt",
+        "/prompts/evidence-ontology/existing-claim-review/check.zh.txt", "/prompts/evidence-ontology/existing-claim-review/output.zh.txt")).value());
+    binding.put("goalsSha256",sha256(CANONICAL.encodeCanonical(current.preparedGoals()).copyToByteArray()));
+    binding.put("scopesSha256",sha256(CANONICAL.encodeCanonical(current.preparedScopes()).copyToByteArray()));
+    binding.put("scopeCount",current.preparedGoals().size());
+    binding.set("priorNativeReview",current.sourceProof());
+    if(concurrency>positiveInt(budget,"cohortMaxConcurrency"))throw invalid();budget.put("maxConcurrency",concurrency);binding.set("budget",budget);
+    return new NativeReviewScopePreparation(parent.handoff(),parent.graph(),current.preparedScopes(),current.preparedGoals(),provider.deepCopy(),budget,binding,
+        parent.issueFocus(),parent.issueFocusSha256(),current);
+  }
+
+  /** Current execution metadata is new; the complete parent remains bound by priorNativeReview. */
+  private static ObjectNode currentNativePreparationBinding(ObjectNode parent) {
+    ObjectNode binding = JsonNodeFactory.instance.objectNode();
+    for (String field : NATIVE_PREPARATION_SOURCE_FIELDS) {
+      if (!parent.has(field)) throw invalid();
+      binding.set(field, parent.path(field).deepCopy());
+    }
+    return binding;
+  }
+
+  private static boolean existingClaimPlan(JsonNode plan) {
+    return org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.EXISTING_CLAIM_CONTRACT.equals(plan.path("nativeMemberReviewContract").asText())
+        || ordinaryIndependentReadingPlan(plan) || programMaterialPlan(plan);
+  }
+
+  private static boolean ordinaryIndependentReadingPlan(JsonNode plan) {
+    return org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.READING_DRIVEN_CLAIM_CONTRACT
+        .equals(plan.path("nativeMemberReviewContract").asText()) || candidateReadingPlan(plan);
+  }
+
+  private static boolean sourceScopeIndependentReadingPlan(JsonNode plan) {
+    return org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.SOURCE_SCOPE_INDEPENDENT_READING_CONTRACT
+        .equals(plan.path("nativeMemberReviewContract").asText());
+  }
+
+  private static boolean candidateReadingPlan(JsonNode plan) {
+    return preciseReadingPlan(plan) || sourceScopeIndependentReadingPlan(plan);
+  }
+
+  private static boolean preciseReadingPlan(JsonNode plan) {
+    return org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.PRECISE_SECOND_READING_CONTRACT
+        .equals(plan.path("nativeMemberReviewContract").asText());
+  }
+
+  private static Set<String> preciseSourceTaskRefs(JsonNode plan,ObjectNode directory) {
+    Set<String> available=new java.util.TreeSet<>();for(JsonNode task:directory.path("tasks"))available.add(text((ObjectNode)task,"taskRef"));
+    if(!plan.has("selectedSourceTaskRefs"))return available;
+    Set<String> selected=new java.util.TreeSet<>();for(JsonNode ref:plan.path("selectedSourceTaskRefs"))
+      if(!ref.isTextual()||!available.contains(ref.asText())||!selected.add(ref.asText()))throw invalid();
+    if(selected.isEmpty())throw invalid();return selected;
+  }
+
+  private static boolean allReadingDrivenClaims(JsonNode plan) {
+    return ordinaryIndependentReadingPlan(plan) && (candidateReadingPlan(plan)
+        ? "ALL_SOURCE_SCOPES".equals(plan.path("ordinaryReviewScope").asText())
+        : "ALL_MODEL_RECORDS".equals(plan.path("ordinaryReviewScope").asText()));
+  }
+
+  private static String ordinaryInputRepresentation(JsonNode plan) {
+    return plan.has("ordinaryInputRepresentation") ? text((ObjectNode) plan, "ordinaryInputRepresentation") : null;
+  }
+
+  private static String selectedReviewGroupRef(ObjectNode plan) {
+    return plan.has("selectedReviewGroupRef") ? text(plan, "selectedReviewGroupRef") : null;
+  }
+
+  private static List<String> readingDrivenClaimResources(JsonNode plan, ArrayNode goals) {
+    List<String> resources = new ArrayList<>();
+    if (standaloneSourceScopePlan(plan)) return List.of(OntologyRefinementMaterial.SOURCE_SCOPE_STANDALONE_PROMPT);
+    if(sourceScopeIndependentReadingPlan(plan))return List.of("/prompts/evidence-ontology/source-scope-independent-reading/task-prefix.zh.txt");
+    if(preciseReadingPlan(plan))return List.of("/prompts/evidence-ontology/precise-second-reading/read.zh.txt");
+    resources.add("/prompts/evidence-ontology/reading-driven-records/review.zh.txt");
+    if (ordinaryInputRepresentation(plan) == null) return List.copyOf(resources);
+    boolean compact = false, sharedPrior = false;
+    for (JsonNode goal : goals) {
+      String rule = goal.at("/sourceMap/existingClaimAuthority/sourceProjectionRule").asText();
+      compact |= org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isScopedReadingProjection(rule);
+      sharedPrior |= org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_SHARED_PRIOR_READING_PROJECTION.equals(rule);
+    }
+    if (compact) resources.add("/prompts/evidence-ontology/compact-reading/common.zh.txt");
+    if (sharedPrior) resources.add("/prompts/evidence-ontology/shared-prior-reading/common.zh.txt");
+    return List.copyOf(resources);
+  }
+
+  private static boolean standaloneSourceScopePlan(JsonNode plan) {
+    return sourceScopeIndependentReadingPlan(plan)
+        && OntologyRefinementMaterial.SOURCE_SCOPE_STANDALONE_RECIPE.equals(plan.path("requestRecipe").asText());
+  }
+
+  private static List<String> allReadingDrivenRecordRefs(
+      org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedNativeHandoff handoff) {
+    Set<String> refs = new java.util.TreeSet<>();
+    for (JsonNode row : handoff.directory().path("records"))
+      if (!refs.add(text((ObjectNode) row, "recordRef"))) throw invalid();
+    return List.copyOf(refs);
+  }
+
+  private record ReadingDrivenMaterials(Map<String, ObjectNode> saved, Map<String, ObjectNode> restored) {}
+
+  /** Only current, actual record owners are expanded; no historical ancestor material is restored. */
+  private static ReadingDrivenMaterials readAllReadingDrivenMaterials(Configuration configuration, OpenedStores stores,
+      org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedNativeHandoff handoff) throws IOException {
+    return readAllReadingDrivenMaterials(configuration,stores,handoff,null);
+  }
+
+  private static ReadingDrivenMaterials readAllReadingDrivenMaterials(Configuration configuration, OpenedStores stores,
+      org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedNativeHandoff handoff,Set<String> sourceTasks) throws IOException {
+    ObjectNode directory = handoff.directory(), provenance = handoff.provenance();
+    Set<String> owners = new java.util.TreeSet<>();
+    if(sourceTasks!=null)owners.addAll(sourceTasks);
+    else for (JsonNode row : directory.path("records")) owners.add(text(object((ObjectNode) row, "nativeRef"), "taskRef"));
+    Map<String, ObjectNode> saved = new LinkedHashMap<>(), restored = new LinkedHashMap<>();
+    for (String task : owners) {
+      if (!provenance.path("taskAuthentication").path(task).path("readable").asBoolean()) continue;
+      saved.computeIfAbsent(task, ref -> readExistingClaimMaterial(configuration, directory, ref));
+      AnalysisRunId sourceRun = existingClaimMaterialOwner(directory, task);
+      var sourceRequest = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), sourceRun).request();
+      FrozenConfiguration frozen = stores.reopenFrozen(configuration, sourceRequest.ontologyInputs().modelExecutionConfigurationRef());
+      ObjectNode header = frozen.document();
+      if (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isReadingDrivenValidationPolicy(
+          header.at("/firstLayerRules/validationPolicy").asText())) throw invalid();
+      UseTaskManifest manifest = frozen.verifiedManifest() != null ? frozen.verifiedManifest()
+          : UseTaskManifest.reopen(object(object(header, "useExecution"), "useManifest"));
+      var snapshots = new ArrayList<org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.Snapshot>();
+      for (String dependency : manifest.task(task).dependencyTaskRefs()) {
+        ObjectNode outcome = saved.computeIfAbsent(dependency, ref -> readExistingClaimMaterial(configuration, directory, ref));
+        snapshots.add(org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome.fromJson(outcome)
+            .snapshot().orElseThrow(OntologyConfiguredRuntime::invalid));
+      }
+      ObjectNode capture = object(saved.get(task), "preparedSnapshot");
+      ObjectNode model = currentCorrectionObject(ImmutableBytes.copyOf(java.util.Base64.getDecoder()
+          .decode(text(object(capture, "request"), "untrustedInputBase64"))));
+      restored.put(task, org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.restoreReadingDrivenInput(
+          text(object(header, "modelEvidenceProjection"), "ruleVersion"), manifest, task, model,
+          object(capture, "sourceMap"), org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePrerequisites.of(snapshots)));
+    }
+    return new ReadingDrivenMaterials(Map.copyOf(saved), Map.copyOf(restored));
+  }
+
+  /** An empty model result is saved as such; it supplies no record for another reading. */
+  private static void requireReadingDrivenReviewRecords(JsonNode plan, ObjectNode directory) {
+    if (ordinaryIndependentReadingPlan(plan) && !candidateReadingPlan(plan) && directory.path("records").isEmpty())
+      throw new OntologyInputFailure("ONTOLOGY_READING_DRIVEN_NO_RECORDS_TO_REVIEW");
+  }
+
+  private static void requireReadingDrivenDispatch(ObjectNode frozen) {
+    JsonNode plan = frozen.at("/refinementExecution/plan");
+    boolean ordinaryFirst = !frozen.hasNonNull("refinementExecution")
+        && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isReadingDrivenValidationPolicy(
+            frozen.at("/firstLayerRules/validationPolicy").asText());
+    boolean ordinarySecond = ordinaryIndependentReadingPlan(plan) && !preciseReadingPlan(plan)
+        && "READ_CHECK_ONLY".equals(plan.path("reviewPhase").asText());
+    if (!ordinaryFirst && !ordinarySecond)
+      throw new OntologyInputFailure("LEGACY_READING_MODE_READ_ONLY");
+  }
+
+  private static boolean programMaterialPlan(JsonNode plan) {
+    return org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.PROGRAM_MATERIAL_CONTRACT.equals(plan.path("nativeMemberReviewContract").asText());
+  }
+
+  /** Read one exact native capture; the composition checks it against its authenticated handoff receipt. */
+  private static ObjectNode readExistingClaimMaterial(Configuration configuration,
+      org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.VerifiedNativeHandoff handoff, String task) {
+    return readExistingClaimMaterial(configuration, handoff.directory(), task);
+  }
+
+  private static ObjectNode readExistingClaimMaterial(Configuration configuration, ObjectNode directory, String task) {
+    AnalysisRunId owner = existingClaimMaterialOwner(directory, task);
+    JsonNode selected = null;
+    for (JsonNode row : directory.path("tasks")) if (task.equals(row.path("taskRef").asText())) selected = row;
+    JsonNode address = directory.path("sourceCheckpoints").path(selected.path("originCheckpointRef").asText()).path("checkpoint").path("address");
+    String phase = switch (address.path("analysisStepKey").asText()) {
+      case "FLOW_INTERPRETATION" -> "ontology-single-entry";
+      case "REPOSITORY_KNOWLEDGE" -> "ontology-entry-pair";
+      default -> throw invalid();
+    };
+    return new PrivateModelJobResultStore(configuration.journalDirectory(), owner, phase)
+        .readOntologyOutcome(sha256(task.getBytes(StandardCharsets.UTF_8))).orElseThrow(OntologyConfiguredRuntime::invalid);
+  }
+
+  private static AnalysisRunId existingClaimMaterialOwner(ObjectNode directory, String task) {
+    JsonNode selected = null;
+    for (JsonNode row : directory.path("tasks")) if (task.equals(row.path("taskRef").asText())) {
+      if (selected != null) throw invalid(); selected = row;
+    }
+    if (selected == null) throw new OntologyInputFailure("ONTOLOGY_EXISTING_CLAIM_MATERIAL_TASK_MISSING");
+    JsonNode address = directory.path("sourceCheckpoints").path(selected.path("originCheckpointRef").asText()).path("checkpoint").path("address");
+    return AnalysisRunId.parse(address.path("runId").isObject() ? address.at("/runId/value").asText() : address.path("runId").asText());
+  }
+
+  private static ObjectNode currentNativeBudget(SeparatedBusinessPlan plan,ObjectNode parent,PrivateModelJobResultStore journal,boolean mayBind) {
+    ObjectNode campaign=object(plan.document(),"readingCampaign");validateNativeCampaignDeclaration(campaign);
+    ObjectNode prior=object(campaign,"priorBudget"),grant=object(campaign,"authorization"),runLimit=object(plan.document(),"readingBudget");
+    if(!parent.path("cohortId").equals(prior.path("cohortId")) || !parent.path("sourceBasisSha256").equals(prior.path("sourceBasisSha256"))
+        || !parent.path("completeGeneratedEntryIds").equals(prior.path("entryIds")) || positiveInt(parent,"maxStarts")!=positiveInt(prior,"maxStarts")
+        || positiveInt(parent,"cohortMaxConcurrency")!=positiveInt(prior,"maxConcurrency") || positiveInt(runLimit,"maxNewStarts")>positiveInt(grant,"maxNewStarts"))
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_CAMPAIGN_PARENT_DIFFERS");
+    var historical=reopenNativeBudget(journal,parent);var child=mayBind?journal.bindAuthorizedReadingCampaign(historical,grant):journal.reopenAuthorizedReadingCampaign(historical,grant);
+    int concurrency=positiveInt(runLimit,"maxConcurrency");if(concurrency>child.maxConcurrency())throw invalid();
+    return parent.deepCopy().put("cohortId",child.cohortId()).put("maxStarts",child.maxStarts()).put("maxConcurrency",concurrency).put("cohortMaxConcurrency",child.maxConcurrency());
+  }
+
+  private static ObjectNode currentNativeBudget(SeparatedBusinessPlan plan, ObjectNode parent,
+      PrivateModelJobResultStore journal, boolean mayBind, Path journalRoot) {
+    if (!programMaterialPlan(plan.document())) return currentNativeBudget(plan, parent, journal, mayBind);
+    ObjectNode campaign = object(plan.document(), "readingCampaign");
+    validateNativeCampaignDeclaration(campaign);
+    ObjectNode priorDeclaration = object(campaign, "priorBudget"), grant = object(campaign, "authorization");
+    ObjectNode runLimit = object(plan.document(), "readingBudget");
+    if (positiveInt(runLimit, "maxNewStarts") > positiveInt(grant, "maxNewStarts"))
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_CAMPAIGN_PARENT_DIFFERS");
+    int concurrency = positiveInt(runLimit, "maxConcurrency");
+    if (concurrency > positiveInt(grant, "maxConcurrency")) throw invalid();
+    var history = reopenNativeBudget(journal, parent);
+    var prior = journal.reopenOntologyReadingBudget(text(priorDeclaration, "cohortId"),
+        text(priorDeclaration, "sourceBasisSha256"), strictSortedStrings(array(priorDeclaration, "entryIds")),
+        positiveInt(priorDeclaration, "maxStarts"), positiveInt(priorDeclaration, "maxConcurrency"));
+    journal.verifyOntologyReadingBudgetContinuation(history, prior);
+    if (mayBind) requireNativeCampaignChildDepth(journalRoot, prior.cohortId());
+    var child = mayBind ? journal.bindAuthorizedReadingCampaign(prior, grant)
+        : journal.reopenAuthorizedReadingCampaign(prior, grant);
+    journal.verifyOntologyReadingBudgetContinuation(history, child);
+    if (concurrency > child.maxConcurrency()) throw invalid();
+    return parent.deepCopy().put("cohortId", child.cohortId()).put("maxStarts", child.maxStarts())
+        .put("maxConcurrency", concurrency).put("cohortMaxConcurrency", child.maxConcurrency());
+  }
+
+  /** The Store accepts at most 64 ancestors including the child; inspect the already authenticated chain before binding. */
+  private static void requireNativeCampaignChildDepth(Path journalRoot, String priorCohort) {
+    try {
+      Path root = journalRoot.toRealPath().resolve("ontology-reading-budgets-v2");
+      if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)
+          || !root.equals(root.toRealPath())) throw invalid();
+      Set<String> seen = new java.util.HashSet<>();
+      String cohort = priorCohort;
+      while (true) {
+        requireHash(cohort);
+        if (!seen.add(cohort) || seen.size() >= 64)
+          throw new OntologyInputFailure("ONTOLOGY_READING_CAMPAIGN_ANCESTRY_INVALID");
+        Path directory = root.resolve(cohort);
+        if (Files.isSymbolicLink(directory) || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
+            || !directory.equals(directory.toRealPath())) throw invalid();
+        ObjectNode limits = readNativeCampaignDepthFile(directory.resolve("limits.json"));
+        String version = text(limits, "schemaVersion");
+        if ("ontology-reading-budget-limits-v2".equals(version)) return;
+        if (!"ontology-reading-authorized-campaign-limits".equals(version)) throw invalid();
+        cohort = text(readNativeCampaignDepthFile(directory.resolve("campaign-authorization.json")), "priorCohortId");
+      }
+    } catch (IOException | SecurityException failure) {
+      throw invalid();
+    }
+  }
+
+  private static ObjectNode readNativeCampaignDepthFile(Path file) throws IOException {
+    if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw invalid();
+    try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+      byte[] bytes = input.readNBytes(1_048_577);
+      if (bytes.length > 1_048_576) throw invalid();
+      return currentCorrectionObject(ImmutableBytes.copyOf(bytes));
+    }
   }
 
   /** Reopens the declared parent, handoff and same-snapshot source slices before freezing material. */
@@ -1505,9 +3740,10 @@ public final class OntologyConfiguredRuntime {
         if (liveEditableChange((ObjectNode) change, plan.scopedLiveV2())
             && corrections.add(change.path("recordRef").asText())) correctionRefs.add(change.path("recordRef").asText());
     }
+    var parent = baseReader.readVerifiedCatalog(baseRun, baseOutput, 32 * 1048576);
     var selection = OntologyArtifactReader.openLiveSecondLayerScope(baseReader, handoffReader, baseRun,
         baseOutput, plan.semanticHandoffCheckpoint(), text(plan.document(), "expectedBaseCatalogSha256"), refs, correctionRefs,
-        plan.scopedLiveV2() ? array(declaration, "scopes") : null, plan.scopedLiveV3() ? declaration : null);
+        plan.scopedLiveV2() ? array(declaration, "scopes") : null, plan.scopedLiveV3() ? declaration : null, parent);
     Set<String> paths = new LinkedHashSet<>();
     for (JsonNode unit : array(declaration, "sourceUnits")) paths.add(unit.path("relativePath").asText());
     var texts = refinementSourceReader(stores).reopen(new VerifiedSourceInventoryReference(
@@ -1519,7 +3755,7 @@ public final class OntologyConfiguredRuntime {
     ObjectNode runtime = object(provider, "runtimeIdentity");
     if (!"gpt-5.6-luna".equals(text(runtime, "model")) || !"low".equals(text(runtime, "reasoningEffort"))
         || !"fast".equals(text(provider, "serviceTier"))) throw invalid();
-    return new LiveScopePreparation(declaration, selection.selection(), sources, provider, selection.replacementWitnesses());
+    return new LiveScopePreparation(declaration, selection.selection(), sources, provider, selection.replacementWitnesses(), baseReader, parent);
   }
 
   /** Finds the already initialized first-layer cohort through frozen configuration ancestry. */
@@ -1530,28 +3766,61 @@ public final class OntologyConfiguredRuntime {
     for (int depth = 0; depth < 128; depth++) {
       if (!visited.add(ref.sha256().value())) throw invalid();
       FrozenConfiguration frozen = reopenFrozen(configuration, ref);
-      if (frozen.document().path("orchestration").path("budget").isObject()) {
+      ObjectNode metadata = frozenBudgetMetadata(frozen);
+      if (metadata.path("orchestration").path("budget").isObject()) {
         var cap = new OntologyRefinementInput.Budget("scoped-live", positiveInt(limit, "maxNewStarts"),
             positiveInt(limit, "maxConcurrency"), 0);
-        return scopedRefinementBudgetProof(configuration, frozen.document(), basis, baseRun, cap);
+        return scopedRefinementBudgetProof(configuration, metadata, basis, baseRun, cap);
       }
-      JsonNode savedScope = frozen.document().path("refinementExecution").path("verifiedScope");
+      JsonNode savedScope = metadata.path("refinementExecution").path("verifiedScope");
       if (savedScope.isObject() && savedScope.path("completeGeneratedEntryIds").isArray()
           && savedScope.path("cohortId").isTextual()) {
-        if (!sourceBasisNode(basis).equals(object(frozen.document(), "sourceBasis"))) throw invalid();
+        if (!sourceBasisNode(basis).equals(object(metadata, "sourceBasis"))) throw invalid();
         ObjectNode budget = (ObjectNode) savedScope;
         var cap = new OntologyRefinementInput.Budget("scoped-live", positiveInt(limit, "maxNewStarts"),
             positiveInt(limit, "maxConcurrency"), 0);
         return scopedRefinementBudgetProof(configuration, budget,
             strictSortedStrings(array(budget, "completeGeneratedEntryIds")),
-            text(object(object(frozen.document(), "normalizedConfig"), "paths"), "journalDirectory"),
+            text(object(object(metadata, "normalizedConfig"), "paths"), "journalDirectory"),
             basis, baseRun, cap);
       }
-      ObjectNode prior = object(object(frozen.document(), "refinementExecution"), "budgetSourceConfigurationRef");
+      ObjectNode prior = object(object(metadata, "refinementExecution"), "budgetSourceConfigurationRef");
       requireFields(prior, Set.of("artifactId", "sha256"));
       ref = new ArtifactReference(ArtifactId.parse(text(prior, "artifactId")), Sha256Digest.parse(text(prior, "sha256")));
     }
     throw invalid();
+  }
+
+  /** Detached budget ancestry fields from the already reopened, authenticated configuration. */
+  private static ObjectNode frozenBudgetMetadata(FrozenConfiguration frozen) {
+    ObjectNode source = frozen.document;
+    ObjectNode result = JsonNodeFactory.instance.objectNode();
+    copyBudgetPath(source, result, "schemaVersion");
+    copyBudgetPath(source, result, "sourceBasis");
+    copyBudgetPath(source, result, "orchestration", "budget");
+    copyBudgetPath(source, result, "orchestration", "scope", "receipt", "entryIds");
+    copyBudgetPath(source, result, "normalizedConfig", "paths", "journalDirectory");
+    for (String field : List.of("maxStarts", "maxConcurrency", "quotaScope", "cohortId",
+        "sourceBasisSha256", "completeGeneratedEntryIds", "cohortMaxConcurrency"))
+      copyBudgetPath(source, result, "refinementExecution", "verifiedScope", field);
+    copyBudgetPath(source, result, "refinementExecution", "budgetSourceConfigurationRef");
+    return result;
+  }
+
+  private static void copyBudgetPath(ObjectNode source, ObjectNode target, String... path) {
+    ObjectNode currentSource = source, currentTarget = target;
+    for (int index = 0; index < path.length; index++) {
+      JsonNode value = currentSource.get(path[index]);
+      if (value == null) return;
+      if (index == path.length - 1 || !(value instanceof ObjectNode child)) {
+        currentTarget.set(path[index], value.deepCopy());
+        return;
+      }
+      JsonNode existing = currentTarget.get(path[index]);
+      ObjectNode next = existing instanceof ObjectNode object ? object : currentTarget.putObject(path[index]);
+      currentSource = child;
+      currentTarget = next;
+    }
   }
 
   /** Builds model packets solely from the Reader selection and verified source-menu projection. */
@@ -1989,6 +4258,12 @@ public final class OntologyConfiguredRuntime {
   private static ObjectNode liveFrozenPreparation(Configuration configuration, OpenedStores stores,
       SeparatedBusinessPlan plan, PersistedAnalysisRunRequest base, ObjectNode frozenDeclaration,
       ObjectNode frozenProviderIdentity, ArrayNode frozenGoals) throws IOException {
+    return prepareLiveRead(configuration, stores, plan, base, frozenDeclaration, frozenProviderIdentity, frozenGoals).frozen();
+  }
+
+  private static LiveReadPreparation prepareLiveRead(Configuration configuration, OpenedStores stores,
+      SeparatedBusinessPlan plan, PersistedAnalysisRunRequest base, ObjectNode frozenDeclaration,
+      ObjectNode frozenProviderIdentity, ArrayNode frozenGoals) throws IOException {
     if (plan.scopedLiveV3()) {
       for (String[] contract : List.of(new String[]{"ADMISSION","admission"}, new String[]{"CATALOG","catalog"},
           new String[]{"COVERAGE","coverage"}, new String[]{"REFINEMENT","log"}, new String[]{"SOURCE_MAP","source-map"})) {
@@ -2103,7 +4378,7 @@ public final class OntologyConfiguredRuntime {
       ObjectNode account = budgetHistory.receipt().deepCopy(); account.set("trustedParent", trustedBudget); result.set("budgetAccounting", account);
     }
     ArrayNode scopeTasks = result.putArray("scopeTaskRefs"); duties.forEach(scopeTasks::add);
-    result.set("materialDigests", liveMaterialDigests(goals)); return result;
+    result.set("materialDigests", liveMaterialDigests(goals)); return new LiveReadPreparation(result, prepared.parentReader(), prepared.parent(), proof);
   }
 
   private static void saveScopedLiveControlFailure(PrivateModelJobResultStore control, AnalysisRunId runId,
@@ -2131,6 +4406,67 @@ public final class OntologyConfiguredRuntime {
         || !"SCOPED_LIVE_CONTROL_FAILURE".equals(text(failure, "reasonCode"))) throw invalid();
     summary.put("state", "CONTROL_FAILURE");
     summary.put("reasonCode", "SCOPED_LIVE_CONTROL_FAILURE");
+  }
+
+  private static void saveNativeReviewControlFailure(PrivateModelJobResultStore control, AnalysisRunId run,
+      String planSha256, String phase, RuntimeException failure) {
+    if (!control.isBoundTo(run,"ontology-native-review-control") || !planSha256.matches("[0-9a-f]{64}")
+        || !Set.of("INITIAL_READING_OR_PREPARATION","INITIAL_AUTHENTICATION_OR_TARGET_PREPARATION","CORRECTION","PUBLICATION","PHASE_RECEIPT_UNAVAILABLE").contains(phase)) throw invalid();
+    String code="NATIVE_REVIEW_CONTROL_FAILURE";
+    int depth=0;
+    for(Throwable cause=failure;cause!=null && depth++<16;cause=cause.getCause()) {
+      var match=java.util.regex.Pattern.compile("(?:REVIEWED_COMPOSITION_INVALID:)?((?:NATIVE_|ONTOLOGY_NATIVE_)[A-Z0-9_]{1,100})")
+          .matcher(String.valueOf(cause.getMessage()));
+      if(match.matches()) {code=match.group(1);break;}
+    }
+    var trace=new java.io.StringWriter();failure.printStackTrace(new PrintWriter(trace));String text=trace.toString();
+    if(text.length()>16384) text=text.substring(0,Character.isHighSurrogate(text.charAt(16383))?16383:16384);
+    ObjectNode receipt=JSON.createObjectNode().put("schemaVersion","ontology-native-review-control-failure")
+        .put("runId",run.value()).put("planSha256",planSha256).put("phase",phase).put("reasonCode",code).put("privateStackTrace",text);
+    String key="failure-"+sha256(CANONICAL.encodeCanonical(receipt).copyToByteArray());
+    if(control.readTerminalFailure(key).isEmpty()) control.writeTerminalFailure(key,receipt);
+    if(control.readTerminalFailure("control").isEmpty()) control.writeTerminalFailure("control",receipt);
+  }
+
+  private static String nativeReviewProgressJson(String base,ObjectNode complete,ObjectNode initial,ObjectNode failure) throws IOException {
+    String value=SourceAnalysisCliCommandResult.nativeReviewJson(base,complete==null?initial:complete);
+    ObjectNode result=(ObjectNode)JSON.readTree(value), current=object(result,"nativeSecondReading");
+    if(complete==null && initial!=null) current.put("state","INITIAL_RECORDED_CORRECTION_NOT_FINISHED");
+    if(failure!=null) {
+      if(complete==null) current.putObject("controlFailure").put("reasonCode",text(failure,"reasonCode"))
+          .put("phase",text(failure,"phase")).put("reference","ontology-native-review-control:"+sha256(CANONICAL.encodeCanonical(failure).copyToByteArray()));
+      else current.put("hasHistoricalControlFailure",true);
+    }
+    return new String(CANONICAL.encodeCanonical(result).copyToByteArray(),StandardCharsets.UTF_8);
+  }
+
+  private static String nativeReviewSummary(Configuration configuration, String command,
+      AnalysisRunRequest request, AnalysisRunReference run,
+      org.sourceanalysis.app.runtime.AnalysisRunOutput output, String planSha256) throws IOException {
+    FrozenConfiguration frozen = reopenFrozen(configuration, request.ontologyInputs().modelExecutionConfigurationRef());
+    if (frozen.kind() != FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW
+        || !planSha256.equals(text(object(frozen.document(), "refinementExecution"), "planSha256"))) throw invalid();
+    var journal = new PrivateModelJobResultStore(configuration.journalDirectory(), run.runId(), "ontology-refinement");
+    ObjectNode report = journal.readActivityReadingPlan("native-review-execution").orElse(null);
+    String summary = SourceAnalysisCliCommandResult.json(command, request, run, output);
+    if (output != null && output.ontologyOutput() != null && output.ontologyOutput().catalogCheckpoint() != null) {
+      boolean continued=NATIVE_CONTINUATION_CONFIGURATION.equals(frozen.document().path("schemaVersion").asText());
+      boolean candidates = candidateReadingPlan(frozen.document().at("/refinementExecution/plan"));
+      String producer = continued || org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_CONFIGURATION.equals(frozen.document().path("schemaVersion").asText())
+          ? org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER : org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.PRODUCER;
+      summary = SourceAnalysisCliCommandResult.withQueryableKeys(summary,
+          (continued || candidates ? java.util.Arrays.stream(BusinessOutputArtifactKey.values()).filter(OntologyConfiguredRuntime::nativeContinuationReadableKey).toList()
+              :OntologyArtifactReader.receiptVisibleKeys(producer)).stream().map(Enum::name).toList(), producer);
+    }
+    ObjectNode initial=report==null ? journal.readActivityReadingPlan("native-review-initial-execution").orElse(null) : null;
+    var control=new PrivateModelJobResultStore(configuration.journalDirectory(),run.runId(),"ontology-native-review-control");
+    ObjectNode failure=control.readTerminalFailure("control").orElse(null);
+    if(failure!=null) {
+      requireFields(failure,Set.of("schemaVersion","runId","planSha256","phase","reasonCode","privateStackTrace"));
+      if(!"ontology-native-review-control-failure".equals(text(failure,"schemaVersion"))
+          || !run.runId().value().equals(text(failure,"runId")) || !planSha256.equals(text(failure,"planSha256"))) throw invalid();
+    }
+    return nativeReviewProgressJson(summary,report,initial,failure);
   }
 
   private static String liveSummary(Configuration configuration, String command, AnalysisRunRequest request,
@@ -2216,10 +4552,17 @@ public final class OntologyConfiguredRuntime {
       verifyLiveNative(Configuration configuration, OpenedStores stores, SeparatedBusinessPlan plan,
           ObjectNode frozenLive, AnalysisRunId runId, ArrayNode sessions, ArrayNode executionTaskRefs,
           PrivateModelJobResultStore journal, PrivateModelJobResultStore.ReadingBudgetBinding shared) throws IOException {
+    return verifyLiveNative(configuration, stores, plan, frozenLive, runId, sessions, executionTaskRefs, journal, shared, null);
+  }
+
+  private static org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedScopedRelations
+      verifyLiveNative(Configuration configuration, OpenedStores stores, SeparatedBusinessPlan plan,
+          ObjectNode frozenLive, AnalysisRunId runId, ArrayNode sessions, ArrayNode executionTaskRefs,
+          PrivateModelJobResultStore journal, PrivateModelJobResultStore.ReadingBudgetBinding shared, LiveReadPreparation prepared) throws IOException {
     AnalysisRunId baseRun = plan.baseViewCheckpoint().address().runId();
     var base = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), baseRun);
     AnalysisRunOutput output = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), baseRun).orElseThrow(OntologyConfiguredRuntime::invalid);
-    var reader = configuredArtifactReader(configuration, stores, baseRun, BusinessOutputArtifactKey.ONTOLOGY_CATALOG);
+    var reader = prepared == null ? configuredArtifactReader(configuration, stores, baseRun, BusinessOutputArtifactKey.ONTOLOGY_CATALOG) : prepared.parentReader();
     if (!(reader instanceof OntologyArtifactReader concrete)) throw invalid();
     ObjectNode input = liveNativeInput(frozenLive, base.request().selectedSourceBasis().snapshotId().value(), sessions, executionTaskRefs);
     if (plan.scopedLiveV3()) {
@@ -2241,11 +4584,11 @@ public final class OntologyConfiguredRuntime {
       ObjectNode report = journal.readActivityReadingPlan("scoped-live-execution").orElseThrow(OntologyConfiguredRuntime::invalid);
       var verified = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openNativeScopedReadingsV3(
           concrete, baseRun, output, input, sources, text(plan.document(), "expectedBaseCatalogSha256"), journal,
-          runId, shared, frozenLive, report, positiveInt(object(plan.document(), "readingBudget"), "maxNewStarts"));
+          runId, shared, frozenLive, report, positiveInt(object(plan.document(), "readingBudget"), "maxNewStarts"), prepared == null ? null : prepared.parent());
       return plan.usesSemanticCitationPublication() ? verified.withSemanticCitationLifecyclePublication() : verified;
     }
     return org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openNativeScopedReadings(
-        concrete, baseRun, output, input, sources, text(plan.document(), "expectedBaseCatalogSha256"), journal, runId, shared);
+        concrete, baseRun, output, input, sources, text(plan.document(), "expectedBaseCatalogSha256"), journal, runId, shared, prepared == null ? null : prepared.parent());
   }
 
   private static OntologyRunOutput executeLiveScope(Configuration configuration, OpenedStores stores,
@@ -2286,6 +4629,845 @@ public final class OntologyConfiguredRuntime {
     return new OntologyRunOutput(OntologyRunOutput.Kind.ONTOLOGY_SCOPED_CATALOG, null, publication.checkpoint(),
         inherited.evidencePublication(), inherited.sourceBasis(), inherited.manifestFingerprint(), inherited.executionComplete(),
         inherited.contractComplete(), inherited.requiredScopeComplete(), inherited.semanticReviewState());
+  }
+
+  private static PrivateModelJobResultStore.ReadingBudgetBinding reopenNativeBudget(
+      PrivateModelJobResultStore journal, ObjectNode proof) {
+    return journal.reopenOntologyReadingBudget(text(proof, "cohortId"), text(proof, "sourceBasisSha256"),
+        strictSortedStrings(array(proof, "completeGeneratedEntryIds")), positiveInt(proof, "maxStarts"),
+        positiveInt(proof, "cohortMaxConcurrency"));
+  }
+
+  private static org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedSavedReferenceCore
+      prepareSavedReferenceCore(Configuration configuration, OpenedStores stores, SeparatedBusinessPlan plan) throws IOException {
+    return prepareSavedReferenceCore(configuration,stores,plan,null);
+  }
+
+  /** Reuses an operation's authenticated native reader instead of rebuilding its parent again. */
+  private static org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedSavedReferenceCore
+      prepareSavedReferenceCore(Configuration configuration, OpenedStores stores, SeparatedBusinessPlan plan,
+          OntologyArtifactReader authenticatedParentReader) throws IOException {
+    if (!plan.savedReferenceCore()) throw invalid();
+    ObjectNode declaration = currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(plan.document(), "declaration"))));
+    ObjectNode acceptance = currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(plan.document(), "acceptance"))));
+    ObjectNode history = object(declaration, "readingBudget"), limits = object(history, "parentLimits"), grant = object(history, "authorization");
+    ObjectNode campaignIdentity = JsonNodeFactory.instance.objectNode().put("domain", "ontology-authorized-reading-campaign")
+        .put("authorizationId", text(grant, "authorizationId")).put("priorCohortId", text(grant, "priorCohortId"));
+    String child = sha256(CANONICAL.encodeCanonical(campaignIdentity).copyToByteArray());
+    preflightSavedBudget(configuration.journalDirectory(), text(limits, "cohortId"), new java.util.HashSet<>());
+    preflightSavedBudget(configuration.journalDirectory(), child, new java.util.HashSet<>());
+    ObjectNode manifest = object(declaration, "manifest"); AnalysisRunId evidenceRun = AnalysisRunId.parse("analysis-run:" + text(manifest, "studyId"));
+    var journal = new PrivateModelJobResultStore(configuration.journalDirectory(), evidenceRun, "ontology-refinement");
+    var parent = journal.reopenOntologyReadingBudget(text(limits, "cohortId"), text(limits, "sourceBasisSha256"),
+        strictSortedStrings(array(limits, "entryIds")), positiveInt(limits, "maxStarts"), positiveInt(limits, "maxConcurrency"));
+    var budget = journal.reopenAuthorizedReadingCampaign(parent, grant);
+    var allowance = journal.reopenOntologySupplementalCorrectionAllowance(object(history, "supplementalAllowance"));
+    ObjectNode correction = object(declaration, "correctRequest");
+    ObjectNode origin = journal.ontologySupplementalCorrectionOrigin(allowance).orElseThrow(OntologyConfiguredRuntime::invalid);
+    if (!evidenceRun.value().equals(text(origin, "runId")) || !text(correction, "taskId").equals(text(origin, "taskKey"))
+        || !sha256(CANONICAL.encodeCanonical(correction).copyToByteArray()).equals(text(origin, "inputFingerprint"))
+        || !text(manifest, "stableIdentity").equals(text(origin, "stableIdentity"))) throw invalid();
+    var parentRun = plan.baseViewCheckpoint().address().runId();
+    var source = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), parentRun);
+    var output = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), parentRun).orElseThrow(OntologyConfiguredRuntime::invalid);
+    if (output.ontologyOutput() == null || !plan.baseViewCheckpoint().equals(output.ontologyOutput().catalogCheckpoint())
+        || !source.request().selectedSourceBasis().equals(output.selectedSourceBasis())) throw invalid();
+    var parentReader = authenticatedParentReader==null
+        ? configuredArtifactReader(configuration, stores, parentRun, BusinessOutputArtifactKey.ONTOLOGY_CATALOG):authenticatedParentReader;
+    if (!(parentReader instanceof OntologyArtifactReader reader)) throw invalid();
+    List<String> paths = new ArrayList<>();
+    for (JsonNode unit : array(declaration, "sourceUnits")) {
+      if (!(unit instanceof ObjectNode row)) throw invalid(); paths.add(text(row, "relativePath"));
+    }
+    paths = paths.stream().distinct().sorted().toList();
+    if (output.selectedSourceBasis().preparedSource() == null) throw invalid();
+    VerifiedSourceTextSet texts = refinementSourceReader(stores).reopen(
+        new VerifiedSourceInventoryReference(output.selectedSourceBasis().preparedSource().publication()), paths);
+    return org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openSavedReferenceCore(reader, parentRun,
+        output, text(plan.document(), "expectedBaseCatalogSha256"), journal, evidenceRun, budget, texts,
+        declaration, acceptance, text(plan.document(), "expectedAuthor"), text(plan.document(), "authorizationRef"),
+        configuration.journalDirectory());
+  }
+
+  /** Require every pre-existing budget owner file before invoking its idempotent reopen. */
+  private static void preflightSavedBudget(Path root, String cohort, Set<String> visited) throws IOException {
+    requireHash(cohort); if (!visited.add(cohort) || visited.size() > 64) throw invalid();
+    Path directory = root.resolve("ontology-reading-budgets-v2").resolve(cohort);
+    for (String name : List.of("limits.json", "initialization.json", "reservation.lock")) {
+      Path file = directory.resolve(name);
+      if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw invalid();
+    }
+    ObjectNode limits = currentCorrectionObject(ImmutableBytes.copyOf(Files.readAllBytes(directory.resolve("limits.json"))));
+    if ("ontology-reading-authorized-campaign-limits".equals(limits.path("schemaVersion").asText())) {
+      Path authorization = directory.resolve("campaign-authorization.json");
+      if (Files.isSymbolicLink(authorization) || !Files.isRegularFile(authorization, LinkOption.NOFOLLOW_LINKS)) throw invalid();
+      ObjectNode grant = currentCorrectionObject(ImmutableBytes.copyOf(Files.readAllBytes(authorization)));
+      String parent = text(grant, "priorCohortId"); preflightSavedBudget(root, parent, visited);
+      Path seal = root.resolve("ontology-reading-budgets-v2").resolve(parent).resolve("sealed-by-campaign.json");
+      if (Files.isSymbolicLink(seal) || !Files.isRegularFile(seal, LinkOption.NOFOLLOW_LINKS)) throw invalid();
+    }
+  }
+
+  private static NativeReviewScopePreparation regenerateNativeReview(Configuration configuration,
+      OpenedStores stores, SeparatedBusinessPlan plan, ObjectNode execution) throws IOException {
+    requireNativeOutputPolicy(stores, plan.issueGuidedNative());
+    var prepared = prepareNativeReviewScope(configuration, stores, plan, object(execution, "providerIdentity"), false);
+    if (!sameCanonical(prepared.binding(), object(execution, "nativePreparation")))
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_PREPARATION_DRIFT");
+    return prepared;
+  }
+
+  private static org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews
+      reopenNativeReview(Configuration configuration, OpenedStores stores, SeparatedBusinessPlan plan,
+          ObjectNode execution, AnalysisRunId runId) throws IOException {
+    if(plan.nativeContinuation())return reopenNativeContinuation(configuration,stores,plan,execution,runId).nativeComponent();
+    var prepared = regenerateNativeReview(configuration, stores, plan, execution);
+    if (plan.savedNativeReviewRun() != null) {
+      var saved = openSavedNativeReview(configuration, stores, plan, prepared);
+      var journal = new PrivateModelJobResultStore(configuration.journalDirectory(), runId, "ontology-refinement");
+      ObjectNode actual = journal.readActivityReadingPlan("native-review-execution")
+          .orElseThrow(() -> new OntologyInputFailure("ONTOLOGY_NATIVE_SAVED_EXECUTION_RECEIPT_MISSING"));
+      if (!sameCanonical(actual, saved.summary())) throw new OntologyInputFailure("ONTOLOGY_NATIVE_SAVED_EXECUTION_RECEIPT_DRIFT");
+      return saved.verified();
+    }
+    var journal = new PrivateModelJobResultStore(configuration.journalDirectory(), runId, "ontology-refinement");
+    var shared = reopenNativeBudget(journal, prepared.budget());
+    ObjectNode report = journal.readActivityReadingPlan("native-review-execution")
+        .orElseThrow(() -> new OntologyInputFailure("ONTOLOGY_NATIVE_EXECUTION_REPORT_MISSING"));
+    authenticateBlindCheckClaim(configuration, stores, prepared, runId, false);
+    return openPreparedNativeReviews(configuration, prepared, stores, plan, journal, runId, shared,
+        positiveInt(object(plan.document(), "readingBudget"), "maxNewStarts"), report);
+  }
+
+  private static org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeContinuation
+      reopenNativeContinuation(Configuration configuration,OpenedStores stores,SeparatedBusinessPlan plan,
+          ObjectNode execution,AnalysisRunId run)throws IOException {
+    if(!plan.nativeContinuation())throw invalid();
+    var prepared=regenerateNativeReview(configuration,stores,plan,execution);
+    var input=RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(),run).request().ontologyInputs().modelExecutionConfigurationRef();
+    var result=adoptNativeSavedMethodPairs(configuration,plan,prepared,run,input);
+    requireNativeSavedMethodReceipt(configuration,run,nativeSavedMethodSummary(plan,result),false);return result;
+  }
+
+  private static void verifySavedCorrectionCheckOwners(Configuration configuration,OpenedStores stores,
+      SeparatedBusinessPlan plan,ObjectNode declaration)throws IOException {
+    for(JsonNode target:array(declaration,"targets"))if(target.has("savedCheck")) {
+      ObjectNode saved=object((ObjectNode)target,"savedCheck");AnalysisRunId run=AnalysisRunId.parse(text(saved,"sourceRun"));
+      var source=RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(),run);
+      if(!Set.of(org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FINISHED,org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED).contains(source.analysisRun().lifecycleState())
+          || source.request().requestKind()!=AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
+          || source.request().ontologyInputs().operation()!=OntologyRunInputs.Operation.CATALOG
+          || !OntologyPublicationSupport.metadataNode(source.request().ontologyInputs().modelExecutionConfigurationRef()).equals(saved.path("sourceConfigurationRef")))
+        throw new OntologyInputFailure("ONTOLOGY_SAVED_CHECK_OWNER_DIFFERS");
+      FrozenConfiguration frozen=reopenFrozen(configuration,source.request().ontologyInputs().modelExecutionConfigurationRef());
+      if(frozen.kind()!=FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW)throw new OntologyInputFailure("ONTOLOGY_SAVED_CHECK_SOURCE_CONTRACT_DIFFERS");
+      ObjectNode previous=object(object(frozen.document(),"refinementExecution"),"plan"),paths=object(object(frozen.document(),"normalizedConfig"),"paths");
+      if(!sameCanonical(object(previous,"firstReadingCheckpoint"),object(plan.document(),"firstReadingCheckpoint"))
+          || !sameCanonical(object(previous,"jointReadingCheckpoint"),object(plan.document(),"jointReadingCheckpoint"))
+          || !previous.path("currentNativeReviewRun").equals(plan.document().path("currentNativeReviewRun"))
+          || !previous.path("currentRecordValidation").equals(plan.document().path("currentRecordValidation"))
+          || !configuration.runStore().toRealPath().toString().equals(paths.path("runStore").asText())
+          || !configuration.journalDirectory().toRealPath().toString().equals(paths.path("journalDirectory").asText()))
+        throw new OntologyInputFailure("ONTOLOGY_SAVED_CHECK_SOURCE_SCOPE_DIFFERS");
+    }
+  }
+
+  private static void verifySavedNativeReadingOwner(Configuration configuration, OpenedStores stores, SeparatedBusinessPlan plan) throws IOException {
+    AnalysisRunId priorRun = plan.savedNativeReadingsRun();
+    var source = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), priorRun);
+    if (!Set.of(org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FINISHED, org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED).contains(source.analysisRun().lifecycleState())
+        || source.request().requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
+        || source.request().ontologyInputs().operation() != OntologyRunInputs.Operation.CATALOG)
+      throw new OntologyInputFailure("ONTOLOGY_SAVED_READ_SOURCE_NOT_TERMINAL");
+    FrozenConfiguration frozen = reopenFrozen(configuration, source.request().ontologyInputs().modelExecutionConfigurationRef());
+    if (frozen.kind() != FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW) throw new OntologyInputFailure("ONTOLOGY_SAVED_READ_SOURCE_CONTRACT_DIFFERS");
+    ObjectNode sourcePlan = object(object(frozen.document(), "refinementExecution"), "plan");
+    if (!sameCanonical(object(sourcePlan, "firstReadingCheckpoint"), object(plan.document(), "firstReadingCheckpoint"))
+        || !sameCanonical(object(sourcePlan, "jointReadingCheckpoint"), object(plan.document(), "jointReadingCheckpoint"))
+        || !configuration.journalDirectory().toRealPath().toString().equals(object(object(frozen.document(), "normalizedConfig"), "paths").path("journalDirectory").asText()))
+      throw new OntologyInputFailure("ONTOLOGY_SAVED_READ_SOURCE_SCOPE_DIFFERS");
+  }
+
+  private static ObjectNode prepareBlindCheckContinuation(Configuration configuration, OpenedStores stores,
+      SeparatedBusinessPlan plan, ObjectNode provider, ObjectNode goal, PrivateModelJobResultStore journal,
+      PrivateModelJobResultStore.ReadingBudgetBinding shared) throws IOException {
+    AnalysisRunId priorRun = plan.savedNativeReadingsRun();
+    var prior = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), priorRun);
+    ArtifactReference frozenRef = prior.request().ontologyInputs().modelExecutionConfigurationRef();
+    ObjectNode previous = object(reopenFrozen(configuration, frozenRef).document(), "refinementExecution");
+    ObjectNode previousPlan = object(previous, "plan");
+    ObjectNode expectedPlan = plan.document().deepCopy();
+    expectedPlan.remove("savedReadingsFromRun");
+    object(expectedPlan, "readingBudget").put("maxNewStarts", 2);
+    var catalog = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), priorRun)
+        .orElseThrow(OntologyConfiguredRuntime::invalid).ontologyOutput();
+    var failure = new OntologyInputFailure("ONTOLOGY_BLIND_CHECK_RETRY_SOURCE_DIFFERS");
+    if (prior.analysisRun().lifecycleState() != org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FINISHED
+        || catalog == null || catalog.catalogCheckpoint() == null || catalog.requiredScopeComplete()
+        || !sameCanonical(previousPlan, expectedPlan) || !sameCanonical(object(previous, "providerIdentity"), provider)
+        || !shared.cohortId().equals(previous.at("/nativePreparation/budget/cohortId").asText())) throw failure;
+
+    String scope = text(goal, "scopeRef");
+    ObjectNode checkMap = object(goal, "sourceMap").deepCopy();
+    ObjectNode checkIdentity = object(checkMap, "scopedReadingTask");
+    String readTask = text(checkIdentity, "taskKey");
+    String checkTask = "scoped-live-check-" + sha256((scope + "\nCHECK\n0").getBytes(StandardCharsets.UTF_8));
+    ObjectNode report = journal.readActivityReadingPlan("native-review-execution").orElseThrow(() -> failure);
+    var dispositions = array(report, "dispositions");
+    var sessions = array(report, "sessions");
+    if (report.path("unknownStarts").asInt(-1) != 0
+        || !array(report, "tasks").equals(JsonNodeFactory.instance.arrayNode().add(readTask).add(checkTask))
+        || dispositions.size() != 1 || !scope.equals(dispositions.get(0).path("scopeRef").asText())
+        || !"CHECK_NOT_COMPLETE".equals(dispositions.get(0).path("state").asText())
+        || sessions.size() != 1 || !scope.equals(sessions.get(0).path("sessionRef").asText())
+        || sessions.get(0).path("readings").size() != 1
+        || !readTask.equals(sessions.get(0).at("/readings/0/taskKey").asText())) throw failure;
+
+    var publication = stores.outputModules().readVerifiedPublicationBytes(catalog.catalogCheckpoint(), Set.of(OntologyCatalogPublisher.CATALOG_FILE));
+    if (publication.payloads().size() != 1) throw failure;
+    JsonNode published = CANONICAL.parseCanonical(publication.payloads().get(0).bytes());
+    JsonNode candidates = published.at("/derivedView/secondReadingCandidates"), oldPair = candidates.path(0);
+    if (!priorRun.value().equals(published.at("/nativeReviewBinding/evidenceRunId").asText())
+        || !sha256(CANONICAL.encodeCanonical(report).copyToByteArray()).equals(published.at("/nativeReviewBinding/reviewReportSha256").asText())
+        || !candidates.isArray() || candidates.size() != 1 || !scope.equals(oldPair.path("scopeRef").asText())
+        || !"INCOMPLETE".equals(oldPair.path("pairState").asText()) || !"NOT_APPLIED".equals(oldPair.path("adoption").asText())
+        || oldPair.has("independentReading") || !readTask.equals(oldPair.at("/reading/taskRef").asText())) throw failure;
+
+    checkIdentity.put("stage", "CHECK").put("taskKey", checkTask);
+    var expected = org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.prepareScopedLive(
+        "CHECK", object(goal, "input"), checkMap).request();
+    var capture = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.authenticateNativeReading(journal, priorRun, checkTask);
+    ObjectNode outcome = object(capture, "outcome"), started = object(capture, "started");
+    ObjectNode request = object(outcome, "request"), metadata = object(outcome, "metadata");
+    String fingerprint = text(started, "inputFingerprint");
+    if (!checkTask.equals(text(outcome, "taskKey")) || !checkTask.equals(text(started, "taskKey"))
+        || !checkTask.equals(text(request, "taskId")) || !expected.taskKind().equals(text(request, "taskKind"))
+        || !expected.taskKind().equals(text(started, "kind")) || started.path("maxAttempts").asInt() != 1
+        || !sameCanonical(checkIdentity, object(metadata, "frozenTask")) || !sameCanonical(checkMap, object(metadata, "sourceMap"))
+        || !fingerprint.equals(text(metadata, "inputFingerprint"))
+        || !text(started, "providerBindingKey").equals(text(provider, "providerBindingKey"))
+        || !text(started, "quotaScope").equals(text(provider, "quotaScope"))
+        || !sameCanonical(object(started, "modelConfiguration"), nativeModelIdentity(provider))
+        || !Base64.getEncoder().encodeToString(expected.untrustedInputJson().copyToByteArray()).equals(text(request, "inputBase64"))
+        || !Base64.getEncoder().encodeToString(expected.outputJsonSchema().copyToByteArray()).equals(text(request, "schemaBase64"))
+        || !expected.systemInstructions().equals(text(request, "systemInstructions"))
+        || !metadata.path("requestStarted").asBoolean() || !metadata.path("requestEnded").asBoolean()
+        || !metadata.path("structureValid").isBoolean() || metadata.path("structureValid").asBoolean()
+        || !outcome.path("response").isNull() || !"NOT_AVAILABLE".equals(capture.at("/raw/status").asText())
+        || !capture.at("/raw/capturedUtf8Base64").isNull()
+        || !array(outcome, "diagnostics").equals(JsonNodeFactory.instance.arrayNode()
+            .add(JsonNodeFactory.instance.objectNode().put("code", "REQUEST_TIMEOUT")))) throw failure;
+    journal.verifyCompletedOntologyReadingStart(shared, priorRun, checkTask, fingerprint);
+    String attemptKey = journal.ontologyReadingAttemptKey("ontology-refinement", checkTask, fingerprint);
+    ObjectNode sent = journal.readStageAttemptRecord(checkTask, "provider-call", 1, "request").orElseThrow(() -> failure);
+    ObjectNode ended = journal.readStageAttemptRecord(checkTask, "provider-call", 1, "outcome").orElseThrow(() -> failure);
+    ObjectNode binding = JsonNodeFactory.instance.objectNode().put("runId", priorRun.value()).put("phase", "ontology-refinement")
+        .put("taskKey", checkTask).put("kind", expected.taskKind()).put("inputFingerprint", fingerprint)
+        .put("startedSha256", sha256(CANONICAL.encodeCanonical(started).copyToByteArray()))
+        .put("cohortId", shared.cohortId()).put("physicalAttemptKey", attemptKey);
+    JsonNode response = ended.at("/details/response");
+    boolean noResponseBytes = response.path("present").isBoolean() && (response.path("present").booleanValue()
+        ? response.path("actualBytes").isIntegralNumber() && response.path("actualBytes").longValue() == 0
+        : response.path("actualBytes").isNull());
+    if (!binding.equals(sent.path("binding")) || !binding.equals(ended.path("binding"))
+        || !"REQUEST".equals(text(sent, "event")) || !"OUTCOME".equals(text(ended, "event"))
+        || !text(sent, "invocationId").equals(text(ended, "invocationId"))
+        || !sha256(expected.presentedPrompt().getBytes(StandardCharsets.UTF_8)).equals(sent.at("/details/stdinSha256").asText())
+        || !sha256(expected.outputJsonSchema().copyToByteArray()).equals(sent.at("/details/schemaSha256").asText())
+        || !"REQUEST_TIMEOUT".equals(ended.at("/details/reasonCode").asText())
+        || !ended.at("/details/requestStarted").asBoolean() || !ended.at("/details/requestEnded").asBoolean()
+        || !noResponseBytes) throw failure;
+
+    ObjectNode retry = JsonNodeFactory.instance.objectNode().put("sourceRun", priorRun.value()).put("scopeRef", scope)
+        .put("sourceTask", readTask).put("sourceCheckTask", checkTask).put("sourceCheckAttemptKey", attemptKey)
+        .put("sourceCheckRequestSha256", sha256(CANONICAL.encodeCanonical(sent).copyToByteArray()))
+        .put("sourceCheckOutcomeSha256", sha256(CANONICAL.encodeCanonical(ended).copyToByteArray()))
+        .put("timeoutSeconds", Math.toIntExact(configuration.provider().timeout().toSeconds()));
+    retry.set("historicalProposalConfigurationRef", OntologyPublicationSupport.metadataNode(frozenRef));
+    return retry;
+  }
+
+  private static void authenticateBlindCheckClaim(Configuration configuration, OpenedStores stores,
+      NativeReviewScopePreparation prepared, AnalysisRunId run, boolean claim) {
+    if (!prepared.binding().has("blindCheckContinuation")) return;
+    ObjectNode retry = object(prepared.binding(), "blindCheckContinuation");
+    var control = new PrivateModelJobResultStore(configuration.journalDirectory(),
+        AnalysisRunId.parse(text(retry, "sourceRun")), "ontology-blind-check-retry-control");
+    String key = text(retry, "sourceCheckAttemptKey");
+    ObjectNode record = JsonNodeFactory.instance.objectNode().put("successorRun", run.value());
+    record.set("retry", retry);
+    record.set("successorConfigurationRef", OntologyPublicationSupport.metadataNode(RunStoreBootstrap
+        .reopenPersistedAnalysisRunRequest(stores.store(), run).request().ontologyInputs().modelExecutionConfigurationRef()));
+    if (claim) control.writeDecision(key, record);
+    else if (control.readActivityReadingPlan(key).filter(saved -> sameCanonical(record, saved)).isEmpty())
+      throw new OntologyInputFailure("ONTOLOGY_BLIND_CHECK_RETRY_CLAIM_DIFFERS");
+  }
+
+  private record HistoricalNativePreflights(PrivateModelJobResultStore sourceJournal,
+      PrivateModelJobResultStore.ReadingBudgetBinding budget, ObjectNode receipt) {
+    private void complete() {
+      String digest = sha256(CANONICAL.encodeCanonical(receipt).copyToByteArray());
+      sourceJournal.writeDecision("native-historical-preflight-proof-" + digest, receipt);
+      for (JsonNode row : receipt.path("tasks")) sourceJournal.finishProvenOntologyPreDispatchRejection(
+          budget,text((ObjectNode)row,"physicalRequestKey"),text((ObjectNode)row,"logicalRequestKey"),digest);
+    }
+  }
+
+  /** This is an exact historical compatibility footprint, never a business classification rule. */
+  private static void verifyLegacyNativeProviderFootprint(SeparatedFileDeclaration archive) throws IOException {
+    Path file = realRegularFile(archive.file(), false);
+    long size = Files.size(file);
+    if (size < 1 || size > 512L * 1048576) throw invalid();
+    verifyArchiveMember(file,size,archive.sha256());
+    Map<String,String> expected = Map.of(
+        "org/sourceanalysis/app/adapter/cli/OntologyConfiguredRuntime.class", "6724347de7a00db9ad1d8a55cc95a7b535f05e4da41290133230936dddb48b2b",
+        "org/sourceanalysis/app/adapter/provider/ProcessCodexSubscriptionCommand.class", "4ef4f070d7f1175b4808d429851274213a4b86eeb92a36b4f858ec9ad781370d",
+        "org/sourceanalysis/app/adapter/provider/ProcessCodexSubscriptionCommand$Mode.class", "7489801ad8390962a689eb32e33af73cc0b7bcae41e09e9b61740591f778a838",
+        "org/sourceanalysis/app/adapter/provider/CodexSubscriptionStructuredProvider.class", "5e61c0714f40e07df654c15fc670e285d8e29ae4631283ccc6b993dc7a71c4b8",
+        "org/sourceanalysis/app/adapter/provider/StructuredModelRequest.class", "7628dd1a6d5c05ec921b9c3813e5a8fa1f4dcb8ac455fdc338f0c8146304b95a");
+    try (var zip = new java.util.zip.ZipFile(file.toFile())) {
+      for (var entry : expected.entrySet()) {
+        var member = zip.getEntry(entry.getKey());
+        if (member == null || member.getSize() < 1 || member.getSize() > 2 * 1048576) throw invalid();
+        byte[] bytes; try (var input = zip.getInputStream(member)) { bytes = input.readNBytes(2 * 1048576 + 1); }
+        if (bytes.length != member.getSize() || !entry.getValue().equals(sha256(bytes)))
+          throw new OntologyInputFailure("ONTOLOGY_HISTORICAL_PREFLIGHT_IMPLEMENTATION_UNKNOWN");
+      }
+    }
+  }
+
+  /** Pure bounded verification. The execution method alone appends terminal witnesses. */
+  private static HistoricalNativePreflights prepareHistoricalNativePreflights(Configuration configuration,
+      OpenedStores stores, SeparatedBusinessPlan plan, ObjectNode expectedBudget) throws IOException {
+    if (!plan.issueGuidedNative() || plan.savedNativeReadingsRun() == null) throw invalid();
+    verifySavedNativeReadingOwner(configuration, stores, plan);
+    var file = SeparatedFileDeclaration.parse(object(plan.document(),"historicalPreflightCompletion"));
+    ObjectNode declaration = currentCorrectionObject(readCurrentCorrectionFile(file));
+    requireFields(declaration,Set.of("schemaVersion","sourceRun","invocation","implementation","configuration","acceptance","tasks"));
+    AnalysisRunId oldRun = plan.savedNativeReadingsRun();
+    if (!"ontology-native-historical-preflight-completion".equals(text(declaration,"schemaVersion"))
+        || !oldRun.value().equals(text(declaration,"sourceRun"))) throw invalid();
+    var source = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(),oldRun);
+    FrozenConfiguration frozen = reopenFrozen(configuration,source.request().ontologyInputs().modelExecutionConfigurationRef());
+    ObjectNode oldExecution = object(frozen.document(),"refinementExecution");
+    ObjectNode originalConfiguration = currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(declaration,"configuration"))));
+    if (!sameCanonical(originalConfiguration,object(frozen.document(),"normalizedConfig")))
+      throw new OntologyInputFailure("ONTOLOGY_HISTORICAL_PREFLIGHT_CONFIGURATION_DIFFERS");
+    var invocationFile = SeparatedFileDeclaration.parse(object(declaration,"invocation"));
+    ObjectNode invocation = currentCorrectionObject(readCurrentCorrectionFile(invocationFile));
+    ObjectNode accepted = object(declaration,"acceptance");
+    requireFields(accepted,Set.of("author","authorizationRef","acceptedInvocationSha256"));
+    if (text(accepted,"author").length()>256 || text(accepted,"authorizationRef").length()>1024
+        || !invocationFile.sha256().equals(text(accepted,"acceptedInvocationSha256"))) throw invalid();
+    var implementation = SeparatedFileDeclaration.parse(object(declaration,"implementation"));
+    if (!implementation.sha256().equals(invocation.path("jarSha256").asText())) throw invalid();
+    verifyLegacyNativeProviderFootprint(implementation);
+    ArrayNode command = array(invocation,"command"); int offset = command.size() >= 2 && "/usr/bin/time".equals(command.get(0).asText()) && "-l".equals(command.get(1).asText()) ? 2 : 0;
+    if (command.size()!=offset+12 || !"--config".equals(command.get(offset+1).asText())
+        || !text(object(declaration,"configuration"),"file").equals(command.get(offset+2).asText())
+        || !"execute-step".equals(command.get(offset+3).asText()) || !"--target".equals(command.get(offset+4).asText())
+        || !"ontology-refinement".equals(command.get(offset+5).asText()) || !"--refinement-plan".equals(command.get(offset+6).asText())
+        || !"--run".equals(command.get(offset+8).asText()) || !oldRun.value().equals(command.get(offset+9).asText())
+        || !"--format".equals(command.get(offset+10).asText()) || !"json".equals(command.get(offset+11).asText()))
+      throw new OntologyInputFailure("ONTOLOGY_HISTORICAL_PREFLIGHT_COMMAND_DIFFERS");
+    byte[] oldPlanBytes = boundedPrivateJson(absolutePrivatePath(command.get(offset+7).asText()));
+    if (!text(oldExecution,"planSha256").equals(sha256(oldPlanBytes))
+        || !sameCanonical(object(oldExecution,"plan"),currentCorrectionObject(ImmutableBytes.copyOf(oldPlanBytes))))
+      throw new OntologyInputFailure("ONTOLOGY_HISTORICAL_PREFLIGHT_PLAN_DIFFERS");
+    ObjectNode oldBudget = object(object(oldExecution,"nativePreparation"),"budget");
+    if (expectedBudget != null && (!oldBudget.path("cohortId").equals(expectedBudget.path("cohortId"))
+        || !oldBudget.path("sourceBasisSha256").equals(expectedBudget.path("sourceBasisSha256"))
+        || !oldBudget.path("entryIds").equals(expectedBudget.path("entryIds")))) throw invalid();
+    var journal = new PrivateModelJobResultStore(configuration.journalDirectory(),oldRun,"ontology-refinement");
+    var budget = reopenNativeBudget(journal,oldBudget);
+    ObjectNode proof = JsonNodeFactory.instance.objectNode().put("schemaVersion","ontology-authenticated-historical-preflight-completion")
+        .put("sourceRun",oldRun.value()).put("declarationSha256",file.sha256()).put("implementationSha256",implementation.sha256())
+        .put("sourceConfigurationSha256",source.request().ontologyInputs().modelExecutionConfigurationRef().sha256().value())
+        .put("invocationSha256",invocationFile.sha256()).put("cohortId",budget.cohortId())
+        .put("implementationContract","fast-provided-materials-reject-before-process-start");
+    proof.set("acceptance",accepted.deepCopy()); ArrayNode rows = proof.putArray("tasks"); Set<String> seen = new LinkedHashSet<>();
+    ArrayNode tasks = array(declaration,"tasks"); if (tasks.isEmpty() || tasks.size()>32) throw invalid();
+    for (JsonNode value : tasks) {
+      ObjectNode target = (ObjectNode)value; requireFields(target,Set.of("taskKey","outcomeSha256","startedSha256","rawSha256"));
+      String task = text(target,"taskKey"); if (!seen.add(task)) throw invalid();
+      ObjectNode outcome = journal.readOntologyOutcome(task).orElseThrow(OntologyConfiguredRuntime::invalid);
+      ObjectNode started = journal.readOntologyStarted(task).orElseThrow(OntologyConfiguredRuntime::invalid);
+      ObjectNode raw = journal.readOntologyRawReceipt(task).orElseThrow(OntologyConfiguredRuntime::invalid);
+      for (var pair : Map.of("outcomeSha256",outcome,"startedSha256",started,"rawSha256",raw).entrySet())
+        if (!text(target,pair.getKey()).equals(sha256(CANONICAL.encodeCanonical(pair.getValue()).copyToByteArray()))) throw invalid();
+      if (!"NOT_AVAILABLE".equals(raw.path("status").asText())) throw invalid();
+      ObjectNode row = org.sourceanalysis.app.analysis.knowledge.OntologyBusinessRefiner.legacyNativePreflightWitness(outcome,started);
+      String fingerprint = text(row,"inputFingerprint"); row.put("physicalRequestKey",journal.ontologyReadingAttemptKey("ontology-refinement",task,fingerprint));
+      row.put("logicalRequestKey",sha256(CANONICAL.encodeCanonical(JsonNodeFactory.instance.objectNode()
+          .put("domain","ontology-reading-refinement-logical-task-v1").put("taskKey",task)).copyToByteArray()));
+      journal.verifyOntologyPreDispatchReservation(budget,text(row,"physicalRequestKey"),text(row,"logicalRequestKey"));
+      rows.add(row);
+    }
+    return new HistoricalNativePreflights(journal,budget,proof);
+  }
+
+  private record SavedNativeReviewHeader(AnalysisRunId runId, ObjectNode execution) {}
+  private record SavedNativeReview(org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews verified,
+      ObjectNode summary) {}
+
+  private static SavedNativeReviewHeader savedNativeReviewHeader(Configuration configuration, OpenedStores stores,
+      SeparatedBusinessPlan plan) throws IOException {
+    AnalysisRunId previous = plan.savedNativeReviewRun();
+    if (previous == null || !plan.issueGuidedNative()) throw new OntologyInputFailure("ONTOLOGY_NATIVE_SAVED_SOURCE_REQUIRED");
+    var source = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), previous);
+    if (!Set.of(org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FINISHED, org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED)
+        .contains(source.analysisRun().lifecycleState()) || source.request().requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS)
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_SAVED_SOURCE_NOT_TERMINAL");
+    FrozenConfiguration frozen = reopenFrozen(configuration, source.request().ontologyInputs().modelExecutionConfigurationRef());
+    if (frozen.kind() != FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW
+        || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_CONFIGURATION.equals(frozen.document().path("schemaVersion").asText()))
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_SAVED_SOURCE_CONTRACT_DIFFERS");
+    ObjectNode execution = object(frozen.document(), "refinementExecution"), sourcePlan = object(execution, "plan"), expected = plan.document().deepCopy();
+    expected.remove("savedReviewRun");
+    if (sourcePlan.has("savedReviewRun") || !sameCanonical(sourcePlan, expected)
+        || !configuration.journalDirectory().toRealPath().toString().equals(object(object(frozen.document(), "normalizedConfig"), "paths").path("journalDirectory").asText()))
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_SAVED_SCOPE_OR_JOURNAL_DIFFERS");
+    return new SavedNativeReviewHeader(previous, execution);
+  }
+
+  private static SavedNativeReview openSavedNativeReview(Configuration configuration, OpenedStores stores,
+      SeparatedBusinessPlan plan, NativeReviewScopePreparation prepared) throws IOException {
+    SavedNativeReviewHeader source = savedNativeReviewHeader(configuration, stores, plan);
+    if (!sameCanonical(prepared.binding(), object(source.execution(), "nativePreparation"))
+        || !sameCanonical(prepared.provider(), object(source.execution(), "providerIdentity")))
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_SAVED_PREPARATION_DIFFERS");
+    var journal = new PrivateModelJobResultStore(configuration.journalDirectory(), source.runId(), "ontology-refinement");
+    ObjectNode report = journal.readActivityReadingPlan("native-review-execution").orElse(null);
+    if(report==null) {
+      if(!completedCurrentMemberPlan(plan)
+          || RunStoreBootstrap.reopenAnalysisRun(stores.store(),source.runId()).lifecycleState()!=org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED
+          || journal.readActivityReadingPlan("native-review-correction-decisions").isPresent())throw new OntologyInputFailure("ONTOLOGY_NATIVE_SAVED_REPORT_MISSING");
+      List<String> tasks=new ArrayList<>();for(JsonNode task:prepared.handoff().directory().path("tasks"))tasks.add(text((ObjectNode)task,"taskRef"));tasks.sort(String::compareTo);
+      var shared=reopenNativeBudget(journal,prepared.budget());var limit=object(plan.document(),"readingBudget");
+      report=new org.sourceanalysis.app.analysis.knowledge.OntologyRecordCorrectionLoop(journal).restoreCompletedNativeReviewBatch(source.runId(),
+          new OntologyRefinementInput.Scope(text(prepared.binding(),"scopesSha256"),tasks),
+          new OntologyRefinementInput.Budget("native-review:"+shared.cohortId(),shared.maxStarts(),positiveInt(limit,"maxConcurrency"),0),
+          shared,prepared.goals(),positiveInt(limit,"maxNewStarts"));
+    }
+    if (!report.path("unknownStarts").isIntegralNumber() || report.path("unknownStarts").asInt() != 0)
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_SAVED_TERMINAL_UNKNOWN");
+    var shared = reopenNativeBudget(journal, prepared.budget());
+    var verified = openPreparedNativeReviews(configuration, prepared, stores, plan, journal, source.runId(), shared,
+        positiveInt(object(plan.document(), "readingBudget"), "maxNewStarts"), report);
+    ObjectNode summary = JsonNodeFactory.instance.objectNode().put("schemaVersion", "ontology-native-saved-review-execution")
+        .put("evidenceRunId", source.runId().value()).put("sourceReportSha256", sha256(CANONICAL.encodeCanonical(report).copyToByteArray()))
+        .put("modelStarts", 0).put("newModelStarts", 0).put("startAttempts", 0).put("unknownStarts", 0);
+    summary.putArray("tasks"); summary.set("dispositions", report.path("dispositions").deepCopy());
+    ObjectNode inherited = summary.putObject("inheritedReviewExecution");
+    for (String field : List.of("modelStarts", "startAttempts", "unknownStarts")) inherited.set(field, report.path(field).deepCopy());
+    return new SavedNativeReview(verified, summary);
+  }
+
+  private static boolean completedCurrentMemberPlan(SeparatedBusinessPlan plan) {
+    return plan.issueGuidedNative() && plan.currentNativeReviewRun()!=null
+        && plan.document().has("nativeSavedMemberWholeReviews") && "READ_CHECK_ONLY".equals(plan.document().path("reviewPhase").asText());
+  }
+
+  private static org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews
+      openPreparedNativeReviews(Configuration configuration, NativeReviewScopePreparation prepared, OpenedStores stores, SeparatedBusinessPlan plan,
+          PrivateModelJobResultStore journal, AnalysisRunId runId, PrivateModelJobResultStore.ReadingBudgetBinding shared,
+          int starts, ObjectNode report) {
+    if(prepared.currentContext()!=null) {
+      var input=RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(),runId).request().ontologyInputs().modelExecutionConfigurationRef();
+      return prepared.currentContext().reopen(report,journal,runId,shared,starts,input);
+    }
+    if (ordinaryIndependentReadingPlan(plan.document())) {
+      try {
+        if (prepared.standaloneScope() != null) {
+          return org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openPreparedStandaloneSourceScope(
+              prepared.standaloneScope(), stores.store(), plan.baseViewCheckpoint(), journal, runId, shared, starts, report);
+        }
+        if(sourceScopeIndependentReadingPlan(plan.document())) {
+          Set<String> tasks=preciseSourceTaskRefs(plan.document(),prepared.handoff().directory());
+          ReadingDrivenMaterials materials=readAllReadingDrivenMaterials(configuration,stores,prepared.handoff(),tasks);
+          return org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openSourceScopeIndependentReadings(
+              prepared.handoff(),prepared.graph(),stores.store(),plan.baseViewCheckpoint(),journal,runId,shared,
+              starts,nativeModelIdentity(prepared.provider()),report,tasks,materials.saved(),materials.restored(),
+              array(plan.document(),"presentationIdentities"),
+              (ObjectNode) prepared.binding().get("blindCheckContinuation"),prepared.writingEvidence(),
+              OntologyRefinementMaterial.sourceScopeFocusQuestion(plan.document()));
+        }
+        if(preciseReadingPlan(plan.document())) {
+          Set<String> tasks=preciseSourceTaskRefs(plan.document(),prepared.handoff().directory());
+          ReadingDrivenMaterials materials=readAllReadingDrivenMaterials(configuration,stores,prepared.handoff(),tasks);
+          return org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openPreciseSecondReadings(
+              prepared.handoff(),prepared.graph(),stores.store(),plan.baseViewCheckpoint(),journal,runId,shared,
+              starts,nativeModelIdentity(prepared.provider()),report,tasks,materials.saved(),materials.restored());
+        }
+        if (allReadingDrivenClaims(plan.document())) {
+          ReadingDrivenMaterials materials = readAllReadingDrivenMaterials(configuration, stores, prepared.handoff());
+          return org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openAllReadingDrivenClaimReviews(
+              prepared.handoff(), prepared.graph(), stores.store(), plan.baseViewCheckpoint(), journal, runId, shared,
+              starts, nativeModelIdentity(prepared.provider()), report, allReadingDrivenRecordRefs(prepared.handoff()),
+              materials.saved(), materials.restored(), ordinaryInputRepresentation(plan.document()), selectedReviewGroupRef(plan.document()));
+        }
+        ObjectNode menu = currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(plan.document(), "existingClaimQuestions"))));
+        return org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openReadingDrivenClaimReviews(
+            prepared.handoff(), prepared.graph(), stores.store(), plan.baseViewCheckpoint(), journal, runId, shared,
+            starts, nativeModelIdentity(prepared.provider()), report, plan.selectedNativeRecordRefs(), menu,
+            readExistingClaimMaterial(configuration, prepared.handoff(), text(menu, "materialTaskRef")));
+      } catch (IOException failure) {
+        throw new java.io.UncheckedIOException("READING_DRIVEN_REVIEW_SOURCE_UNAVAILABLE", failure);
+      }
+    }
+    if (plan.issueGuidedNative()) return org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openIssueGuidedNativeReviews(
+        prepared.handoff(), prepared.graph(), stores.store(), plan.baseViewCheckpoint(), journal, runId, shared,
+        starts, nativeModelIdentity(prepared.provider()), report, plan.selectedNativeRecordRefs(), plan.savedNativeReadingsRun(),
+        prepared.issueFocus(), prepared.issueFocusSha256(),
+        plan.document().has("nativeRepairRepresentation")?text(plan.document(),"nativeRepairRepresentation"):null,
+        plan.document().has("primaryReviewRole")?text(plan.document(),"primaryReviewRole"):null,
+        plan.document().has("nativeReadingRepresentation")?text(plan.document(),"nativeReadingRepresentation"):null,
+        plan.document().has("nativeMemberReviewContract")?text(plan.document(),"nativeMemberReviewContract"):null);
+    return org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.openNativeFirstReadingReviews(
+        prepared.handoff(), prepared.graph(), stores.store(), plan.baseViewCheckpoint(), journal, runId, shared,
+        starts, nativeModelIdentity(prepared.provider()), report);
+  }
+
+  /** Missing tier belongs to already-frozen historical fast plans; new plans state it explicitly. */
+  private static String nativeServiceTier(ObjectNode plan) {
+    String tier = plan.has("serviceTier") ? text(plan, "serviceTier") : "fast";
+    if (!Set.of("fast", "default").contains(tier)) throw invalid();
+    return tier;
+  }
+
+  private static ObjectNode nativeModelIdentity(ObjectNode provider) {
+    ObjectNode identity = object(provider, "runtimeIdentity");
+    String tier = text(provider, "serviceTier");
+    if (!Set.of("fast", "default").contains(tier)) throw invalid();
+    return JsonNodeFactory.instance.objectNode().put("model", text(identity, "model"))
+        .put("reasoningEffort", text(identity, "reasoningEffort")).put("serviceTier", tier)
+        .put("fastMode", "fast".equals(tier));
+  }
+
+  /** Only the zero-dispatch continuation calls this; old requests keep their original tier. */
+  private static void requireNativeSavedOnlyModelIdentity(ObjectNode provider,ObjectNode parent) {
+    ObjectNode current=nativeModelIdentity(provider),historical=nativeModelIdentity(parent);
+    current.remove(List.of("serviceTier","fastMode"));historical.remove(List.of("serviceTier","fastMode"));
+    if(!current.equals(historical))throw new OntologyInputFailure("ONTOLOGY_NATIVE_CURRENT_MODEL_DIFFERS");
+  }
+
+  private static boolean frozenEndpointScopeDeclaration(ObjectNode declaration) {
+    return switch(text(declaration,"schemaVersion")) {
+      case "ontology-native-frozen-endpoint-context-bindings", "ontology-native-source-selection-scope-bindings" -> true;
+      case "ontology-native-source-selection-context-bindings" -> false;
+      default -> throw invalid();
+    };
+  }
+
+  private static org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.NativeCurrentCorrectionContext
+      withDeclaredNativeEndpointContext(
+          org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.NativeCurrentCorrectionContext current,
+          ObjectNode plan)throws IOException {
+    if(!plan.has("nativeEndpointContext"))return current;
+    ObjectNode declaration=currentCorrectionObject(readCurrentCorrectionFile(SeparatedFileDeclaration.parse(object(plan,"nativeEndpointContext"))));
+    return frozenEndpointScopeDeclaration(declaration)?current.withFrozenEndpointScopeContexts(declaration)
+        :current.withSharedSelectionEndpointContexts(declaration);
+  }
+
+  private static void requireNativeContinuationObservation(String before,boolean alreadyEntered,
+      boolean currentlyRunning,boolean authenticatedBinding) {
+    if(!"FAILED".equals(before) || alreadyEntered || !currentlyRunning || !authenticatedBinding)
+      throw new IllegalArgumentException("NATIVE_INITIAL_CONTINUATION_OBSERVATION_INVALID");
+  }
+
+  private static void requireNativeInitialContinuation(org.sourceanalysis.app.runtime.AnalysisRunLifecycleState state,
+      boolean outputExists, ObjectNode initial, boolean correctionsExist, boolean finalReportExists, int maximum) {
+    if (state != org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED || outputExists || initial == null
+        || correctionsExist || finalReportExists || initial.path("unknownStarts").asInt(-1) != 0
+        || initial.path("startAttempts").asInt() < 1 || initial.path("startAttempts").asInt() > maximum
+        || !initial.path("sessions").isArray() || initial.path("sessions").isEmpty()
+        || !initial.path("tasks").isArray() || initial.path("tasks").isEmpty())
+      throw new IllegalArgumentException("NATIVE_INITIAL_CONTINUATION_NOT_ELIGIBLE");
+  }
+
+  private static void requireNativeCorrectionContinuation(org.sourceanalysis.app.runtime.AnalysisRunLifecycleState state,
+      boolean outputExists,ObjectNode initial,boolean decisionsExist,boolean finalReportExists,int maximum) {
+    if(state!=org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED || outputExists || initial==null
+        || !decisionsExist || finalReportExists || maximum<1 || initial.path("unknownStarts").asInt(-1)!=0
+        || initial.path("startAttempts").asInt(-1)!=0 || initial.path("modelStarts").asInt(-1)!=0
+        || !initial.path("sessions").isArray() || !initial.path("sessions").isEmpty()
+        || !initial.path("tasks").isArray() || !initial.path("tasks").isEmpty())
+      throw new IllegalArgumentException("NATIVE_CORRECTION_CONTINUATION_NOT_ELIGIBLE");
+  }
+
+  private record NativeCorrectionResume(ObjectNode decisions,
+      org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.NativeCorrectionProgress progress,
+      ArrayNode reports,int startAttempts) {}
+
+  private static NativeCorrectionResume reopenNativeCorrectionPrefix(NativeReviewScopePreparation prepared,
+      org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews verified,
+      PrivateModelJobResultStore journal,AnalysisRunId run,
+      PrivateModelJobResultStore.ReadingBudgetBinding shared,int maximum) {
+    ObjectNode decisions=journal.readActivityReadingPlan("native-review-correction-decisions").orElseThrow(OntologyConfiguredRuntime::invalid);
+    var progress=verified.beginNativeCorrections(prepared.goals(),decisions,journal,run,shared);
+    ArrayNode rows=JSON.createArrayNode();Set<String> restored=new java.util.HashSet<>();int attempts=0;
+    while(progress.hasNext()) {
+      ObjectNode goal=progress.nextGoal();String stable=text(goal,"stableIdentity");
+      var saved=journal.readActivityReadingPlan("native-record-correction-"+stable);
+      if(saved.isEmpty())break;
+      ObjectNode row=rows.addObject().put("stableIdentity",stable)
+          .put("preparedGoalSha256",sha256(CANONICAL.encodeCanonical(goal).copyToByteArray()));
+      row.set("report",saved.get());progress.acceptReport(row);restored.add(stable);
+      attempts=Math.addExact(attempts,saved.get().path("startAttempts").asInt());
+      if(attempts>maximum)throw new OntologyInputFailure("NATIVE_CORRECTION_CONTINUATION_LIMIT");
+    }
+    for(JsonNode target:decisions.path("targets")) {
+      String stable=text((ObjectNode)target,"stableIdentity");
+      if(!restored.contains(stable) && journal.readActivityReadingPlan("native-record-correction-"+stable).isPresent())
+        throw new OntologyInputFailure("NATIVE_CORRECTION_CONTINUATION_PREFIX_GAP");
+    }
+    return new NativeCorrectionResume(decisions,progress,rows,attempts);
+  }
+
+  /** Operation-local authenticated state, never serialized or accepted from a caller. */
+  private static final class NativeInitialContinuation {
+    private final NativeReviewScopePreparation prepared;
+    private final ObjectNode initial;
+    private final org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews verified;
+    private final PrivateModelJobResultStore.ReadingBudgetBinding budget;
+    private final org.sourceanalysis.app.artifact.RunStoreHandle owner;
+    private final AnalysisRunId run;
+    private final String planSha256;
+    private final NativeCorrectionResume correctionResume;
+    private final boolean publicationOnly;
+    private boolean consumed;
+    private NativeInitialContinuation(NativeReviewScopePreparation prepared, ObjectNode initial,
+        org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews verified,
+        PrivateModelJobResultStore.ReadingBudgetBinding budget, org.sourceanalysis.app.artifact.RunStoreHandle owner,
+        AnalysisRunId run, String planSha256,NativeCorrectionResume correctionResume) {
+      this(prepared,initial,verified,budget,owner,run,planSha256,correctionResume,false);
+    }
+    private NativeInitialContinuation(NativeReviewScopePreparation prepared,ObjectNode initial,
+        org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews verified,
+        PrivateModelJobResultStore.ReadingBudgetBinding budget,org.sourceanalysis.app.artifact.RunStoreHandle owner,
+        AnalysisRunId run,String planSha256,NativeCorrectionResume correctionResume,boolean publicationOnly) {
+      this.publicationOnly=publicationOnly;
+      this.prepared=prepared; this.initial=initial; this.verified=verified; this.budget=budget;
+      this.owner=owner; this.run=run; this.planSha256=planSha256;
+      this.correctionResume=correctionResume;
+    }
+    private void consume(OpenedStores stores, AnalysisRunId current, SeparatedBusinessPlan plan) {
+      if (!matches(stores,current,plan))
+        throw new IllegalArgumentException("NATIVE_INITIAL_CONTINUATION_BINDING_DIFFERS");
+      consumed=true;
+    }
+    private boolean matches(OpenedStores stores,AnalysisRunId current,SeparatedBusinessPlan plan) {
+      return !consumed && owner==stores.store() && run.equals(current) && planSha256.equals(plan.sha256());
+    }
+  }
+
+  private static NativeInitialContinuation prepareNativeInitialContinuation(Configuration configuration, OpenedStores stores,
+      SeparatedBusinessPlan plan, ObjectNode execution, AnalysisRunId run) throws IOException {
+    var state=RunStoreBootstrap.reopenAnalysisRun(stores.store(),run).lifecycleState();
+    if (!plan.issueGuidedNative() || plan.savedNativeReviewRun()!=null
+        || state!=org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED) return null;
+    var journal=new PrivateModelJobResultStore(configuration.journalDirectory(),run,"ontology-refinement");
+    ObjectNode initial=journal.readActivityReadingPlan("native-review-initial-execution").orElse(null);
+    boolean corrections=journal.readActivityReadingPlan("native-review-correction-decisions").isPresent();
+    boolean currentPrefix=plan.currentNativeReviewRun()!=null && corrections;
+    boolean outputExists=RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(),run).isPresent();
+    ObjectNode completedReport=journal.readActivityReadingPlan("native-review-execution").orElse(null);
+    boolean complete=completedReport!=null;
+    int maximum=positiveInt(object(plan.document(),"readingBudget"),"maxNewStarts");
+    boolean publicationOnly=plan.currentNativeReviewRun()!=null && complete;
+    if(publicationOnly)requireNativePublicationContinuation(state,outputExists,initial,completedReport,maximum);
+    else if(currentPrefix)requireNativeCorrectionContinuation(state,outputExists,initial,corrections,complete,maximum);
+    else requireNativeInitialContinuation(state,outputExists,initial,corrections,complete,maximum);
+    var prepared=regenerateNativeReview(configuration,stores,plan,execution);
+    var shared=reopenNativeBudget(journal,prepared.budget());
+    var verified=openPreparedNativeReviews(configuration, prepared,stores,plan,journal,run,shared,
+        positiveInt(object(plan.document(),"readingBudget"),"maxNewStarts"),publicationOnly?completedReport:initial);
+    NativeCorrectionResume resume=!publicationOnly && currentPrefix?reopenNativeCorrectionPrefix(prepared,verified,journal,run,shared,maximum):null;
+    return new NativeInitialContinuation(prepared,initial,verified,shared,stores.store(),run,plan.sha256(),resume,publicationOnly);
+  }
+
+  private static void requireNativePublicationContinuation(org.sourceanalysis.app.runtime.AnalysisRunLifecycleState state,
+      boolean outputExists,ObjectNode initial,ObjectNode complete,int maximum) {
+    if(state!=org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED || outputExists || initial==null || complete==null || maximum<1
+        || !initial.path("unknownStarts").isIntegralNumber() || initial.path("unknownStarts").asInt(-1)!=0
+        || !complete.path("unknownStarts").isIntegralNumber() || complete.path("unknownStarts").asInt(-1)!=0
+        || !initial.path("startAttempts").isIntegralNumber() || initial.path("startAttempts").asInt(-1)<0
+        || !complete.path("startAttempts").isIntegralNumber() || complete.path("startAttempts").asInt(-1)<initial.path("startAttempts").asInt()
+        || complete.path("startAttempts").asInt()>maximum
+        || !(complete.has("initialExecution")?complete.path("initialExecution").equals(initial):complete.equals(initial)))
+      throw new OntologyInputFailure("NATIVE_COMPLETED_PUBLICATION_CONTINUATION_NOT_SAFE");
+  }
+
+  private static AnalysisRunReference continueNativeInitialReview(Configuration configuration, OpenedStores stores,
+      AnalysisRunRequest request, SeparatedBusinessPlan plan, AnalysisStepExecutionRequest intent,
+      PersistedOntologyRunExecutor executor, ConfiguredExecutionObservation observation,
+      NativeInitialContinuation continuation) {
+    var history=new PrivateModelJobResultStore(configuration.journalDirectory(),intent.runId(),"ontology-native-initial-continuation");
+    ObjectNode audit=JSON.createObjectNode().put("schemaVersion","ontology-native-initial-continuation")
+        .put("runId",intent.runId().value()).put("planSha256",plan.sha256())
+        .put("frozenSha256",request.ontologyInputs().modelExecutionConfigurationRef().sha256().value())
+        .put("initialReportSha256",sha256(CANONICAL.encodeCanonical(continuation.initial).copyToByteArray()))
+        .put("inheritedStartAttempts",continuation.initial.path("startAttempts").asInt())
+        .put("totalStartLimit",positiveInt(object(plan.document(),"readingBudget"),"maxNewStarts"))
+        .put("cohortId",continuation.budget.cohortId()).put("mode",continuation.publicationOnly?"PUBLISH_AUTHENTICATED_COMPLETED_REVIEW":"CONTINUE_CORRECTIONS_FROM_AUTHENTICATED_INITIAL");
+    if(continuation.correctionResume!=null)audit.put("inheritedCorrectionStartAttempts",continuation.correctionResume.startAttempts())
+        .put("inheritedCorrectionTargets",continuation.correctionResume.reports().size());
+    String key=sha256(CANONICAL.encodeCanonical(audit).copyToByteArray()); history.writeDecision(key,audit);
+    RunStoreBootstrap.transitionAnalysisRun(stores.store(),intent.runId(),
+        org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED,org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING);
+    try {
+      observation.enteredNativeContinuation(continuation,plan,"ontology-native-initial-continuation:"+key);
+      var result=executor.execute(intent);
+      RunStoreBootstrap.recordAnalysisRunOutput(stores.store(),intent.runId(),result);
+      var completed=RunStoreBootstrap.transitionAnalysisRun(stores.store(),intent.runId(),
+          org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING,result.ontologyOutput().executionComplete()
+              ? org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FINISHED : org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED);
+      history.write(key,JSON.createObjectNode().put("schemaVersion","ontology-native-initial-continuation-result")
+          .put("runId",intent.runId().value()).put("lifecycleState",completed.lifecycleState().name())
+          .put("initialReadCheckRedispatches",0));
+      return completed;
+    } catch (RuntimeException | Error failure) {
+      try {
+        if (RunStoreBootstrap.reopenAnalysisRun(stores.store(),intent.runId()).lifecycleState()
+            == org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING)
+          RunStoreBootstrap.transitionAnalysisRun(stores.store(),intent.runId(),org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING,
+              org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED);
+      } catch (RuntimeException transitionFailure) { failure.addSuppressed(transitionFailure); }
+      throw failure;
+    }
+  }
+
+  private static OntologyRunOutput executeNativeReview(Configuration configuration, OpenedStores stores,
+      SeparatedBusinessPlan plan, ObjectNode execution, PersistedAnalysisRunRequest source,
+      AnalysisRunId runId, ArtifactControls controls, NativeInitialContinuation continuation) throws IOException {
+    if (continuation!=null) continuation.consume(stores,runId,plan);
+    var prepared = continuation==null ? regenerateNativeReview(configuration, stores, plan, execution) : continuation.prepared;
+    if(plan.nativeContinuation()) {
+      if(continuation!=null)throw invalid();
+      var input=RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(),runId).request().ontologyInputs().modelExecutionConfigurationRef();
+      var result=adoptNativeSavedMethodPairs(configuration,plan,prepared,runId,input);
+      requireNativeSavedMethodReceipt(configuration,runId,nativeSavedMethodSummary(plan,result),true);
+      var publication=new OntologyCatalogPublisher(stores.outputModules(),stores.evidenceSteps(),stores.outputModules(),controls)
+          .publishNativeContinuation(runId,controls,result,input);
+      return result.outputFor(publication.checkpoint());
+    }
+    if(continuation!=null && continuation.publicationOnly) {
+      var publication=new OntologyCatalogPublisher(stores.outputModules(),stores.evidenceSteps(),stores.outputModules(),controls)
+          .publishNativeFirstReadingReviews(runId,controls,continuation.verified,
+              RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(),runId).request().ontologyInputs().modelExecutionConfigurationRef());
+      return continuation.verified.outputFor(publication.checkpoint());
+    }
+    if (plan.savedNativeReviewRun() != null) {
+      var saved = openSavedNativeReview(configuration, stores, plan, prepared);
+      var journal = new PrivateModelJobResultStore(configuration.journalDirectory(), runId, "ontology-refinement");
+      journal.writeDecision("native-review-execution", saved.summary());
+      var publication = new OntologyCatalogPublisher(stores.outputModules(), stores.evidenceSteps(), stores.outputModules(), controls)
+          .publishNativeFirstReadingReviews(runId, controls, saved.verified(),
+              RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), runId).request().ontologyInputs().modelExecutionConfigurationRef());
+      return saved.verified().outputFor(publication.checkpoint());
+    }
+    var journal = new PrivateModelJobResultStore(configuration.journalDirectory(), runId, "ontology-refinement");
+    var shared = continuation==null ? reopenNativeBudget(journal, prepared.budget()) : continuation.budget;
+    ObjectNode limit = object(plan.document(), "readingBudget");
+    int starts = positiveInt(limit, "maxNewStarts"), concurrency = positiveInt(limit, "maxConcurrency");
+    if ((!ordinaryIndependentReadingPlan(plan.document()) && !shared.isAuthorizedCampaign())
+        || starts > shared.maxStarts() || concurrency > shared.maxConcurrency())
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_CAMPAIGN_LIMIT_INVALID");
+    if (plan.document().has("historicalPreflightCompletion")) {
+      var terminal = prepareHistoricalNativePreflights(configuration,stores,plan,prepared.budget());
+      if (!sameCanonical(terminal.receipt(),object(prepared.binding(),"historicalPreflightWitness"))) throw invalid();
+      terminal.complete();
+    }
+    org.sourceanalysis.app.analysis.knowledge.OntologyBusinessRefiner refiner=null;
+    if(prepared.currentContext()==null || !prepared.currentContext().hasSavedCorrectionRechecks()
+        || !prepared.currentContext().hasOnlySavedCorrectionChecks()) {
+      var model = modelConfiguration(configuration, runId, source.request().ontologyInputs().profile(),
+          prepared.provider(), true, "fast".equals(text(prepared.provider(), "serviceTier")),
+          sourceScopeIndependentReadingPlan(plan.document()) ? providerCallObservers(journal,runId,shared) : null);
+      Map<String, Integer> caps = new LinkedHashMap<>();
+      model.providers().forEach((key, provider) -> caps.put(key, Math.min(concurrency, provider.maxConcurrentJobs())));
+      refiner = new org.sourceanalysis.app.analysis.knowledge.OntologyBusinessRefiner(model.binding("ontologyEntryPair", 0),
+          new org.sourceanalysis.app.runtime.modeljob.BoundedModelJobExecutor(concurrency, caps), journal);
+    }
+    List<String> tasks = new ArrayList<>();
+    for (JsonNode task : prepared.handoff().directory().path("tasks")) tasks.add(text((ObjectNode) task, "taskRef"));
+    tasks.sort(String::compareTo);
+    var scope = new OntologyRefinementInput.Scope(text(prepared.binding(), "scopesSha256"), tasks);
+    var budget = new OntologyRefinementInput.Budget("native-review:" + shared.cohortId(), shared.maxStarts(), concurrency, 0);
+    if(prepared.currentContext()!=null && prepared.currentContext().hasSavedCorrectionRechecks()) {
+      ObjectNode report=journal.readActivityReadingPlan("native-review-execution").orElse(null);
+      if(report==null) {
+        report=prepared.currentContext().executeSavedCorrectionChecks(runId,scope,budget,shared,refiner,journal,starts);
+        journal.writeDecision("native-review-execution",report);
+      }
+      var verified=openPreparedNativeReviews(configuration, prepared,stores,plan,journal,runId,shared,starts,report);
+      var publication=new OntologyCatalogPublisher(stores.outputModules(),stores.evidenceSteps(),stores.outputModules(),controls)
+          .publishNativeFirstReadingReviews(runId,controls,verified,
+              RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(),runId).request().ontologyInputs().modelExecutionConfigurationRef());
+      return verified.outputFor(publication.checkpoint());
+    }
+    ObjectNode initialReport;
+    org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.VerifiedNativeReviews initialVerified;
+    if (continuation==null) {
+      authenticateBlindCheckClaim(configuration, stores, prepared, runId, true);
+      ObjectNode report = new org.sourceanalysis.app.analysis.knowledge.OntologyRecordCorrectionLoop(journal)
+          .executeNativeReviewBatch(runId, scope, budget, shared, refiner, prepared.goals(), starts);
+      initialReport = liveReportWithoutRaw(report); journal.writeDecision("native-review-initial-execution", initialReport);
+      initialVerified = openPreparedNativeReviews(configuration, prepared, stores, plan, journal, runId, shared, starts, initialReport);
+    } else { initialReport=continuation.initial; initialVerified=continuation.verified; }
+    if("READ_CHECK_ONLY".equals(plan.document().path("reviewPhase").asText())) {
+      if(sourceScopeIndependentReadingPlan(plan.document())) saveProviderCallSummary(journal,runId,initialReport);
+      journal.writeDecision("native-review-execution",initialReport);
+      var publication=new OntologyCatalogPublisher(stores.outputModules(),stores.evidenceSteps(),stores.outputModules(),controls)
+          .publishNativeFirstReadingReviews(runId,controls,initialVerified,
+              RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(),runId).request().ontologyInputs().modelExecutionConfigurationRef());
+      return initialVerified.outputFor(publication.checkpoint());
+    }
+    NativeCorrectionResume resume=continuation==null?null:continuation.correctionResume;
+    var correctionSource=prepared.currentContext()==null?initialVerified:prepared.currentContext().forOperationalCorrections(initialVerified);
+    ObjectNode targetDecisions = resume==null?correctionSource.prepareCorrectionDecisions(prepared.goals(), journal, shared):resume.decisions();
+    journal.writeDecision("native-review-correction-decisions", targetDecisions);
+    var correctionProgress = resume==null?correctionSource.beginNativeCorrections(prepared.goals(), targetDecisions, journal, runId, shared):resume.progress();
+    ArrayNode targetReports = resume==null?JsonNodeFactory.instance.arrayNode():resume.reports().deepCopy();
+    int remainingStarts = starts - initialReport.path("startAttempts").asInt() - (resume==null?0:resume.startAttempts());
+    if (2L * correctionProgress.remainingPriorityTargets() > remainingStarts) remainingStarts = 0;
+    while (correctionProgress.hasNext()) {
+      if (2L * correctionProgress.remainingPriorityTargets() > remainingStarts) remainingStarts = 0;
+      ObjectNode goal = correctionProgress.nextGoal();
+      String stable = text(goal, "stableIdentity");
+      int reservedForFollowing = 2 * Math.max(0,correctionProgress.remainingPriorityTargets() - 1);
+      boolean deferredCurrentTarget = prepared.currentContext()!=null && correctionProgress.deferNextTarget();
+      int localMaximum = deferredCurrentTarget ? 0 : Math.min(6,Math.max(0,remainingStarts - reservedForFollowing));
+      localMaximum -= localMaximum % 2;
+      ObjectNode targetReport;
+      if (localMaximum < 2) {
+        targetReport = JsonNodeFactory.instance.objectNode().put("modelStarts",0).put("newModelStarts",0)
+            .put("startAttempts",0).put("unknownStarts",0);
+        for (String list : List.of("tasks","sessions","supplements")) targetReport.putArray(list);
+        targetReport.putArray("dispositions").addObject().put("scopeRef",text(goal,"scopeRef"))
+            .put("state",deferredCurrentTarget ? "NOT_SELECTED_FOR_CURRENT_REPAIR" : "NEW_START_LIMIT");
+      } else {
+        ObjectNode actual = new org.sourceanalysis.app.analysis.knowledge.OntologyRecordCorrectionLoop(journal)
+            .executeScopedLive(runId, scope, budget, shared, refiner,
+                JsonNodeFactory.instance.arrayNode().add(goal), localMaximum);
+        targetReport = liveReportWithoutRaw(actual);
+      }
+      journal.writeDecision("native-record-correction-" + stable, targetReport);
+      ObjectNode targetRow = targetReports.addObject().put("stableIdentity",stable)
+          .put("preparedGoalSha256", sha256(CANONICAL.encodeCanonical(goal).copyToByteArray()));
+      targetRow.set("report",targetReport); correctionProgress.acceptReport(targetRow);
+      remainingStarts -= targetReport.path("startAttempts").asInt();
+      if (targetReport.path("unknownStarts").asInt() > 0) remainingStarts = 0;
+    }
+    correctionProgress.requireComplete();
+    ObjectNode savedReport = org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition
+        .nativeAggregateReport(initialReport, targetDecisions, targetReports);
+    journal.writeDecision("native-review-execution", savedReport);
+    var verified = openPreparedNativeReviews(configuration, prepared, stores, plan, journal, runId, shared, starts, savedReport);
+    var publication = new OntologyCatalogPublisher(stores.outputModules(), stores.evidenceSteps(), stores.outputModules(), controls)
+        .publishNativeFirstReadingReviews(runId, controls, verified,
+            RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), runId).request().ontologyInputs().modelExecutionConfigurationRef());
+    return verified.outputFor(publication.checkpoint());
   }
 
   private record ScopedRelationPreparation(ObjectNode input,
@@ -2449,11 +5631,8 @@ public final class OntologyConfiguredRuntime {
         || arguments.nativeCorrectionGoal() != null) throw invalid();
     precheckCurrentAcceptance(plan);
     try (OpenedStores stores = OpenedStores.open(configuration)) {
-      ModulePublicationReference declaredCheckpoint = plan.inputCheckpoint();
-      var address = (org.sourceanalysis.app.artifact.AnalysisStepModuleAddress)
-          declaredCheckpoint.address();
       PersistedAnalysisRunRequest source =
-          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), address.runId());
+          RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), plan.inputSourceRun());
       AnalysisRunRequest sourceRequest = source.request();
       if (sourceRequest.requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS) throw invalid();
       OntologyRunInputs sourceInputs = sourceRequest.ontologyInputs();
@@ -2463,7 +5642,23 @@ public final class OntologyConfiguredRuntime {
       if (!CANONICAL.encodeCanonical(sourceWire).equals(source.canonicalJson())) throw invalid();
       ArtifactControls controls = refinementOutputControls(sourceInputs.evidenceInput().expectedControls(), stores);
       ObjectNode frozen = separatedBusinessFrozen(configuration, plan, source, sourceWire, controls);
-      if (plan.evidenceHistory()) {
+      if (plan.savedReferenceCore()) {
+        requireNativeOutputPolicy(stores, true);
+        var verified = prepareSavedReferenceCore(configuration, stores, plan);
+        object(frozen, "refinementExecution").set("savedReferenceCoreBinding", verified.binding());
+        validateFrozenSavedReferenceCore(frozen);
+      } else if (plan.cumulativeNative()) {
+        requireNativeOutputPolicy(stores, true);
+        var verified = prepareCumulativeNative(configuration, stores, plan, null);
+        object(frozen, "refinementExecution").set("cumulativePreparation", verified.binding());
+        validateFrozenNativeReview(frozen);
+      } else if (plan.nativeFirstReading()) {
+        requireNativeOutputPolicy(stores, plan.issueGuidedNative());
+        var nativeScope = prepareNativeReviewScope(configuration, stores, plan, null);
+        object(frozen, "refinementExecution").set("nativePreparation", nativeScope.binding());
+        object(frozen, "refinementExecution").set("providerIdentity", nativeScope.provider());
+        validateFrozenNativeReview(frozen);
+      } else if (plan.evidenceHistory()) {
         var verified = prepareEvidenceHistory(configuration,stores,plan,null);
         object(frozen,"refinementExecution").set("evidenceHistoryBinding",verified.binding());
         validateFrozenAdoptedCitationHistoryMigration(frozen);
@@ -2519,7 +5714,13 @@ public final class OntologyConfiguredRuntime {
           prepared.inputs(frozenRef), sourceRequest.selectedSourceBasis());
       AnalysisRunReference queued = new LocalRepositoryAnalysisAgent(stores.store()).start(request);
       if (arguments.json()) {
-        output.println(plan.evidenceHistory()
+        output.println(plan.savedReferenceCore()
+            ? savedReferenceCoreSummary("start", request, queued, null)
+            : plan.cumulativeNative()
+            ? cumulativeNativeSummary("start", request, queued, null)
+            : plan.nativeFirstReading()
+            ? nativeReviewSummary(configuration, "start", request, queued, null, plan.sha256())
+            : plan.evidenceHistory()
             ? evidenceHistorySummary(configuration,SourceAnalysisCliCommandResult.compactBusinessViewJson("start",request,queued,null),queued,plan.sha256())
             : plan.scopedLive() ? liveSummary(configuration, "start", request, queued, null, plan.sha256())
             : plan.currentRecordCorrection()
@@ -2536,7 +5737,7 @@ public final class OntologyConfiguredRuntime {
   }
 
   private static int executeStep(
-      Configuration configuration, Arguments arguments, PrintWriter output) throws IOException {
+      Configuration configuration, Path configFile, Arguments arguments, PrintWriter output) throws IOException {
     if (arguments.runId() == null) {
       throw invalid();
     }
@@ -2548,21 +5749,80 @@ public final class OntologyConfiguredRuntime {
     }
 
     try (OpenedStores stores = OpenedStores.open(configuration)) {
+      RunStoreBootstrap.reopenAnalysisRun(stores.store(), arguments.runId());
       PersistedAnalysisRunRequest persisted =
           RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), arguments.runId());
+      if (persisted.request().requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS) throw invalid();
+      ConfiguredExecutionObservation observation =
+          new ConfiguredExecutionObservation(configuration, configFile, stores, arguments, persisted);
+      var rendered = new java.io.StringWriter();
+      int code;
+      try {
+        code = executeObservedStep(configuration, stores, arguments, new PrintWriter(rendered), persisted, observation);
+      } catch (RuntimeException | IOException failure) {
+        try {
+          String reference = observation.returned(2, failure);
+          if (arguments.json()) {
+            ObjectNode summary = JSON.createObjectNode().put("schemaVersion", "ontology-cli-controlled-execution-failure")
+                .put("operation", arguments.savedOutcomesOnly() ? "recover-saved-outcomes" : "execute-step")
+                .put("runId", arguments.runId().value()).put("commandReturnCode", 2)
+                .put("code", "CONTROLLED_EXECUTION_FAILURE").put("executionObservationRef", reference)
+                .put("freshExecutionQualification", false);
+            output.println(new String(CANONICAL.encodeCanonical(summary).copyToByteArray(), StandardCharsets.UTF_8));
+          }
+        }
+        catch (RuntimeException observationFailure) { failure.addSuppressed(observationFailure); }
+        throw failure;
+      }
+      String reference = observation.returned(code, null);
+      if (arguments.json() && !rendered.toString().isBlank()) {
+        JsonNode summary = JSON.readTree(rendered.toString());
+        if (!(summary instanceof ObjectNode object)) throw invalid();
+        object.put("executionObservationRef", reference);
+        output.println(new String(CANONICAL.encodeCanonical(object).copyToByteArray(), StandardCharsets.UTF_8));
+      } else output.print(rendered.toString());
+      return code;
+    }
+  }
+
+  private static int executeObservedStep(Configuration configuration, OpenedStores stores,
+      Arguments arguments, PrintWriter output, PersistedAnalysisRunRequest persisted,
+      ConfiguredExecutionObservation observation) throws IOException {
+      try (OntologyRunOperation operation = acquireOntologyRunOperation(
+          configuration.journalDirectory(), configuration.runStore(), arguments.runId())) {
       AnalysisRunRequest request = persisted.request();
       if (request.requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS) {
         throw invalid();
       }
       OntologyRunInputs savedInputs = request.ontologyInputs();
+      if (arguments.savedOutcomesOnly()) {
+        requireSavedPublicationRecovery(
+            RunStoreBootstrap.reopenAnalysisRun(stores.store(), arguments.runId()).lifecycleState(),
+            RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), arguments.runId()).isPresent(),
+            savedInputs.scopeSelection() != null, arguments.target() != Target.REFINEMENT);
+      }
       if ((arguments.target() == Target.SINGLE)
           != (savedInputs.operation() == OntologyRunInputs.Operation.SINGLE)) {
         throw invalid();
       }
 
-      FrozenConfiguration savedFrozen = reopenFrozen(configuration, savedInputs.modelExecutionConfigurationRef());
+      if (arguments.savedOutcomesOnly() && arguments.target() == Target.CATALOG
+          && savedInputs.scopeSelection() != null && savedInputs.scopeSelection().readingKind() == null
+          && usesBoundedSavedCatalogConfiguration(configuration.journalDirectory(),
+              savedInputs.modelExecutionConfigurationRef())) {
+        return recoverBoundedSavedCatalog(configuration, stores, arguments, request, output, observation);
+      }
+      FrozenConfiguration savedFrozen = stores.reopenFrozen(configuration, savedInputs.modelExecutionConfigurationRef());
+      if (!arguments.savedOutcomesOnly()) {
+        requireReadingDrivenDispatch(savedFrozen.document);
+        requireNativeDispatchCampaign(savedFrozen.document);
+      }
+      if (savedFrozen.kind() == FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW || savedFrozen.kind() == FrozenConfigurationKind.SAVED_REFERENCE_CORE) {
+        OpenedStores nativeStores = stores.withOutputRegistry(frozenOutputRegistry(savedFrozen));
+        return executeSeparatedBusiness(configuration, nativeStores, arguments, output, request, savedFrozen, observation);
+      }
       if (savedFrozen.kind() == FrozenConfigurationKind.ADOPTED_CITATION_HISTORY_MIGRATION || savedFrozen.kind() == FrozenConfigurationKind.SCOPED_LIVE_CITATION_REPLACEMENT || savedFrozen.kind() == FrozenConfigurationKind.SCOPED_LIVE_DEPENDENCY_AND_REVIEW || savedFrozen.kind() == FrozenConfigurationKind.SCOPED_LIVE_REVIEW || savedFrozen.kind() == FrozenConfigurationKind.SAVED_SCOPED_CORRECTIONS || savedFrozen.kind() == FrozenConfigurationKind.SAVED_SCOPED_RELATIONS || savedFrozen.kind() == FrozenConfigurationKind.REVIEWED_COMPOSITIONS || savedFrozen.kind() == FrozenConfigurationKind.SEPARATED_HANDOFF_OR_VIEW || savedFrozen.kind() == FrozenConfigurationKind.LEGACY_REVIEWED_VIEW_ADOPTION || savedFrozen.kind() == FrozenConfigurationKind.SEMANTIC_CURRENT_BUSINESS_VIEW || savedFrozen.kind() == FrozenConfigurationKind.RESOLVED_SEMANTIC_BUSINESS_VIEW || (savedFrozen.kind() == FrozenConfigurationKind.PROTECTED_CORRESPONDENCE_BUSINESS_VIEW || savedFrozen.kind() == FrozenConfigurationKind.INDEPENDENT_SOURCE_BUSINESS_VIEW || savedFrozen.kind() == FrozenConfigurationKind.SCOPED_SOURCE_BUSINESS_VIEW || savedFrozen.kind() == FrozenConfigurationKind.COMPATIBLE_REVIEWED_SOURCE_BUSINESS_VIEW || savedFrozen.kind() == FrozenConfigurationKind.SCOPED_REFERENCE_BUSINESS_VIEW || savedFrozen.kind() == FrozenConfigurationKind.COMPACT_BUSINESS_READINESS || savedFrozen.kind() == FrozenConfigurationKind.CURRENT_RECORD_CORRECTION)) {
-        return executeSeparatedBusiness(configuration, stores, arguments, output, request, savedFrozen);
+        return executeSeparatedBusiness(configuration, stores, arguments, output, request, savedFrozen, observation);
       }
 
       ModulePublicationReference first = savedInputs.firstRoundCheckpoint();
@@ -2588,6 +5848,8 @@ public final class OntologyConfiguredRuntime {
         }
       }
 
+      Set<OntologyUseKind> summaryKinds = scopedRun && arguments.target() != Target.REFINEMENT
+          ? scopedSummaryKinds(savedFrozen.document, savedInputs, savedFrozen.verifiedManifest) : Set.of();
       PersistedOntologyRunExecutor executor =
           preflightExecutor(
               configuration,
@@ -2596,12 +5858,17 @@ public final class OntologyConfiguredRuntime {
               first,
               request,
               savedInputs,
-              arguments.refinementPlan());
+              arguments.refinementPlan(),
+              savedFrozen);
 
+      if (arguments.savedOutcomesOnly()) executor = executor.withSavedOutcomesOnly();
+      PersistedOntologyRunExecutor observedExecutor = executor;
       RepositoryAnalysisAgent agent =
           new LocalRepositoryAnalysisAgent(
               stores.store(),
-              RepositoryAnalysisRunCoordinator.configured(executor::execute),
+              RepositoryAnalysisRunCoordinator.configured(executionRequest -> {
+                observation.entered(); return observedExecutor.execute(executionRequest);
+              }),
               null,
               new OntologyArtifactReader(stores.outputModules(), stores.evidenceSteps()));
       AnalysisStepExecutionRequest execution =
@@ -2614,33 +5881,169 @@ public final class OntologyConfiguredRuntime {
                       : AnalysisExecutionIntent.CONSOLIDATE_ONTOLOGY,
               arguments.firstRoundModelBatch(),
               null);
-      AnalysisRunReference completed = agent.executeStep(execution);
+      AnalysisRunReference completed = arguments.savedOutcomesOnly()
+          ? recoverSavedPublication(configuration, stores, request, execution, executor, observation)
+          : agent.executeStep(execution);
       if (arguments.json()) {
         var inspection = agent.inspect(completed.runId().value());
         output.println(
             SourceAnalysisCliCommandResult.json(
-                "execute-step", request, inspection.analysisRun(), inspection.output(),
-                scopedRun && arguments.target() != Target.REFINEMENT
-                    ? scopedSummaryKinds(savedFrozen.document, savedInputs) : Set.of()));
+                arguments.savedOutcomesOnly() ? "recover-saved-outcomes" : "execute-step",
+                request, inspection.analysisRun(), inspection.output(),
+                summaryKinds));
       } else {
         output.printf("runId=%s%n", completed.runId().value());
         output.printf("lifecycleState=%s%n", completed.lifecycleState());
       }
       return 0;
+      }
+  }
+
+  /** Routing only: the chosen consumer must still authenticate all bytes and the complete value. */
+  private static boolean usesBoundedSavedCatalogConfiguration(Path journal, ArtifactReference reference)
+      throws IOException {
+    if (!reference.artifactId().value().equals(FROZEN_PREFIX + reference.sha256().value())) throw invalid();
+    Path file = journal.resolve("ontology-configurations").resolve(reference.sha256().value() + ".json");
+    if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+        || !file.toRealPath().equals(file)) throw invalid();
+    byte[] prefix;
+    try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+      prefix = input.readNBytes(1_048_576);
+    }
+    try (var parser = JSON.getFactory().createParser(prefix)) {
+      if (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.START_OBJECT) throw invalid();
+      while (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.END_OBJECT) {
+        if (parser.currentToken() != com.fasterxml.jackson.core.JsonToken.FIELD_NAME) throw invalid();
+        String field = parser.currentName(); parser.nextToken();
+        if ("schemaVersion".equals(field)) {
+          if (parser.currentToken() != com.fasterxml.jackson.core.JsonToken.VALUE_STRING) throw invalid();
+          return Set.of(SOURCE_BOUND_FIRST_LAYER_VALIDATION_SCHEMA,
+              OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION,
+              OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION).contains(parser.getText());
+        }
+        parser.skipChildren();
+      }
+    }
+    throw invalid();
+  }
+
+  /** Full original identity is regenerated without materializing the embedded legacy manifest. */
+  private static int recoverBoundedSavedCatalog(Configuration configuration, OpenedStores stores,
+      Arguments arguments, AnalysisRunRequest request, PrintWriter output,
+      ConfiguredExecutionObservation observation) throws IOException {
+    Prepared prepared = prepareForInspection(configuration, stores, request);
+    var inputs = request.ontologyInputs();
+    var context = java.util.Objects.requireNonNull(prepared.useExecutionContext);
+    if (!inputs.equals(prepared.inputs(inputs.modelExecutionConfigurationRef()))
+        || !request.selectedSourceBasis().equals(prepared.sourceBasis)
+        || inputs.operation() != OntologyRunInputs.Operation.CATALOG)
+      throw invalid();
+    var authentication = new PrivateModelJobResultStore(configuration.journalDirectory(),
+        arguments.runId(), "ontology-saved-source-authentication");
+    ObjectNode proof = JSON.createObjectNode().put("schemaVersion", "ontology-saved-source-authentication")
+        .put("runId", arguments.runId().value())
+        .put("requestSha256", sha256(RunStoreBootstrap.reopenPersistedAnalysisRunRequest(
+            stores.store(), arguments.runId()).canonicalJson().copyToByteArray()))
+        .put("frozenSha256", inputs.modelExecutionConfigurationRef().sha256().value())
+        .put("authenticationPath", "BOUNDED_ORIGINAL_FROZEN")
+        .put("providerStarts", 0).put("budgetReservations", 0);
+    authentication.writeDecision(sha256(CANONICAL.encodeCanonical(proof).copyToByteArray()), proof);
+    var modules = scopedPrerequisiteStore(configuration, stores,
+        inputs.scopeSelection().prerequisiteRuns().stream().map(OntologyRunInputs.PrerequisiteRun::runId).toList(),
+        request.selectedSourceBasis(), context.manifest());
+    ObjectNode identity = context.providerExecutionIdentity();
+    var executor = new PersistedOntologyRunExecutor(stores.store(), frozenInputs -> {
+        if (!inputs.equals(frozenInputs)) throw invalid();
+        return prepared.corpus;
+      }, modules, stores.evidenceSteps(), run -> modelConfiguration(configuration, run, inputs.profile(),
+          identity, true, "fast".equals(text(identity, "serviceTier"))),
+      prepared.outputControls, context, null,
+      scopedProjectionVerifier(stores.store(), configuration.journalDirectory())).withSavedOutcomesOnly();
+    var execution = new AnalysisStepExecutionRequest(arguments.runId(),
+        AnalysisExecutionIntent.CONSOLIDATE_SCOPED_ONTOLOGY, null, null);
+    var completed = recoverSavedPublication(configuration, stores, request, execution, executor, observation);
+    var kinds = scopedSummaryKinds(prepared.frozen, inputs, context.manifest());
+    output.println(SourceAnalysisCliCommandResult.json("recover-saved-outcomes", request, completed,
+        RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), arguments.runId()).orElse(null), kinds));
+    return 0;
+  }
+
+  private static void requireSavedPublicationRecovery(
+      org.sourceanalysis.app.runtime.AnalysisRunLifecycleState state,
+      boolean outputExists, boolean scoped, boolean firstReading) {
+    if (state != org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED
+        || outputExists || !scoped || !firstReading) throw invalid();
+  }
+
+  /** Explicit same-run publication recovery; the executor refuses every unsaved model outcome. */
+  private static AnalysisRunReference recoverSavedPublication(
+      Configuration configuration, OpenedStores stores, AnalysisRunRequest request,
+      AnalysisStepExecutionRequest execution, PersistedOntologyRunExecutor executor,
+      ConfiguredExecutionObservation observation) {
+    var prior = RunStoreBootstrap.reopenAnalysisRun(stores.store(), execution.runId());
+    requireSavedPublicationRecovery(prior.lifecycleState(),
+        RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), execution.runId()).isPresent(),
+        request.ontologyInputs().scopeSelection() != null,
+        request.ontologyInputs().operation() == OntologyRunInputs.Operation.SINGLE
+            || request.ontologyInputs().operation() == OntologyRunInputs.Operation.CATALOG);
+    var history = new org.sourceanalysis.app.runtime.modeljob.PrivateModelJobResultStore(
+        configuration.journalDirectory(), execution.runId(), "ontology-publication-recovery");
+    ObjectNode audit = JSON.createObjectNode().put("schemaVersion", "ontology-saved-publication-recovery")
+        .put("runId", execution.runId().value()).put("priorLifecycleState", prior.lifecycleState().name())
+        .put("mode", "SAVED_OUTCOMES_ONLY").put("newModelStartsAllowed", 0);
+    audit.set("frozenConfiguration", referenceNode(request.ontologyInputs().modelExecutionConfigurationRef()));
+    String key = sha256(CANONICAL.encodeCanonical(audit).copyToByteArray());
+    history.writeDecision(key, audit);
+    RunStoreBootstrap.transitionAnalysisRun(stores.store(), execution.runId(),
+        org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED,
+        org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING);
+    try {
+      observation.entered();
+      var result = executor.execute(execution);
+      RunStoreBootstrap.recordAnalysisRunOutput(stores.store(), execution.runId(), result);
+      var completed = RunStoreBootstrap.transitionAnalysisRun(stores.store(), execution.runId(),
+          org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING,
+          result.ontologyOutput().executionComplete()
+              ? org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FINISHED
+              : org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED);
+      history.write(key, JSON.createObjectNode().put("schemaVersion", "ontology-saved-publication-recovery-result")
+          .put("runId", execution.runId().value()).put("lifecycleState", completed.lifecycleState().name())
+          .put("newModelStarts", 0));
+      return completed;
+    } catch (RuntimeException | Error failure) {
+      try {
+        var trace = new java.io.StringWriter(); failure.printStackTrace(new PrintWriter(trace));
+        history.writeTerminalFailure(key, JSON.createObjectNode()
+            .put("schemaVersion", "ontology-saved-publication-recovery-failure")
+            .put("runId", execution.runId().value()).put("privateStacktrace", trace.toString()));
+      } catch (RuntimeException receiptFailure) { failure.addSuppressed(receiptFailure); }
+      try {
+        RunStoreBootstrap.transitionAnalysisRun(stores.store(), execution.runId(),
+            org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.RUNNING,
+            org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED);
+      } catch (RuntimeException transitionFailure) { failure.addSuppressed(transitionFailure); }
+      throw failure;
     }
   }
 
   private static int executeSeparatedBusiness(
       Configuration configuration, OpenedStores stores, Arguments arguments, PrintWriter output,
-      AnalysisRunRequest request, FrozenConfiguration frozen) throws IOException {
+      AnalysisRunRequest request, FrozenConfiguration frozen,
+      ConfiguredExecutionObservation observation) throws IOException {
     if (arguments.target() != Target.REFINEMENT || arguments.firstRoundModelBatch() != null
         || request.ontologyInputs().scopeSelection() == null) throw invalid();
     SeparatedBusinessPlan plan = SeparatedBusinessPlan.load(arguments.refinementPlan());
     ObjectNode execution = object(frozen.document(), "refinementExecution");
     if (!plan.sha256().equals(text(execution, "planSha256"))
         || !plan.document().equals(object(execution, "plan"))) throw invalid();
+    if (standaloneSourceScopePlan(plan.document())) {
+      ObjectNode frozenProvider = object(object(object(frozen.document(), "normalizedConfig"), "modelJobs"), "provider");
+      if (!configuration.provider().timeout().equals(ModelJobProviderConfiguration.load(frozenProvider).timeout())) {
+        throw new OntologyInputFailure("ONTOLOGY_NATIVE_READING_TIMEOUT_DIFFERS");
+      }
+    }
     AnalysisRunRequest source = usesPersistedSeparatedSource(plan)
-        ? RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), plan.inputCheckpoint().address().runId()).request()
+        ? RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), plan.inputSourceRun()).request()
         : ONTOLOGY_CODEC.requestFromJson(object(execution, "sourceRequest"));
     Prepared binding = new Prepared(source.ontologyInputs(), source.selectedSourceBasis(), null,
         refinementOutputControls(source.ontologyInputs().evidenceInput().expectedControls(), stores),
@@ -2651,27 +6054,44 @@ public final class OntologyConfiguredRuntime {
             || !sameFrozenProfile(object(frozen.document(), "profile"), source.ontologyInputs().profile())
             || !referenceNode(source.ontologyInputs().modelExecutionConfigurationRef()).equals(object(execution, "budgetSourceConfigurationRef"))))
         || !controlsNode(binding.outputControls()).equals(object(frozen.document(), "outputControls"))) throw invalid();
+    NativeInitialContinuation initialContinuation=plan.issueGuidedNative() && !plan.nativeContinuation() && !plan.cumulativeNative()
+        ? prepareNativeInitialContinuation(configuration,stores,plan,execution,arguments.runId()) : null;
     OntologyRefinementExecutionContext context = OntologyRefinementExecutionContext.separatedBusinessView(
         (runId, controls) -> executeSeparatedBusinessWork(configuration, stores, plan, execution, runId, controls,
             frozen.kind() == FrozenConfigurationKind.SEMANTIC_CURRENT_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.RESOLVED_SEMANTIC_BUSINESS_VIEW || (frozen.kind() == FrozenConfigurationKind.PROTECTED_CORRESPONDENCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.INDEPENDENT_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.SCOPED_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.COMPATIBLE_REVIEWED_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.SCOPED_REFERENCE_BUSINESS_VIEW),
             frozen.kind() == FrozenConfigurationKind.RESOLVED_SEMANTIC_BUSINESS_VIEW || (frozen.kind() == FrozenConfigurationKind.PROTECTED_CORRESPONDENCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.INDEPENDENT_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.SCOPED_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.COMPATIBLE_REVIEWED_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.SCOPED_REFERENCE_BUSINESS_VIEW),
-            (frozen.kind() == FrozenConfigurationKind.PROTECTED_CORRESPONDENCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.INDEPENDENT_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.SCOPED_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.COMPATIBLE_REVIEWED_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.SCOPED_REFERENCE_BUSINESS_VIEW)));
+            (frozen.kind() == FrozenConfigurationKind.PROTECTED_CORRESPONDENCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.INDEPENDENT_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.SCOPED_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.COMPATIBLE_REVIEWED_SOURCE_BUSINESS_VIEW || frozen.kind() == FrozenConfigurationKind.SCOPED_REFERENCE_BUSINESS_VIEW),initialContinuation));
     PersistedOntologyRunExecutor executor = new PersistedOntologyRunExecutor(
         stores.store(), ignored -> { throw invalid(); }, stores.outputModules(), stores.evidenceSteps(),
         ignored -> { throw invalid(); }, binding.outputControls(), null, context);
     RepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(
-        stores.store(), RepositoryAnalysisRunCoordinator.configured(executor::execute), null,
+        stores.store(), RepositoryAnalysisRunCoordinator.configured(executionRequest -> {
+          observation.entered(); return executor.execute(executionRequest);
+        }), null,
         new OntologyArtifactReader(stores.outputModules(), stores.evidenceSteps()));
     AnalysisRunReference completed;
     try {
-      completed = agent.executeStep(new AnalysisStepExecutionRequest(arguments.runId(),
-          AnalysisExecutionIntent.CONSOLIDATE_SCOPED_ONTOLOGY, null, null));
+      var intent=new AnalysisStepExecutionRequest(arguments.runId(),AnalysisExecutionIntent.CONSOLIDATE_SCOPED_ONTOLOGY,null,null);
+      completed = initialContinuation==null ? agent.executeStep(intent)
+          : continueNativeInitialReview(configuration,stores,request,plan,intent,executor,observation,initialContinuation);
     } catch (RuntimeException failure) {
       completed = RunStoreBootstrap.reopenAnalysisRun(stores.store(), arguments.runId());
       if (completed.lifecycleState() != org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED
           || RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), arguments.runId()).isPresent()) throw failure;
       if (plan.currentRecordCorrection() && frozen.kind() == FrozenConfigurationKind.CURRENT_RECORD_CORRECTION)
         saveCurrentCorrectionControlFailure(configuration, stores, plan, completed.runId(), failure);
+      if (plan.nativeFirstReading() && !plan.cumulativeNative()) {
+        var journal=new PrivateModelJobResultStore(configuration.journalDirectory(),completed.runId(),"ontology-refinement");
+        String phase="PHASE_RECEIPT_UNAVAILABLE";
+        try {
+          phase=journal.readActivityReadingPlan("native-review-execution").isPresent()?"PUBLICATION"
+              : journal.readActivityReadingPlan("native-review-correction-decisions").isPresent()?"CORRECTION"
+              : journal.readActivityReadingPlan("native-review-initial-execution").isPresent()?"INITIAL_AUTHENTICATION_OR_TARGET_PREPARATION"
+              : "INITIAL_READING_OR_PREPARATION";
+        } catch(RuntimeException unreadable) {failure.addSuppressed(unreadable);}
+        saveNativeReviewControlFailure(new PrivateModelJobResultStore(configuration.journalDirectory(),completed.runId(),"ontology-native-review-control"),
+            completed.runId(),plan.sha256(),phase,failure);
+      }
       if (plan.evidenceHistory()) {
         var control = evidenceHistoryControl(configuration,completed.runId());
         if (control.readTerminalFailure("control").isEmpty())
@@ -2685,7 +6105,13 @@ public final class OntologyConfiguredRuntime {
     }
     if (arguments.json()) {
       var inspection = agent.inspect(completed.runId().value());
-      output.println(plan.evidenceHistory()
+      output.println(plan.savedReferenceCore()
+          ? savedReferenceCoreSummary("execute-step", request, inspection.analysisRun(), inspection.output())
+          : plan.cumulativeNative()
+          ? cumulativeNativeSummary("execute-step", request, inspection.analysisRun(), inspection.output())
+          : plan.nativeFirstReading()
+          ? nativeReviewSummary(configuration, "execute-step", request, inspection.analysisRun(), inspection.output(), plan.sha256())
+          : plan.evidenceHistory()
           ? evidenceHistorySummary(configuration,SourceAnalysisCliCommandResult.compactBusinessViewJson("execute-step",request,inspection.analysisRun(),inspection.output()),inspection.analysisRun(),plan.sha256())
           : plan.scopedLive() ? liveSummary(configuration, "execute-step", request, inspection.analysisRun(), inspection.output(), plan.sha256())
           : plan.currentRecordCorrection() && frozen.kind() == FrozenConfigurationKind.CURRENT_RECORD_CORRECTION
@@ -2700,7 +6126,7 @@ public final class OntologyConfiguredRuntime {
       output.printf("runId=%s%n", completed.runId().value());
       output.printf("lifecycleState=%s%n", completed.lifecycleState());
     }
-    return separatedResultExitCode(plan.currentRecordCorrection(), plan.scopedRelations() || plan.scopedLive() || plan.evidenceHistory(), completed.lifecycleState());
+    return separatedResultExitCode(plan.currentRecordCorrection(), plan.savedReferenceCore() || plan.scopedRelations() || plan.scopedLive() || plan.evidenceHistory() || plan.nativeFirstReading(), completed.lifecycleState());
   }
 
   private static int separatedResultExitCode(boolean currentCorrection, boolean scopedRelations,
@@ -2709,14 +6135,53 @@ public final class OntologyConfiguredRuntime {
         && state == org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FAILED ? 2 : 0;
   }
 
+  private static String savedReferenceCoreSummary(String command, AnalysisRunRequest request,
+      AnalysisRunReference run, AnalysisRunOutput output) throws IOException {
+    String summary = SourceAnalysisCliCommandResult.json(command, request, run, output);
+    if (output != null && output.ontologyOutput() != null && output.ontologyOutput().catalogCheckpoint() != null)
+      summary = SourceAnalysisCliCommandResult.withQueryableKeys(summary,
+          List.of("ONTOLOGY_CATALOG", "ONTOLOGY_COVERAGE", "ONTOLOGY_SOURCE_MAP", "ONTOLOGY_ADMISSION"),
+          org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER);
+    ObjectNode result = (ObjectNode) CANONICAL.parseStrictJson(ImmutableBytes.copyOf(summary.getBytes(StandardCharsets.UTF_8)));
+    ObjectNode scope = object(result, "scope"); scope.put("mode", "SAVED_REFERENCE_CORE")
+        .put("requiredScopeCompleteMeaning", "PARTIAL_REFERENCE_CORE_ONLY");
+    ObjectNode counts = object(result, "counts"); counts.put("stageTasks", 0).put("physicalStarts", 0);
+    return new String(CANONICAL.encodeCanonical(result).copyToByteArray(), StandardCharsets.UTF_8);
+  }
+
+  private static String cumulativeNativeSummary(String command, AnalysisRunRequest request,
+      AnalysisRunReference run, AnalysisRunOutput output) throws IOException {
+    String summary = SourceAnalysisCliCommandResult.json(command, request, run, output);
+    if (output != null && output.ontologyOutput() != null && output.ontologyOutput().catalogCheckpoint() != null)
+      summary = SourceAnalysisCliCommandResult.withQueryableKeys(summary,
+          List.of("ONTOLOGY_CATALOG", "ONTOLOGY_COVERAGE", "ONTOLOGY_SOURCE_MAP", "ONTOLOGY_ADMISSION"),
+          org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER);
+    ObjectNode result = (ObjectNode) CANONICAL.parseStrictJson(ImmutableBytes.copyOf(summary.getBytes(StandardCharsets.UTF_8)));
+    object(result, "scope").put("mode", "CUMULATIVE_NATIVE_REVIEW");
+    object(result, "counts").put("stageTasks", 0).put("physicalStarts", 0);
+    return new String(CANONICAL.encodeCanonical(result).copyToByteArray(), StandardCharsets.UTF_8);
+  }
+
   private static OntologyRunOutput executeSeparatedBusinessWork(
       Configuration configuration, OpenedStores stores, SeparatedBusinessPlan plan, ObjectNode execution,
-      AnalysisRunId runId, ArtifactControls controls, boolean completeSemantics, boolean resolveSemantics, boolean protectedCorrespondence) {
+      AnalysisRunId runId, ArtifactControls controls, boolean completeSemantics, boolean resolveSemantics, boolean protectedCorrespondence,
+      NativeInitialContinuation initialContinuation) {
+    if (plan.cumulativeNative()) {
+      try {
+        verifyCumulativeSourceRequest(stores, plan, execution);
+        var verified = prepareCumulativeNative(configuration, stores, plan, object(execution, "cumulativePreparation"));
+        var input = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), runId).request()
+            .ontologyInputs().modelExecutionConfigurationRef();
+        var publication = new OntologyCatalogPublisher(stores.outputModules(), stores.evidenceSteps(), stores.outputModules(), controls)
+            .publishCumulativeNative(runId, controls, verified, input);
+        return verified.outputFor(publication.checkpoint());
+      } catch (IOException unavailable) { throw new IllegalStateException("CUMULATIVE_NATIVE_SOURCE_READ_FAILED", unavailable); }
+    }
     ModulePublicationReference checkpoint = plan.inputCheckpoint();
     var address = (org.sourceanalysis.app.artifact.AnalysisStepModuleAddress) checkpoint.address();
     PersistedAnalysisRunRequest saved = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), address.runId());
-    if (saved.analysisRun().lifecycleState() != org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FINISHED
-        || (!plan.compactReadiness() && !plan.currentRecordCorrection() && !plan.reviewedCompositions() && !plan.scopedRelations() && !plan.scopedLive() && !plan.evidenceHistory()
+    if (!nativeParentLifecycleAllowed(plan.issueGuidedNative() || plan.savedReferenceCore(), saved.analysisRun().lifecycleState())
+        || (!plan.savedReferenceCore() && !plan.compactReadiness() && !plan.currentRecordCorrection() && !plan.reviewedCompositions() && !plan.scopedRelations() && !plan.scopedLive() && !plan.evidenceHistory() && !plan.nativeFirstReading()
             && !sameCanonical(ONTOLOGY_CODEC.requestJson(saved.request()), object(execution, "sourceRequest")))
         || !referenceNode(new ArtifactReference(saved.analysisRun().analysisRunRequestReference().analysisRunRequestId(),
             saved.analysisRun().analysisRunRequestReference().sha256())).equals(object(execution, "sourceRequestReference"))) throw invalid();
@@ -2726,6 +6191,20 @@ public final class OntologyConfiguredRuntime {
         || !saved.request().selectedSourceBasis().equals(current.sourceBasis())
         || !saved.request().ontologyInputs().evidenceInput().step05Reference().equals(current.evidencePublication())
         || !saved.request().ontologyInputs().manifestFingerprint().equals(current.manifestFingerprint())) throw invalid();
+    if (plan.savedReferenceCore()) {
+      try {
+        var verified = prepareSavedReferenceCore(configuration, stores, plan);
+        if (!sameCanonical(verified.binding(), object(execution, "savedReferenceCoreBinding"))) throw invalid();
+        var publication = new OntologyCatalogPublisher(stores.outputModules(), stores.evidenceSteps(), stores.outputModules(), controls)
+            .publishSavedReferenceCore(runId, controls, verified,
+                RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), runId).request().ontologyInputs().modelExecutionConfigurationRef());
+        return verified.outputFor(publication.checkpoint());
+      } catch (IOException unavailable) { throw new IllegalStateException("SAVED_REFERENCE_SOURCE_READ_FAILED", unavailable); }
+    }
+    if (plan.nativeFirstReading()) {
+      try { return executeNativeReview(configuration, stores, plan, execution, saved, runId, controls,initialContinuation); }
+      catch (IOException unavailable) { throw new IllegalStateException("NATIVE_REVIEW_SOURCE_READ_FAILED", unavailable); }
+    }
     if (plan.evidenceHistory()) {
       try {
         var verified = prepareEvidenceHistory(configuration,stores,plan,object(execution,"evidenceHistoryBinding"));
@@ -3024,6 +6503,13 @@ public final class OntologyConfiguredRuntime {
       if (found == null) throw invalid();
       return found;
     }
+
+    OntologyFrozenSourceRouting.ScopedReadingMetadata readingMetadata(ModulePublicationReference owner) {
+      if (!receipts.containsKey(owner)) throw invalid();
+      var selected = metadata.get(owner.address().runId());
+      if (selected == null) throw invalid();
+      return selected.scopedReading().orElseThrow(OntologyConfiguredRuntime::invalid);
+    }
   }
 
   private static CanonicalModuleArtifactStore sealHistoricalOutputStore(
@@ -3307,23 +6793,37 @@ public final class OntologyConfiguredRuntime {
       OntologyRunInputs savedInputs,
       Path refinementPlan)
       throws IOException {
-    FrozenConfiguration savedFrozen =
-        reopenFrozen(configuration, savedInputs.modelExecutionConfigurationRef());
-    if (isAffectedVersion(savedFrozen.kind()) && target != Target.REFINEMENT) {
+    return preflightExecutor(configuration, stores, target, firstRoundCheckpoint, request,
+        savedInputs, refinementPlan,
+        stores.reopenFrozen(configuration, savedInputs.modelExecutionConfigurationRef()));
+  }
+
+  /** Private dispatch consumes the exact object already authenticated by executeStep. */
+  private static PersistedOntologyRunExecutor preflightExecutor(
+      Configuration configuration, OpenedStores stores, Target target,
+      ModulePublicationReference firstRoundCheckpoint, AnalysisRunRequest request,
+      OntologyRunInputs savedInputs, Path refinementPlan, FrozenConfiguration savedFrozen)
+      throws IOException {
+    FrozenConfigurationKind savedKind = savedFrozen.kind();
+    if (isAffectedVersion(savedKind) && target != Target.REFINEMENT) {
       ObjectNode orchestration = object(savedFrozen.document(), "orchestration");
       List<String> affected = strictSortedStrings(array(object(orchestration, "scope"), "affectedTaskRefs"));
-      UseTaskManifest manifest = UseTaskManifest.reopen(
-          object(object(savedFrozen.document(), "useExecution"), "useManifest"));
+      UseTaskManifest manifest = savedFrozen.verifiedManifest() != null
+          ? savedFrozen.verifiedManifest() : UseTaskManifest.reopen(
+              object(object(savedFrozen.document(), "useExecution"), "useManifest"));
       JsonNode kindNode = orchestration.get("readingKind");
       OntologyUseKind kind = kindNode == null || kindNode.isNull() ? null
           : OntologyUseKind.valueOf(kindNode.asText());
       validateAffectedSelection(affected, List.copyOf(savedInputs.selectedTaskRefs()), manifest, target, kind);
     }
+    boolean releasedSourceManifest = target != Target.REFINEMENT
+        && releaseVerifiedSourceManifest(
+            savedFrozen.document, savedInputs.modelExecutionConfigurationRef());
     Prepared preflight;
-    if ((savedFrozen.kind() == FrozenConfigurationKind.SCOPED_USE_OR_BUSINESS_VIEW || savedFrozen.kind() == FrozenConfigurationKind.REVIEWED_SCOPED_BUSINESS_VIEW
-            || savedFrozen.kind() == FrozenConfigurationKind.NATIVE_RELATION_REPLACEMENT || savedFrozen.kind() == FrozenConfigurationKind.PROTECTED_SCOPED_CORRECTION
-            || (savedFrozen.kind() == FrozenConfigurationKind.NATIVE_REFERENCE_ADOPTION_OR_CORRECTION && savedFrozen.document().path("refinementExecution").isObject())
-            || savedFrozen.kind() == FrozenConfigurationKind.PROTECTED_TARGET_CORRECTION)
+    if ((savedKind == FrozenConfigurationKind.SCOPED_USE_OR_BUSINESS_VIEW || savedKind == FrozenConfigurationKind.REVIEWED_SCOPED_BUSINESS_VIEW
+            || savedKind == FrozenConfigurationKind.NATIVE_RELATION_REPLACEMENT || savedKind == FrozenConfigurationKind.PROTECTED_SCOPED_CORRECTION
+            || (savedKind == FrozenConfigurationKind.NATIVE_REFERENCE_ADOPTION_OR_CORRECTION && savedFrozen.document().path("refinementExecution").isObject())
+            || savedKind == FrozenConfigurationKind.PROTECTED_TARGET_CORRECTION)
         && target == Target.REFINEMENT) {
       if (firstRoundCheckpoint != null
           || refinementPlan == null
@@ -3332,16 +6832,16 @@ public final class OntologyConfiguredRuntime {
           || request.requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
           || !savedInputs.equals(request.ontologyInputs())) throw invalid();
       RefinementPlan plan = RefinementPlan.load(refinementPlan);
-      if ((savedFrozen.kind() == FrozenConfigurationKind.SCOPED_USE_OR_BUSINESS_VIEW && !plan.isScopedBusinessView())
-          || (savedFrozen.kind() == FrozenConfigurationKind.REVIEWED_SCOPED_BUSINESS_VIEW && !plan.isReviewedScopedBusinessView())
-          || (savedFrozen.kind() == FrozenConfigurationKind.NATIVE_RELATION_REPLACEMENT && !plan.isNativeRelationReplacement())
-          || (savedFrozen.kind() == FrozenConfigurationKind.PROTECTED_SCOPED_CORRECTION && !plan.isProtectedScopedCorrection())
-          || (savedFrozen.kind() == FrozenConfigurationKind.NATIVE_REFERENCE_ADOPTION_OR_CORRECTION && !plan.isCanonicalRelationAdoption())
-          || (savedFrozen.kind() == FrozenConfigurationKind.PROTECTED_TARGET_CORRECTION && !plan.isProtectedTargetCorrection())) throw invalid();
+      if ((savedKind == FrozenConfigurationKind.SCOPED_USE_OR_BUSINESS_VIEW && !plan.isScopedBusinessView())
+          || (savedKind == FrozenConfigurationKind.REVIEWED_SCOPED_BUSINESS_VIEW && !plan.isReviewedScopedBusinessView())
+          || (savedKind == FrozenConfigurationKind.NATIVE_RELATION_REPLACEMENT && !plan.isNativeRelationReplacement())
+          || (savedKind == FrozenConfigurationKind.PROTECTED_SCOPED_CORRECTION && !plan.isProtectedScopedCorrection())
+          || (savedKind == FrozenConfigurationKind.NATIVE_REFERENCE_ADOPTION_OR_CORRECTION && !plan.isCanonicalRelationAdoption())
+          || (savedKind == FrozenConfigurationKind.PROTECTED_TARGET_CORRECTION && !plan.isProtectedTargetCorrection())) throw invalid();
       preflight = plan.isProtectedTargetCorrection() ? prepareProtectedByTarget(configuration, stores, plan)
           : prepareScopedRefinement(configuration, stores, plan);
-    } else if (isStandardScopedVersion(savedFrozen.kind())
-        || isAffectedVersion(savedFrozen.kind())) {
+    } else if (isStandardScopedVersion(savedKind)
+        || isAffectedVersion(savedKind)) {
       if (target == Target.REFINEMENT
           || firstRoundCheckpoint != null
           || refinementPlan != null
@@ -3352,6 +6852,9 @@ public final class OntologyConfiguredRuntime {
           || !"FRONTEND_REGISTERED".equals(savedInputs.scopeSelection().mode())
           || request.requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
           || !savedInputs.equals(request.ontologyInputs())) throw invalid();
+      if (savedFrozen.verifiedManifest != null
+          && !object(savedFrozen.document, "profile").equals(configuration.ontology().get("profile")))
+        throw invalid();
       ObjectNode orchestration = object(savedFrozen.document, "orchestration");
       ObjectNode scope = object(orchestration, "scope");
       List<String> oldRefs = strictSortedStrings(array(scope, "explicitLegacyTaskRefs"));
@@ -3377,6 +6880,13 @@ public final class OntologyConfiguredRuntime {
                           savedInputs.scopeSelection().readingKind().name()))) {
         throw invalid();
       }
+      Path savedSourceGoal = null;
+      if (savedKind == FrozenConfigurationKind.SOURCE_SELECTION_READING) {
+        ObjectNode goalDeclaration = object(orchestration, "sourceSelectionGoal");
+        ObjectNode savedGoal = sourceSelectionFile(goalDeclaration);
+        if (!sameNativeCanonical(savedGoal.path("readingCampaign"), savedFrozen.document().path("readingCampaign"))) throw invalid();
+        savedSourceGoal = declaredAbsoluteFile(text(goalDeclaration, "path"), false);
+      }
       Arguments scopedArguments =
           new Arguments(
               Operation.START,
@@ -3396,8 +6906,8 @@ public final class OntologyConfiguredRuntime {
               false,
               null,
               false,
-              isAffectedVersion(savedFrozen.kind())
-                  ? strictSortedStrings(array(scope, "affectedTaskRefs")) : List.of(), null);
+              isAffectedVersion(savedKind)
+                  ? strictSortedStrings(array(scope, "affectedTaskRefs")) : List.of(), null, savedSourceGoal);
       preflight =
           prepareScoped(
               configuration,
@@ -3405,22 +6915,25 @@ public final class OntologyConfiguredRuntime {
               scopedArguments,
               object(savedFrozen.document, "useExecution"),
               oldRefs, text(object(savedFrozen.document, "orchestration"), "modelProtocol"),
-              savedFrozen.kind() == FrozenConfigurationKind.PROJECTED_SCOPED_USE_READING || savedFrozen.kind() == FrozenConfigurationKind.SOURCE_BOUND_FIRST_LAYER_VALIDATION
-                  ? org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_PROJECTION_V1 : null,
-              savedFrozen.kind() == FrozenConfigurationKind.SOURCE_BOUND_FIRST_LAYER_VALIDATION);
-    } else if (savedFrozen.kind() == FrozenConfigurationKind.LEGACY_CATALOG_REFINEMENT
-        || savedFrozen.kind() == FrozenConfigurationKind.REVIEWED_SUPPLEMENT_REFINEMENT
-        || savedFrozen.kind() == FrozenConfigurationKind.PROTECTED_RECORD_CORRECTION) {
+              savedKind == FrozenConfigurationKind.PROJECTED_SCOPED_USE_READING || isSourceBoundFirstLayerVersion(savedKind)
+                  || savedKind == FrozenConfigurationKind.SOURCE_SELECTION_READING
+                  ? text(object(savedFrozen.document, "modelEvidenceProjection"), "ruleVersion") : null,
+              isSourceBoundFirstLayerVersion(savedKind) || savedKind == FrozenConfigurationKind.SOURCE_SELECTION_READING
+                  ? text(object(savedFrozen.document, "firstLayerRules"), "validationPolicy") : null,
+              savedFrozen.verifiedManifest, null, object(orchestration, "budget"));
+    } else if (savedKind == FrozenConfigurationKind.LEGACY_CATALOG_REFINEMENT
+        || savedKind == FrozenConfigurationKind.REVIEWED_SUPPLEMENT_REFINEMENT
+        || savedKind == FrozenConfigurationKind.PROTECTED_RECORD_CORRECTION) {
       if (target != Target.REFINEMENT || refinementPlan == null) throw invalid();
       RefinementPlan plan = RefinementPlan.load(refinementPlan);
-      if ((savedFrozen.kind() == FrozenConfigurationKind.LEGACY_CATALOG_REFINEMENT) != plan.isLegacyRefinement()
-          || (savedFrozen.kind() == FrozenConfigurationKind.REVIEWED_SUPPLEMENT_REFINEMENT) != plan.isReviewedSupplementRefinement()
-          || (savedFrozen.kind() == FrozenConfigurationKind.PROTECTED_RECORD_CORRECTION) != plan.isProtectedRecordCorrection()) throw invalid();
+      if ((savedKind == FrozenConfigurationKind.LEGACY_CATALOG_REFINEMENT) != plan.isLegacyRefinement()
+          || (savedKind == FrozenConfigurationKind.REVIEWED_SUPPLEMENT_REFINEMENT) != plan.isReviewedSupplementRefinement()
+          || (savedKind == FrozenConfigurationKind.PROTECTED_RECORD_CORRECTION) != plan.isProtectedRecordCorrection()) throw invalid();
       preflight = prepareRefinement(configuration, stores, firstRoundCheckpoint, plan);
     } else {
       if (target == Target.REFINEMENT || refinementPlan != null) throw invalid();
       preflight =
-          savedFrozen.kind() == FrozenConfigurationKind.LEGACY_ENTITY_CATALOG_READING
+          savedKind == FrozenConfigurationKind.LEGACY_ENTITY_CATALOG_READING
               ? prepareLegacyEntityCatalogReadings(configuration, stores, target, firstRoundCheckpoint)
               : prepareUseTaskReadings(
                   configuration,
@@ -3429,20 +6942,23 @@ public final class OntologyConfiguredRuntime {
                   firstRoundCheckpoint,
                   object(savedFrozen.document, "useExecution"));
     }
-    if (savedFrozen.kind() == FrozenConfigurationKind.NATIVE_REFERENCE_ADOPTION_OR_CORRECTION && target != Target.REFINEMENT) {
+    if (savedKind == FrozenConfigurationKind.NATIVE_REFERENCE_ADOPTION_OR_CORRECTION && target != Target.REFINEMENT) {
       var goal = org.sourceanalysis.app.analysis.knowledge.OntologyNativeReferenceRecordCorrectionGoal.parse(
           object(object(savedFrozen.document(), "orchestration"), "nativeReferenceRecordCorrectionGoal"));
       preflight = attachNativeGoal(configuration, stores, preflight, goal);
     }
     ArtifactReference expectedRef =
-        requireRepreparedFrozenReference(
-            savedFrozen.document, preflight.frozen, savedInputs.modelExecutionConfigurationRef());
+        releasedSourceManifest
+            ? requireRebuiltSourceFrozenReference(
+                preflight.frozen, savedInputs.modelExecutionConfigurationRef())
+            : requireRepreparedFrozenReference(
+                savedFrozen.document, preflight.frozen, savedInputs.modelExecutionConfigurationRef());
     if (!savedInputs.equals(preflight.inputs(expectedRef))
         || !request.selectedSourceBasis().equals(preflight.sourceBasis)) {
       throw invalid();
     }
 
-    if ((isStandardScopedVersion(savedFrozen.kind()) || isAffectedVersion(savedFrozen.kind())) && target == Target.SINGLE) {
+    if ((isStandardScopedVersion(savedKind) || isAffectedVersion(savedKind)) && target == Target.SINGLE) {
       try {
         if (!stores
             .outputPolicies()
@@ -3465,14 +6981,14 @@ public final class OntologyConfiguredRuntime {
             .resolve(
                 new org.sourceanalysis.app.artifact.ArtifactPolicyKey(
                     "FLOW_INTERPRETATION_ONTOLOGY_COVERAGE",
-                    isAffectedVersion(savedFrozen.kind())
+                    isAffectedVersion(savedKind)
                         ? "ontology-use-coverage-v3" : configuration.publicationSchema("ontology-use-coverage-v2")));
       } catch (RuntimeException missingOrInvalidPolicy) {
         throw invalid();
       }
     }
 
-    if ((isStandardScopedVersion(savedFrozen.kind()) || isAffectedVersion(savedFrozen.kind()))
+    if ((isStandardScopedVersion(savedKind) || isAffectedVersion(savedKind))
         && target == Target.CATALOG) {
       try {
         if (!stores
@@ -3491,15 +7007,17 @@ public final class OntologyConfiguredRuntime {
             .resolve(
                 new org.sourceanalysis.app.artifact.ArtifactPolicyKey(
                     "REPOSITORY_KNOWLEDGE_ONTOLOGY_PAIR_RESULTS",
-                    isAffectedVersion(savedFrozen.kind())
-                        && object(savedFrozen.document(), "orchestration").path("modelProtocol").asText().matches("ontology-use-(reference|scoped-catalog)-v3-corroboration-v[12]")
+                    isAffectedVersion(savedKind)
+                        && (savedKind == FrozenConfigurationKind.SOURCE_SELECTION_READING
+                            || object(savedFrozen.document(), "orchestration").path("modelProtocol").asText().matches("ontology-use-(reference|scoped-catalog)-v3-corroboration-v[12]"))
                         ? configuration.publicationSchema("ontology-use-round-result-v3") : configuration.publicationSchema("ontology-use-round-result-v2")));
         stores
             .outputPolicies()
             .resolve(
                 new org.sourceanalysis.app.artifact.ArtifactPolicyKey(
                     "REPOSITORY_KNOWLEDGE_ONTOLOGY_COVERAGE",
-                    isAffectedVersion(savedFrozen.kind())
+                    savedKind == FrozenConfigurationKind.SOURCE_SELECTION_READING
+                        ? configuration.publicationSchema("ontology-use-coverage-v3") : isAffectedVersion(savedKind)
                         ? "ontology-use-coverage-v3" : configuration.publicationSchema("ontology-use-coverage-v2")));
         stores
             .outputPolicies()
@@ -3533,7 +7051,7 @@ public final class OntologyConfiguredRuntime {
             ? object(object(savedFrozen.document(), "refinementExecution"), "executionBinding")
             : preparedUseContext == null
                 ? null
-                : (isStandardScopedVersion(savedFrozen.kind()) || isAffectedVersion(savedFrozen.kind()))
+                : (isStandardScopedVersion(savedKind) || isAffectedVersion(savedKind))
                     ? object(object(savedFrozen.document(), "useExecution"), "executionBinding")
                     : preparedUseContext.providerExecutionIdentity();
     return new PersistedOntologyRunExecutor(
@@ -3551,14 +7069,14 @@ public final class OntologyConfiguredRuntime {
                 runId,
                 preparedProfile,
                 expectedUseExecutionIdentity,
-                preparedRefinementContext != null || isStandardScopedVersion(savedFrozen.kind())
-                    || isAffectedVersion(savedFrozen.kind()),
-                (savedFrozen.kind() == FrozenConfigurationKind.NATIVE_RELATION_REPLACEMENT || savedFrozen.kind() == FrozenConfigurationKind.PROTECTED_SCOPED_CORRECTION
-                    || (savedFrozen.kind() == FrozenConfigurationKind.PROTECTED_TARGET_CORRECTION && preparedRefinementContext != null
+                preparedRefinementContext != null || isStandardScopedVersion(savedKind)
+                    || isAffectedVersion(savedKind),
+                (savedKind == FrozenConfigurationKind.NATIVE_RELATION_REPLACEMENT || savedKind == FrozenConfigurationKind.PROTECTED_SCOPED_CORRECTION
+                    || (savedKind == FrozenConfigurationKind.PROTECTED_TARGET_CORRECTION && preparedRefinementContext != null
                         && target == Target.REFINEMENT)
                     || (preparedRefinementContext == null
-                        && (isStandardScopedVersion(savedFrozen.kind())
-                            || isAffectedVersion(savedFrozen.kind()))
+                        && (isStandardScopedVersion(savedKind)
+                            || isAffectedVersion(savedKind))
                         && "fast".equals(text(expectedUseExecutionIdentity, "serviceTier"))))),
         preparedControls,
         preparedUseContext,
@@ -3566,14 +7084,76 @@ public final class OntologyConfiguredRuntime {
         scopedProjectionVerifier(stores.store(), configuration.journalDirectory()));
   }
 
+  /** Only this method-owned parsed tree is trimmed; the authenticated stored file is immutable. */
+  private static boolean releaseVerifiedSourceManifest(
+      ObjectNode savedFrozen, ArtifactReference verifiedSavedReference) {
+    String schema = text(savedFrozen, "schemaVersion");
+    if (!OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION.equals(schema)
+        && !OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(schema)) {
+      return false;
+    }
+    requireRebuiltSourceFrozenReference(savedFrozen, verifiedSavedReference);
+    ObjectNode execution = object(savedFrozen, "useExecution");
+    if (!execution.path("useManifest").isObject()) throw invalid();
+    execution.remove("useManifest");
+    return true;
+  }
+
+  /** Used only after full reopen authentication, on the caller-owned prerequisite tree. */
+  private static ObjectNode verifiedScopedMetadata(
+      ObjectNode ownedDocument, ArtifactReference verifiedReference) {
+    releaseVerifiedSourceManifest(ownedDocument, verifiedReference);
+    return ownedDocument;
+  }
+
+  /** Rebuilds and hashes the entire frozen root, never a projected metadata subset. */
+  private static ArtifactReference requireRebuiltSourceFrozenReference(
+      ObjectNode rebuiltFrozen, ArtifactReference verifiedSavedReference) {
+    String schema = text(rebuiltFrozen, "schemaVersion");
+    if ((!OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION.equals(schema)
+            && !OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(schema))
+        || !frozenReference(sha256CanonicalFrozen(rebuiltFrozen)).equals(verifiedSavedReference)) {
+      throw invalid();
+    }
+    return verifiedSavedReference;
+  }
+
   private static ArtifactReference requireRepreparedFrozenReference(
       ObjectNode savedFrozen,
       ObjectNode repreparedFrozen,
       ArtifactReference verifiedSavedReference) {
     if (!sameCanonical(savedFrozen, repreparedFrozen)) {
-      throw invalid();
+      ObjectNode comparison=JsonNodeFactory.instance.objectNode()
+          .put("savedReferenceSha256",verifiedSavedReference.sha256().value())
+          .put("savedSha256",sha256CanonicalFrozen(savedFrozen))
+          .put("regeneratedSha256",sha256CanonicalFrozen(repreparedFrozen));
+      ArrayNode differences=comparison.putArray("differences");
+      frozenDifferences(savedFrozen,repreparedFrozen,"",differences,0);
+      comparison.put("differenceLimit",24).put("mayBeTruncated",differences.size()==24);
+      throw new OntologyInputFailure("FROZEN_REPREPARATION_DIFFERS",comparison);
     }
     return verifiedSavedReference;
+  }
+
+  /** Bounded private diagnostic only: never stores source, raw, configuration or environment values. */
+  private static void frozenDifferences(JsonNode before,JsonNode after,String pointer,ArrayNode result,int depth) {
+    if(result.size()>=24 || before.equals(after))return;
+    if(depth<64 && before.isObject() && after.isObject()) {
+      Set<String> fields=new java.util.TreeSet<>();before.fieldNames().forEachRemaining(fields::add);after.fieldNames().forEachRemaining(fields::add);
+      for(String field:fields) {
+        frozenDifferences(before.path(field),after.path(field),pointer+"/"+field.replace("~","~0").replace("/","~1"),result,depth+1);
+        if(result.size()>=24)return;
+      }
+      return;
+    }
+    if(depth<64 && before.isArray() && after.isArray() && before.size()==after.size()) {
+      for(int i=0;i<before.size() && result.size()<24;i++)frozenDifferences(before.get(i),after.get(i),pointer+"/"+i,result,depth+1);
+      return;
+    }
+    ObjectNode row=result.addObject().put("pointer",pointer).put("savedType",before.getNodeType().name())
+        .put("regeneratedType",after.getNodeType().name());
+    if(before.isContainerNode())row.put("savedSize",before.size());
+    if(after.isContainerNode())row.put("regeneratedSize",after.size());
   }
 
   private static int inspect(Configuration configuration, Arguments arguments, PrintWriter output)
@@ -3594,7 +7174,22 @@ public final class OntologyConfiguredRuntime {
           throw invalid();
         SeparatedBusinessPlan explicitPlan = arguments.refinementPlan() == null ? null
             : SeparatedBusinessPlan.load(arguments.refinementPlan());
-        if (explicitPlan != null && explicitPlan.evidenceHistory()) {
+        if (explicitPlan != null && explicitPlan.savedReferenceCore()) {
+          FrozenConfiguration frozen = reopenFrozen(configuration, request.ontologyInputs().modelExecutionConfigurationRef());
+          ObjectNode execution = object(frozen.document(), "refinementExecution");
+          if (frozen.kind() != FrozenConfigurationKind.SAVED_REFERENCE_CORE || !explicitPlan.sha256().equals(text(execution, "planSha256"))
+              || !sameCanonical(explicitPlan.document(), object(execution, "plan"))) throw invalid();
+          output.println(savedReferenceCoreSummary("inspect", request, inspection.analysisRun(), inspection.output()));
+        } else if (explicitPlan != null && explicitPlan.cumulativeNative()) {
+          FrozenConfiguration frozen = reopenFrozen(configuration, request.ontologyInputs().modelExecutionConfigurationRef());
+          ObjectNode execution = object(frozen.document(), "refinementExecution");
+          if (frozen.kind() != FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW
+              || !explicitPlan.sha256().equals(text(execution, "planSha256"))
+              || !sameCanonical(explicitPlan.document(), object(execution, "plan"))) throw invalid();
+          output.println(cumulativeNativeSummary("inspect", request, inspection.analysisRun(), inspection.output()));
+        } else if (explicitPlan != null && explicitPlan.nativeFirstReading()) {
+          output.println(nativeReviewSummary(configuration, "inspect", request, inspection.analysisRun(), inspection.output(), explicitPlan.sha256()));
+        } else if (explicitPlan != null && explicitPlan.evidenceHistory()) {
           FrozenConfiguration frozen = reopenFrozen(configuration,request.ontologyInputs().modelExecutionConfigurationRef());
           ObjectNode execution = object(frozen.document(),"refinementExecution");
           if (frozen.kind()!=FrozenConfigurationKind.ADOPTED_CITATION_HISTORY_MIGRATION || !explicitPlan.sha256().equals(text(execution,"planSha256"))
@@ -3626,8 +7221,30 @@ public final class OntologyConfiguredRuntime {
               && request.ontologyInputs().evidenceInput().step05Reference().equals(saved.evidencePublication())
               && request.ontologyInputs().manifestFingerprint().equals(saved.manifestFingerprint())) {
             String version = stores.outputModules().verifyPublicationBytes(saved.catalogCheckpoint(), Set.of()).receipt().moduleVersion();
-            List<String> keys = OntologyArtifactReader.receiptVisibleKeys(version).stream().map(Enum::name).toList();
-            summary = SourceAnalysisCliCommandResult.withQueryableKeys(summary, keys, version);
+            FrozenConfiguration owner = org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER.equals(version)
+                ? reopenFrozen(configuration, request.ontologyInputs().modelExecutionConfigurationRef()) : null;
+            boolean savedCore = owner != null && owner.kind() == FrozenConfigurationKind.SAVED_REFERENCE_CORE;
+            boolean nativeContinuation=owner!=null && NATIVE_CONTINUATION_CONFIGURATION.equals(owner.document().path("schemaVersion").asText());
+            List<String> keys = savedCore || nativeContinuation
+                ? List.of("ONTOLOGY_CATALOG", "ONTOLOGY_COVERAGE", "ONTOLOGY_SOURCE_MAP", "ONTOLOGY_ADMISSION")
+                : OntologyArtifactReader.receiptVisibleKeys(version).stream().map(Enum::name).toList();
+            summary = savedCore
+                ? savedReferenceCoreSummary("inspect", request, inspection.analysisRun(), inspection.output())
+                : SourceAnalysisCliCommandResult.withQueryableKeys(summary, keys, version);
+            if (!savedCore
+                && Set.of(org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.PRODUCER, org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_PRODUCER).contains(version)) {
+              FrozenConfiguration nativeFrozen = reopenFrozen(configuration, request.ontologyInputs().modelExecutionConfigurationRef());
+              ObjectNode nativeExecution = object(nativeFrozen.document(), "refinementExecution");
+              SeparatedBusinessPlan nativePlan = SeparatedBusinessPlan.parse(null,
+                  CANONICAL.encodeCanonical(object(nativeExecution, "plan")).copyToByteArray());
+              if (nativePlan.cumulativeNative()) {
+                keys = java.util.Arrays.stream(BusinessOutputArtifactKey.values()).filter(OntologyConfiguredRuntime::nativeContinuationReadableKey).map(Enum::name).toList();
+                summary = SourceAnalysisCliCommandResult.withQueryableKeys(summary, keys, version);
+              } else {
+                summary = nativeReviewSummary(configuration, "inspect", request, inspection.analysisRun(), inspection.output(),
+                    text(nativeExecution, "planSha256"));
+              }
+            }
             if ("v32".equals(version) || OntologyCitationLifecycleContract.PRODUCER.equals(version)) {
               var frozen = reopenFrozen(configuration,request.ontologyInputs().modelExecutionConfigurationRef());
               String recipe = OntologyCitationLifecycleContract.recipeForPublicationOwner(
@@ -3689,17 +7306,41 @@ public final class OntologyConfiguredRuntime {
         availabilityOnly = run.lifecycleState() != org.sourceanalysis.app.runtime.AnalysisRunLifecycleState.FINISHED
             && RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), arguments.runId()).isEmpty();
       }
-      RepositoryAnalysisAgent agent =
-          new LocalRepositoryAnalysisAgent(
-              stores.store(),
-              null,
-              null,
-              availabilityOnly ? new OntologyArtifactReader(stores.outputModules(), stores.evidenceSteps())
-                  : configuredArtifactReader(configuration, stores, arguments.runId(), arguments.key()));
-      ArtifactView view = agent.artifact(query);
+      ArtifactView view;
+      try { view = configuredArtifact(configuration, stores, arguments.runId(), query, availabilityOnly); }
+      catch (IllegalArgumentException partial) {
+        if (!"PARTIAL_VALUE_NOT_SUPPORTED".equals(partial.getMessage())) throw partial;
+        var bound = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), arguments.runId());
+        if (bound.request().requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
+            || reopenFrozen(configuration, bound.request().ontologyInputs().modelExecutionConfigurationRef()).kind()
+                != FrozenConfigurationKind.SAVED_REFERENCE_CORE) throw partial;
+        ObjectNode result = JsonNodeFactory.instance.objectNode().put("reasonCode", "PARTIAL_VALUE_NOT_SUPPORTED")
+            .put("runId", arguments.runId().value()).put("key", arguments.key().name());
+        output.println(new String(CANONICAL.encodeCanonical(result).copyToByteArray(), StandardCharsets.UTF_8));
+        return 2;
+      }
       output.print(view.contentUtf8());
       return 0;
     }
+  }
+
+  private static ArtifactView configuredArtifact(Configuration configuration, OpenedStores stores,
+      AnalysisRunId run, ArtifactQuery query, boolean availabilityOnly) throws IOException {
+    return configuredArtifact(configuration, stores, run, query, availabilityOnly, null);
+  }
+
+  private static ArtifactView configuredArtifact(Configuration configuration, OpenedStores stores,
+      AnalysisRunId run, ArtifactQuery query, boolean availabilityOnly,
+      java.util.function.Consumer<OntologyReviewedComposition.VerifiedNativeReviews> nativeReview) throws IOException {
+    RepositoryAnalysisAgent agent = new LocalRepositoryAnalysisAgent(stores.store(), null, null,
+        availabilityOnly ? new OntologyArtifactReader(stores.outputModules(), stores.evidenceSteps())
+            : configuredArtifactReader(configuration, stores, run, query.businessOutputArtifactKey(), nativeReview));
+    return agent.artifact(query);
+  }
+
+  private static boolean nativeContinuationReadableKey(BusinessOutputArtifactKey key) {
+    return Set.of(BusinessOutputArtifactKey.ONTOLOGY_CATALOG,BusinessOutputArtifactKey.ONTOLOGY_COVERAGE,
+        BusinessOutputArtifactKey.ONTOLOGY_SOURCE_MAP,BusinessOutputArtifactKey.ONTOLOGY_ADMISSION).contains(key);
   }
 
   private static org.sourceanalysis.app.runtime.CompletedBusinessArtifactReader
@@ -3709,12 +7350,65 @@ public final class OntologyConfiguredRuntime {
           AnalysisRunId boundRunId,
           BusinessOutputArtifactKey requestedKey)
           throws IOException {
+    return configuredArtifactReader(configuration, stores, boundRunId, requestedKey, null);
+  }
+
+  private static org.sourceanalysis.app.runtime.CompletedBusinessArtifactReader configuredArtifactReader(
+      Configuration configuration, OpenedStores stores, AnalysisRunId boundRunId, BusinessOutputArtifactKey requestedKey,
+      java.util.function.Consumer<OntologyReviewedComposition.VerifiedNativeReviews> nativeReview) throws IOException {
     PersistedAnalysisRunRequest bound = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), boundRunId);
     CanonicalModuleArtifactStore artifactModules = stores.outputModules();
-    if (requestedKey == BusinessOutputArtifactKey.ONTOLOGY_CORRECTION_DRAFT)
+    if (requestedKey == BusinessOutputArtifactKey.ONTOLOGY_CORRECTION_DRAFT) {
+      if(bound.request().requestKind()==AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
+          && NATIVE_CONTINUATION_CONFIGURATION.equals(reopenFrozen(configuration,bound.request().ontologyInputs().modelExecutionConfigurationRef()).document().path("schemaVersion").asText()))
+        throw new OntologyInputFailure("ONTOLOGY_NATIVE_CONTINUATION_KEY_UNSUPPORTED");
       return new OntologyArtifactReader(artifactModules);
+    }
     if (bound.request().requestKind() == AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS) {
       FrozenConfiguration boundFrozen = reopenFrozen(configuration, bound.request().ontologyInputs().modelExecutionConfigurationRef());
+      if (boundFrozen.kind() == FrozenConfigurationKind.SAVED_REFERENCE_CORE) {
+        OpenedStores nativeStores = stores.withOutputRegistry(frozenOutputRegistry(boundFrozen));
+        ObjectNode execution = object(boundFrozen.document(), "refinementExecution");
+        SeparatedBusinessPlan plan = SeparatedBusinessPlan.parse(null, CANONICAL.encodeCanonical(object(execution, "plan")).copyToByteArray());
+        return OntologyArtifactReader.forSavedReferenceCore(nativeStores.outputModules(), nativeStores.evidenceSteps(), () -> {
+          try {
+            var verified = prepareSavedReferenceCore(configuration, nativeStores, plan);
+            if (!sameCanonical(verified.binding(), object(execution, "savedReferenceCoreBinding"))) throw invalid();
+            return verified;
+          } catch (IOException unavailable) { throw new IllegalStateException("SAVED_REFERENCE_SOURCE_READ_FAILED", unavailable); }
+        }, bound.request().ontologyInputs().modelExecutionConfigurationRef());
+      }
+      if (boundFrozen.kind() == FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW) {
+        OpenedStores nativeStores = stores.withOutputRegistry(frozenOutputRegistry(boundFrozen));
+        ObjectNode execution = object(boundFrozen.document(), "refinementExecution");
+        SeparatedBusinessPlan plan = SeparatedBusinessPlan.parse(null,
+            CANONICAL.encodeCanonical(object(execution, "plan")).copyToByteArray());
+        if (plan.cumulativeNative()) {
+          if (!nativeContinuationReadableKey(requestedKey)) throw new OntologyInputFailure("ONTOLOGY_NATIVE_CONTINUATION_KEY_UNSUPPORTED");
+          return OntologyArtifactReader.forCumulativeNative(nativeStores.outputModules(), nativeStores.evidenceSteps(), () -> {
+            try {
+              verifyCumulativeSourceRequest(nativeStores, plan, execution);
+              return prepareCumulativeNative(configuration, nativeStores, plan, object(execution, "cumulativePreparation"));
+            }
+            catch (IOException unavailable) { throw new IllegalStateException("CUMULATIVE_NATIVE_SOURCE_READ_FAILED", unavailable); }
+          }, bound.request().ontologyInputs().modelExecutionConfigurationRef());
+        }
+        if(plan.nativeContinuation()) {
+          if(!nativeContinuationReadableKey(requestedKey))throw new OntologyInputFailure("ONTOLOGY_NATIVE_CONTINUATION_KEY_UNSUPPORTED");
+          return OntologyArtifactReader.forNativeContinuation(nativeStores.outputModules(),nativeStores.evidenceSteps(),()-> {
+            try {return reopenNativeContinuation(configuration,nativeStores,plan,execution,boundRunId);}
+            catch(IOException unavailable){throw new IllegalStateException("NATIVE_CONTINUATION_SOURCE_READ_FAILED",unavailable);}
+          },bound.request().ontologyInputs().modelExecutionConfigurationRef());
+        }
+        return OntologyArtifactReader.forNativeFirstReadingReviews(nativeStores.outputModules(), nativeStores.evidenceSteps(), () -> {
+          try {
+            var verified = reopenNativeReview(configuration, nativeStores, plan, execution, boundRunId);
+            if (nativeReview != null) nativeReview.accept(verified);
+            return verified;
+          }
+          catch (IOException unavailable) { throw new IllegalStateException("NATIVE_REVIEW_SOURCE_READ_FAILED", unavailable); }
+        }, bound.request().ontologyInputs().modelExecutionConfigurationRef());
+      }
       if (boundFrozen.kind()==FrozenConfigurationKind.ADOPTED_CITATION_HISTORY_MIGRATION) {
         OpenedStores boundStores = stores.withOutputRegistry(frozenOutputRegistry(boundFrozen));
         ObjectNode execution = object(boundFrozen.document(),"refinementExecution");
@@ -3736,10 +7430,9 @@ public final class OntologyConfiguredRuntime {
           try {
             AnalysisRunId baseRun = plan.baseViewCheckpoint().address().runId();
             var base = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(boundStores.store(), baseRun);
-            ObjectNode actual = liveFrozenPreparation(configuration, boundStores, plan, base, object(frozenLive, "scopeDeclaration"), object(frozenLive, "providerIdentity"), array(frozenLive, "goals"));
-            if (!sameCanonical(actual, frozenLive)) throw invalid();
-            var proof = liveBudgetProof(configuration, base.request().ontologyInputs().modelExecutionConfigurationRef(),
-                base.request().selectedSourceBasis(), baseRun, object(plan.document(), "readingBudget"));
+            LiveReadPreparation prepared = prepareLiveRead(configuration, boundStores, plan, base, object(frozenLive, "scopeDeclaration"), object(frozenLive, "providerIdentity"), array(frozenLive, "goals"));
+            if (!sameCanonical(prepared.frozen(), frozenLive)) throw invalid();
+            var proof = prepared.budgetProof();
             var journal = new PrivateModelJobResultStore(configuration.journalDirectory(), boundRunId, "ontology-refinement");
             var shared = journal.bindOntologyReadingBudget(proof.sourceBasisSha256(), proof.completeGeneratedEntryIds(),
                 proof.maxStarts(), proof.cohortMaxConcurrency());
@@ -3755,7 +7448,7 @@ public final class OntologyConfiguredRuntime {
                 || report.path("startAttempts").intValue() > positiveInt(object(plan.document(), "readingBudget"), "maxNewStarts")) throw invalid();
             ArrayNode sessions = org.sourceanalysis.app.analysis.knowledge.OntologyRecordCorrectionLoop
                 .reopenScopedLiveSessions(journal, boundRunId, array(frozenLive, "goals"), report);
-            return verifyLiveNative(configuration, boundStores, plan, frozenLive, boundRunId, sessions, liveStartedTaskRefs(report, journal), journal, shared);
+            return verifyLiveNative(configuration, boundStores, plan, frozenLive, boundRunId, sessions, liveStartedTaskRefs(report, journal), journal, shared, prepared);
           } catch (IOException failure) { throw new IllegalStateException("SCOPED_LIVE_SOURCE_READ_FAILED", failure); }
         }, inputReference);
       }
@@ -4097,6 +7790,308 @@ public final class OntologyConfiguredRuntime {
                     x.kind() == OntologyUseKind.LOCAL
                         || x.kind() != result.manifest().task(x.taskRef()).kind())) throw invalid();
     return result;
+  }
+
+  private static ObjectNode sourceSelectionFile(ObjectNode declaration) throws IOException {
+    requireFields(declaration, Set.of("path", "sha256"));
+    String expected = text(declaration, "sha256");
+    requireHash(expected);
+    Path file = declaredAbsoluteFile(text(declaration, "path"), false);
+    if (Files.isSymbolicLink(file) || Files.size(file) > 32L * 1024 * 1024) throw invalid();
+    byte[] bytes = readBytes(file);
+    if (!expected.equals(sha256(bytes))) throw invalid();
+    JsonNode parsed = CANONICAL.parseCanonical(ImmutableBytes.copyOf(bytes));
+    if (!(parsed instanceof ObjectNode value)) throw invalid();
+    return value;
+  }
+
+  private static String sourceSelectionHash(JsonNode value) {
+    return sha256(CANONICAL.encodeCanonical(value).copyToByteArray());
+  }
+
+  private static org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome
+      sourceSelectionPrior(ObjectNode declaration, String task, Path journal) {
+    requireFields(declaration, Set.of("runId", "inputFingerprint", "ontology-startedSha256",
+        "ontology-rawSha256", "ontology-outcomeSha256"));
+    var run = AnalysisRunId.parse(text(declaration, "runId"));
+    String fingerprint = text(declaration, "inputFingerprint");
+    requireHash(fingerprint);
+    var store = new PrivateModelJobResultStore(journal, run, "ontology-entry-pair");
+    String key = sha256(task.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    ObjectNode started = store.readOntologyStarted(key).orElseThrow(OntologyConfiguredRuntime::invalid);
+    ObjectNode rawReceipt = store.readOntologyRawReceipt(key).orElseThrow(OntologyConfiguredRuntime::invalid);
+    ObjectNode saved = store.readOntologyOutcome(key).orElseThrow(OntologyConfiguredRuntime::invalid);
+    var raw = store.readOntologyRaw(key).orElseThrow(OntologyConfiguredRuntime::invalid);
+    var outcome = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseJobOutcome.fromJson(saved);
+    if (!sourceSelectionHash(started).equals(text(declaration, "ontology-startedSha256"))
+        || !sourceSelectionHash(rawReceipt).equals(text(declaration, "ontology-rawSha256"))
+        || !sourceSelectionHash(saved).equals(text(declaration, "ontology-outcomeSha256"))
+        || !task.equals(text(started, "taskRef")) || !fingerprint.equals(text(started, "fingerprint"))
+        || !task.equals(outcome.taskRef()) || !fingerprint.equals(outcome.inputFingerprint())
+        || !outcome.executionComplete() || !outcome.structureValid()
+        || raw.status() != StructuredModelRawCapture.Status.COMPLETE || raw.capturedUtf8() == null
+        || !CANONICAL.canonicalizeStrictJson(raw.capturedUtf8()).equals(outcome.response().orElseThrow().canonicalJson())) throw invalid();
+    return outcome;
+  }
+
+  private static ObjectNode sourceSelectionRole(ObjectNode declaration, String stage,
+      ObjectNode input, ObjectNode schema, Path journal) throws IOException {
+    requireFields(declaration, Set.of("runId", "requestKey", "startedSha256", "rawReceiptSha256",
+        "decisionSha256", "response"));
+    var run = AnalysisRunId.parse(text(declaration, "runId"));
+    String key = text(declaration, "requestKey"); requireHash(key);
+    var store = new PrivateModelJobResultStore(journal, run, "program-located-source-role-method");
+    ObjectNode started = store.readOntologyStarted(key).orElseThrow(OntologyConfiguredRuntime::invalid);
+    ObjectNode rawReceipt = store.readOntologyRawReceipt(key).orElseThrow(OntologyConfiguredRuntime::invalid);
+    ObjectNode decision = store.readActivityReadingPlan(key).orElseThrow(OntologyConfiguredRuntime::invalid);
+    var raw = store.readOntologyRaw(key).orElseThrow(OntologyConfiguredRuntime::invalid);
+    ObjectNode response = sourceSelectionFile(object(declaration, "response"));
+    String inputHash = sourceSelectionHash(input), schemaHash = sourceSelectionHash(schema);
+    String scopeHash = sourceSelectionHash(object(input, "scope"));
+    String task = "source-role-" + stage.toLowerCase(java.util.Locale.ROOT) + "-" + scopeHash;
+    ObjectNode keyIdentity = JsonNodeFactory.instance.objectNode().put("runId", run.value())
+        .put("taskKey", task).put("inputSha256", inputHash).put("schemaSha256", schemaHash);
+    boolean blind = "CHECK".equals(stage);
+    if (!key.equals(sourceSelectionHash(keyIdentity))
+        || !sourceSelectionHash(started).equals(text(declaration, "startedSha256"))
+        || !sourceSelectionHash(rawReceipt).equals(text(declaration, "rawReceiptSha256"))
+        || !sourceSelectionHash(decision).equals(text(declaration, "decisionSha256"))
+        || !task.equals(text(started, "taskRef")) || !inputHash.equals(text(started, "inputSha256"))
+        || !schemaHash.equals(text(started, "schemaSha256")) || started.path("blindCheck").asBoolean() != blind
+        || !run.value().equals(text(decision, "runId")) || !key.equals(text(decision, "requestKey"))
+        || !stage.equals(text(decision, "stage")) || decision.path("blindCheck").asBoolean() != blind
+        || !inputHash.equals(text(decision, "inputSha256")) || !schemaHash.equals(text(decision, "schemaSha256"))
+        || !sourceSelectionHash(response).equals(text(decision, "responseSha256"))
+        || raw.status() != StructuredModelRawCapture.Status.COMPLETE || raw.capturedUtf8() == null
+        || !CANONICAL.canonicalizeStrictJson(raw.capturedUtf8()).equals(CANONICAL.encodeCanonical(response))
+        || !com.networknt.schema.SchemaRegistry.withDefaultDialect(com.networknt.schema.SpecificationVersion.DRAFT_2020_12)
+            .getSchema(schema).validate(response).isEmpty()) throw invalid();
+    return response;
+  }
+
+  private static void verifySourceSelectionBudget(ObjectNode declaration, Path journal,
+      String sourceSha, AnalysisRunId run, String physicalKey, String logicalKey) throws IOException {
+    ObjectNode budget = sourceSelectionFile(declaration);
+    requireFields(budget, Set.of("cohortId", "sourceBasisSha256", "entryIds", "maxStarts", "maxConcurrency"));
+    String cohort = text(budget, "cohortId"); requireHash(cohort);
+    if (!sourceSha.equals(text(budget, "sourceBasisSha256"))) throw invalid();
+    Path root = journal.toRealPath().resolve("ontology-reading-budgets-v2");
+    Path directory = root.resolve(cohort);
+    if (Files.isSymbolicLink(root) || Files.isSymbolicLink(directory)
+        || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw invalid();
+    var store = new PrivateModelJobResultStore(journal, run, "program-located-source-role-method");
+    var binding = store.reopenOntologyReadingBudget(cohort, sourceSha,
+        strictSortedStrings(array(budget, "entryIds")), positiveInt(budget, "maxStarts"),
+        positiveInt(budget, "maxConcurrency"));
+    store.ontologyReadingBudget(binding);
+    for (String kind : List.of("starts", "observed", "finished")) {
+      Path eventPath = directory.resolve(kind).resolve(physicalKey + ".json");
+      if (Files.isSymbolicLink(eventPath) || !Files.isRegularFile(eventPath, LinkOption.NOFOLLOW_LINKS)) throw invalid();
+      JsonNode parsed = CANONICAL.parseCanonical(ImmutableBytes.copyOf(boundedPrivateJson(eventPath)));
+      if (!(parsed instanceof ObjectNode event)) throw invalid();
+      requireFields(event, kind.equals("starts")
+          ? Set.of("schemaVersion", "cohortId", "sourceBasisSha256", "requestKey", "logicalRequestKey", "startNumber")
+          : Set.of("schemaVersion", "cohortId", "sourceBasisSha256", "requestKey"));
+      String expected = switch (kind) {
+        case "starts" -> "ontology-reading-start-v2";
+        case "observed" -> "ontology-reading-observed-v2";
+        default -> "ontology-reading-finished-v2";
+      };
+      if (!expected.equals(text(event, "schemaVersion")) || !cohort.equals(text(event, "cohortId"))
+          || !sourceSha.equals(text(event, "sourceBasisSha256"))
+          || !physicalKey.equals(text(event, "requestKey"))
+          || (kind.equals("starts") && (!logicalKey.equals(text(event, "logicalRequestKey"))
+              || positiveInt(event, "startNumber") > positiveInt(budget, "maxStarts")))) throw invalid();
+    }
+  }
+
+  /** Authenticates frozen source-selection candidates; this does not accept a business claim. */
+  static VerifiedSourceSelectionReading authenticateSourceSelectionReading(ObjectNode goal,
+      UseTaskManifest manifest, SelectedSourceBasis basis, VerifiedSourceTextSet sources,
+      Path journalDirectory) throws IOException {
+    requireFields(goal, Set.of("schemaVersion", "sourceBasisSha256", "useManifestSha256", "taskRef",
+        "comparisonKey", "original", "priorReading", "methodInput", "methodSourceMap",
+        "roleInput", "roleSchema", "read", "check", "priorReadingBudget", "roleBudget", "readingCampaign"));
+    if (!"ontology-source-selection-reading".equals(text(goal, "schemaVersion"))) throw invalid();
+    validateNativeCampaignDeclaration(object(goal, "readingCampaign"));
+    String sourceSha = text(goal, "sourceBasisSha256"), task = text(goal, "taskRef"), comparison = text(goal, "comparisonKey");
+    requireHash(sourceSha); requireHash(text(goal, "useManifestSha256"));
+    String actualSourceSha = sourceSelectionHash(OntologyRuntimeCodec.encodeSelectedSourceBasis(basis));
+    String campaignSourceSha = text(object(object(goal, "readingCampaign"), "authorization"), "sourceBasisSha256");
+    String expectedManifestSha = text(goal, "useManifestSha256");
+    String actualManifestSha = manifest.canonicalSha256();
+    UseTaskManifest.Task target = null;
+    try { target = manifest.task(task); } catch (IllegalArgumentException absent) { /* reported below */ }
+    if (!sourceSha.equals(actualSourceSha) || !sourceSha.equals(campaignSourceSha)
+        || !actualManifestSha.equals(expectedManifestSha)
+        || target == null || target.kind() != OntologyUseKind.REFERENCE) {
+      ObjectNode detail = JsonNodeFactory.instance.objectNode()
+          .put("schemaVersion", "ontology-source-selection-identity-diagnostic")
+          .put("expectedSourceBasisSha256", sourceSha).put("actualSourceBasisSha256", actualSourceSha)
+          .put("campaignSourceBasisSha256", campaignSourceSha)
+          .put("expectedManifestSha256", expectedManifestSha).put("actualManifestSha256", actualManifestSha)
+          .put("actualMaterialFingerprint", manifest.materialFingerprint())
+          .put("actualOldManifestFingerprint", manifest.oldManifestFingerprint())
+          .put("targetTaskExists", target != null);
+      if (target == null) detail.putNull("targetTaskKind"); else detail.put("targetTaskKind", target.kind().name());
+      throw new OntologyInputFailure("ONTOLOGY_SOURCE_SELECTION_IDENTITY_MISMATCH", detail);
+    }
+    var original = sourceSelectionPrior(object(goal, "original"), task, journalDirectory);
+    var prior = sourceSelectionPrior(object(goal, "priorReading"), task, journalDirectory);
+    var oldPrepared = org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory
+        .reopenCapturedLegacyReferenceRequest(manifest, original.preparedSnapshot());
+    // The experimental candidate reprojected already-qualified gaps. Its receipt is not a
+    // formal manifest projection receipt, so authenticate its captured bytes as candidate
+    // evidence without passing it through the historical formal-request reader.
+    ObjectNode candidateSnapshot = prior.preparedSnapshot();
+    ObjectNode candidateRequest = object(candidateSnapshot, "request");
+    byte[] capturedInput;
+    byte[] capturedSchema;
+    try {
+      capturedInput = java.util.Base64.getDecoder().decode(text(candidateRequest, "untrustedInputBase64"));
+      capturedSchema = java.util.Base64.getDecoder().decode(text(candidateRequest, "outputSchemaBase64"));
+    } catch (IllegalArgumentException malformed) { throw invalid(); }
+    if (!java.util.Base64.getEncoder().encodeToString(capturedInput).equals(text(candidateRequest, "untrustedInputBase64"))
+        || !java.util.Base64.getEncoder().encodeToString(capturedSchema).equals(text(candidateRequest, "outputSchemaBase64"))) throw invalid();
+    JsonNode candidateInput = CANONICAL.parseCanonical(ImmutableBytes.copyOf(capturedInput));
+    JsonNode schema = CANONICAL.parseCanonical(ImmutableBytes.copyOf(capturedSchema));
+    ObjectNode methodInput = sourceSelectionFile(object(goal, "methodInput"));
+    ObjectNode sourceMap = sourceSelectionFile(object(goal, "methodSourceMap"));
+    ObjectNode roleInput = sourceSelectionFile(object(goal, "roleInput"));
+    ObjectNode roleSchema = sourceSelectionFile(object(goal, "roleSchema"));
+    if (!sameNativeCanonical(methodInput, candidateInput)
+        || !sameNativeCanonical(sourceMap, candidateSnapshot.path("sourceMap"))
+        || !"urn:sourceanalysis:ontology-reference-response-v3".equals(schema.path("$id").asText())
+        || !task.equals(schema.path("properties").path("taskRef").path("const").asText())) throw invalid();
+    for (String field : List.of("task", "taskPrerequisites", "fixedComparisons", "uses"))
+      if (!sameNativeCanonical(oldPrepared.packet().modelEvidence().path(field), methodInput.path(field))) throw invalid();
+    OntologySourceSupport.verifyIssuedEvidenceUnits(manifest, task, sourceMap, basis, sources);
+    if (!com.networknt.schema.SchemaRegistry.withDefaultDialect(com.networknt.schema.SpecificationVersion.DRAFT_2020_12)
+        .getSchema(schema).validate(prior.response().orElseThrow().toJson()).isEmpty()) throw invalid();
+    ObjectNode scene = object(object(methodInput, "fixedComparisons"), comparison);
+    ObjectNode scope = object(roleInput, "scope"), selector = object(roleInput, "programLocatedCurrentSelector");
+    if (!task.equals(text(scope, "originalReferenceTaskRef")) || !comparison.equals(text(scope, "originalComparisonRef"))
+        || !sameNativeCanonical(scope.path("selectedSource"), scene.path("selectedSource"))
+        || !sameNativeCanonical(scope.path("currentUse"), scene.path("currentUse"))
+        || !sameNativeCanonical(scope.path("candidateUse"), scene.path("candidateUse"))) throw invalid();
+    ArrayNode originalBodies = array(oldPrepared.packet().input(), "bodyStore").deepCopy();
+    ArrayNode methodBodies = array(methodInput, "bodyStore").deepCopy();
+    for (JsonNode node : methodBodies) if (node instanceof ObjectNode body) body.remove("referenceEvidenceUnits");
+    if (!sameNativeCanonical(originalBodies, methodBodies)
+        || !sameNativeCanonical(originalBodies, roleInput.path("bodyStore"))) throw invalid();
+    ObjectNode chosen = null;
+    for (JsonNode row : array(methodInput, "selectionInventory")) {
+      if (scene.path("selectionKey").equals(row.path("selectionKey"))
+          && containsText(row.path("ownerUseRefs"), scene.path("currentUse").asText())) {
+        if (chosen != null || !(row instanceof ObjectNode)) throw invalid();
+        chosen = (ObjectNode) row;
+      }
+    }
+    if (chosen == null || !sameNativeCanonical(chosen, selector.path("call"))) throw invalid();
+    String page = null;
+    for (JsonNode row : array(methodInput, "uses")) {
+      if (scene.path("currentUse").equals(row.path("useRef")) && row.path("pagePath").isTextual()) {
+        String current = row.path("pagePath").asText();
+        if (page != null && !page.equals(current)) throw invalid();
+        page = current;
+      }
+    }
+    if (page == null || !page.equals(text(selector, "currentPage"))) throw invalid();
+    ObjectNode position = object(selector, "exactPhysicalArgumentList");
+    JsonNode registered = sourceMap.path("issuedEvidenceUnits").path(position.path("completeRegisteredContext").path("unitKey").asText());
+    if (!sameNativeCanonical(registered, position.path("completeRegisteredContext"))
+        || !page.equals(position.path("path").asText()) || !page.equals(registered.path("path").asText())
+        || !position.path("sha256").equals(registered.path("sha256"))
+        || !containsText(registered.path("selectionRefs"), scene.path("selectionKey").asText())) throw invalid();
+    StringBuilder expression = new StringBuilder("\\(\\s*");
+    boolean first = true;
+    for (JsonNode arg : array(chosen, "actualArguments")) {
+      if (!arg.isTextual()) throw invalid();
+      if (!first) expression.append("\\s*,\\s*");
+      first = false; expression.append(java.util.regex.Pattern.quote(arg.textValue()));
+    }
+    expression.append("\\s*\\)");
+    var pattern = java.util.regex.Pattern.compile(expression.toString());
+    java.util.Set<String> locations = new java.util.HashSet<>();
+    var units = object(sourceMap, "issuedEvidenceUnits").elements();
+    while (units.hasNext()) {
+      JsonNode unit = units.next();
+      if (!page.equals(unit.path("path").asText())
+          || !containsText(unit.path("selectionRefs"), scene.path("selectionKey").asText())) continue;
+      JsonNode body = null;
+      for (JsonNode candidate : methodBodies) if (candidate.path("bodyRef").equals(unit.path("bodyRef"))) {
+        if (body != null) throw invalid(); body = candidate;
+      }
+      if (body == null || !body.path("text").isTextual()) throw invalid();
+      String text = body.path("text").asText();
+      int start = unit.path("projectedStartOffsetUtf16").asInt(-1), length = unit.path("lengthUtf16").asInt(-1);
+      if (start < 0 || length < 1 || start > text.length() || length > text.length() - start) throw invalid();
+      var matcher = pattern.matcher(text.substring(start, start + length));
+      while (matcher.find()) locations.add(unit.path("path").asText() + "\n" + unit.path("sha256").asText()
+          + "\n" + (unit.path("sourceStartOffsetUtf16").asInt(-1) + matcher.start())
+          + "\n" + (matcher.end() - matcher.start()) + "\n" + matcher.group());
+    }
+    String expectedLocation = page + "\n" + position.path("sha256").asText() + "\n"
+        + position.path("sourceStartOffsetUtf16").asInt(-1) + "\n" + position.path("lengthUtf16").asInt(-1)
+        + "\n" + position.path("actualArgumentListText").asText();
+    if (!locations.equals(Set.of(expectedLocation))) throw invalid();
+    ObjectNode located = JsonNodeFactory.instance.objectNode();
+    located.set("scope", scope.deepCopy()); located.set("programLocatedCurrentSelector", selector.deepCopy());
+    ArrayNode aliases = located.putArray("originalAliasLookup");
+    for (String side : List.of("sourceCandidateDefinitions", "currentCandidateDefinitions")) {
+      JsonNode expectedKeys = scene.path(side.startsWith("source") ? "candidateDefinitions" : "currentDefinitions");
+      ArrayNode definitions = array(roleInput, side);
+      if (definitions.size() != expectedKeys.size()) throw invalid();
+      for (int i = 0; i < definitions.size(); i++) {
+        ObjectNode row = (ObjectNode) definitions.get(i);
+        String alias = text(row, "candidateKey");
+        JsonNode ref = methodInput.path("entityCatalog").path(alias);
+        if (!expectedKeys.get(i).asText().equals(alias) || !sameNativeCanonical(ref, row.path("originalRef"))) throw invalid();
+        JsonNode originalDefinition = null;
+        for (JsonNode prerequisite : array(methodInput, "taskPrerequisites"))
+          if (ref.path("taskRef").equals(prerequisite.path("taskRef"))) {
+            if (originalDefinition != null) throw invalid();
+            originalDefinition = prerequisite.path("response").at(ref.path("path").asText());
+          }
+        if (originalDefinition == null || originalDefinition.isMissingNode()
+            || !sameNativeCanonical(originalDefinition, row.path("originalDefinition"))
+            || !sourceSelectionHash(originalDefinition).equals(text(row, "definitionSha256"))) throw invalid();
+        ObjectNode out = aliases.addObject(); out.put("candidateKey", alias); out.set("originalRef", ref.deepCopy());
+        ObjectNode display = out.putObject("originalDisplayFields");
+        for (String field : List.of("name", "businessName", "businessMeaning", "meaning", "entityKind"))
+          if (originalDefinition.has(field)) display.set(field, originalDefinition.get(field).deepCopy());
+      }
+    }
+    ObjectNode read = sourceSelectionRole(object(goal, "read"), "READ", roleInput, roleSchema, journalDirectory);
+    ObjectNode check = sourceSelectionRole(object(goal, "check"), "CHECK", roleInput, roleSchema, journalDirectory);
+    for (String stage : List.of("READ", "CHECK")) {
+      ObjectNode declaration = object(goal, stage.toLowerCase(java.util.Locale.ROOT));
+      ObjectNode logical = JsonNodeFactory.instance.objectNode().put("domain", "program-located-source-role-method")
+          .put("scopeIdentity", sourceSelectionHash(scope)).put("stage", stage);
+      verifySourceSelectionBudget(object(goal, "roleBudget"), journalDirectory, sourceSha,
+          AnalysisRunId.parse(text(declaration, "runId")), text(declaration, "requestKey"), sourceSelectionHash(logical));
+    }
+    ObjectNode priorDeclaration = object(goal, "priorReading");
+    ObjectNode physical = JsonNodeFactory.instance.objectNode().put("runId", text(priorDeclaration, "runId"))
+        .put("phase", "ontologyEntryPair").put("taskRef", task).put("fingerprint", prior.inputFingerprint());
+    ObjectNode logical = JsonNodeFactory.instance.objectNode().put("domain", "ontology-reading-use-logical-task-v1")
+        .put("phase", "ontologyEntryPair").put("taskRef", task);
+    verifySourceSelectionBudget(object(goal, "priorReadingBudget"), journalDirectory, sourceSha,
+        AnalysisRunId.parse(text(priorDeclaration, "runId")), sourceSelectionHash(physical), sourceSelectionHash(logical));
+    JsonNode priorComparison = prior.response().orElseThrow().toJson().path("comparisons").path(comparison);
+    if (!priorComparison.isObject()) throw invalid();
+    ObjectNode feedback = JsonNodeFactory.instance.objectNode().put("schemaVersion", "source-selection-real-role-feedback-method")
+        .put("targetComparison", comparison).put("businessOpinionsAreCandidates", true).put("formalAdoption", false);
+    feedback.set("priorTargetComparison", priorComparison.deepCopy()); feedback.put("privateFullOriginalsRetained", true);
+    feedback.set("programLocatedCurrentScope", located); feedback.putArray("independentRoleReadings").add(read).add(check);
+    return VerifiedSourceSelectionReading.authenticated(task, sourceSha, original.inputFingerprint(), comparison,
+        sourceSelectionHash(goal), feedback);
+  }
+
+  private static boolean containsText(JsonNode values, String text) {
+    if (!values.isArray()) return false;
+    for (JsonNode value : values) if (value.isTextual() && text.equals(value.textValue())) return true;
+    return false;
   }
 
   private static Prepared attachNativeGoal(
@@ -4828,7 +8823,7 @@ public final class OntologyConfiguredRuntime {
         || !inputs.evidenceInput().step05Reference().equals(ontology.evidencePublication()))
       throw invalid();
     FrozenConfiguration frozen =
-        reopenFrozen(configuration, inputs.modelExecutionConfigurationRef());
+        stores.reopenFrozen(configuration, inputs.modelExecutionConfigurationRef());
     if (!isStandardScopedVersion(frozen.kind())
         || !frozen.document().get("refinementExecution").isNull()
         || !object(frozen.document(), "sourceBasis")
@@ -5018,11 +9013,18 @@ public final class OntologyConfiguredRuntime {
   private static CanonicalModuleArtifactStore scopedPrerequisiteStore(
       Configuration configuration, OpenedStores stores, List<AnalysisRunId> runIds,
       SelectedSourceBasis basis) throws IOException {
+    return scopedPrerequisiteStore(configuration, stores, runIds, basis, null);
+  }
+
+  private static CanonicalModuleArtifactStore scopedPrerequisiteStore(
+      Configuration configuration, OpenedStores stores, List<AnalysisRunId> runIds,
+      SelectedSourceBasis basis, UseTaskManifest authenticatedCurrentManifest) throws IOException {
     Map<ModulePublicationReference, CanonicalModuleArtifactStore> routes = new LinkedHashMap<>();
     Set<AnalysisRunId> visiting = new LinkedHashSet<>();
     Set<AnalysisRunId> visited = new LinkedHashSet<>();
     for (AnalysisRunId runId : runIds)
-      bindScopedPolicy(configuration, stores, runId, null, basis, routes, visiting, visited);
+      bindScopedPolicy(configuration, stores, runId, null, basis, routes, visiting, visited,
+          authenticatedCurrentManifest);
     return new CanonicalModuleArtifactStore() {
       @Override public org.sourceanalysis.app.artifact.InstalledModulePublication install(
           org.sourceanalysis.app.artifact.ModuleInstallRequest request) {
@@ -5045,7 +9047,8 @@ public final class OntologyConfiguredRuntime {
       Configuration configuration, OpenedStores stores, AnalysisRunId runId,
       ModulePublicationReference expected, SelectedSourceBasis basis,
       Map<ModulePublicationReference, CanonicalModuleArtifactStore> routes,
-      Set<AnalysisRunId> visiting, Set<AnalysisRunId> visited) throws IOException {
+      Set<AnalysisRunId> visiting, Set<AnalysisRunId> visited,
+      UseTaskManifest authenticatedCurrentManifest) throws IOException {
     if (visited.contains(runId)) {
       if (expected != null && !routes.containsKey(expected)) throw invalid();
       return;
@@ -5057,15 +9060,33 @@ public final class OntologyConfiguredRuntime {
         || request.requestKind() != AnalysisRunRequest.RequestKind.ONTOLOGY_ANALYSIS
         || !basis.equals(request.selectedSourceBasis()) || request.ontologyInputs().scopeSelection() == null) throw invalid();
     OntologyRunInputs inputs = request.ontologyInputs();
-    FrozenConfiguration frozen = reopenFrozen(configuration, inputs.modelExecutionConfigurationRef());
+    FrozenConfiguration frozen;
+    ObjectNode metadata;
+    if (authenticatedCurrentManifest == null
+        || !usesBoundedSavedCatalogConfiguration(configuration.journalDirectory(),
+            inputs.modelExecutionConfigurationRef())) {
+      frozen = stores.reopenFrozen(configuration, inputs.modelExecutionConfigurationRef());
+      metadata = verifiedScopedMetadata(frozen.document, inputs.modelExecutionConfigurationRef());
+      if (authenticatedCurrentManifest != null
+          && (frozen.kind() != FrozenConfigurationKind.SHARED_SOURCE_BOUND_FIRST_LAYER_VALIDATION
+              || frozen.verifiedManifest() == null
+              || !authenticatedCurrentManifest.sourceKey().equals(frozen.verifiedManifest().sourceKey())
+              || !authenticatedCurrentManifest.canonicalSha256().equals(frozen.verifiedManifest().canonicalSha256())))
+        throw new OntologyInputFailure("ONTOLOGY_PREPARATION_PREREQUISITE_MANIFEST_MISMATCH");
+    } else {
+      var proof = authenticatePreparationFrozen(configuration.journalDirectory(),
+          inputs.modelExecutionConfigurationRef(), authenticatedCurrentManifest);
+      metadata = proof.header();
+      frozen = new FrozenConfiguration(FrozenConfigurationKind.SOURCE_BOUND_FIRST_LAYER_VALIDATION, metadata);
+    }
     if ((!isStandardScopedVersion(frozen.kind()) && !isAffectedVersion(frozen.kind()))
-        || !sameNativeCanonical(object(frozen.document(), "sourceBasis"), sourceBasisNode(basis))
-        || !inputs.manifestFingerprint().equals(text(object(frozen.document(), "manifest"), "fingerprint"))
-        || !sameNativeCanonical(array(object(frozen.document(), "selectedScope"), "taskRefs"),
+        || !sameNativeCanonical(object(metadata, "sourceBasis"), sourceBasisNode(basis))
+        || !inputs.manifestFingerprint().equals(text(object(metadata, "manifest"), "fingerprint"))
+        || !sameNativeCanonical(array(object(metadata, "selectedScope"), "taskRefs"),
             ONTOLOGY_CODEC.requestJson(request).path("ontologyInputs").path("selectedTaskRefs"))
-        || !inputs.scopeSelection().receiptSha256().equals(text(object(object(frozen.document(), "orchestration"), "identity"), "scopeReceiptSha256"))
+        || !inputs.scopeSelection().receiptSha256().equals(text(object(object(metadata, "orchestration"), "identity"), "scopeReceiptSha256"))
         || !sameNativeCanonical(OntologyRuntimeCodec.prerequisiteRunsToJson(inputs.scopeSelection().prerequisiteRuns()),
-            array(object(frozen.document(), "orchestration"), "prerequisiteRuns"))) throw invalid();
+            array(object(metadata, "orchestration"), "prerequisiteRuns"))) throw invalid();
     AnalysisRunOutput output = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), runId)
         .orElseThrow(OntologyConfiguredRuntime::invalid);
     var ontology = output.ontologyOutput();
@@ -5080,13 +9101,14 @@ public final class OntologyConfiguredRuntime {
     if (reference == null || (expected != null && !expected.equals(reference))
         || !(reference.address() instanceof org.sourceanalysis.app.artifact.AnalysisStepModuleAddress address)
         || !runId.equals(address.runId())) throw invalid();
-    byte[] bytes = readBytes(canonicalFile(text(object(object(frozen.document(), "normalizedConfig"), "policies"), "output")));
+    byte[] bytes = readBytes(canonicalFile(text(object(object(metadata, "normalizedConfig"), "policies"), "output")));
     CanonicalArtifactPolicyRegistry registry = CanonicalArtifactPolicyRegistry.load(ImmutableBytes.copyOf(bytes), CANONICAL);
     if (!sameNativeCanonical(referenceNode(new ArtifactReference(registry.reference().artifactId(), registry.reference().sha256())),
-        object(object(frozen.document(), "outputControls"), "artifactPolicyRegistryRef"))) throw invalid();
+        object(object(metadata, "outputControls"), "artifactPolicyRegistryRef"))) throw invalid();
     if (routes.putIfAbsent(reference, new FileSystemCanonicalModuleArtifactStore(stores.store(), CANONICAL, registry, STORE_LIMITS)) != null) throw invalid();
     for (var prior : inputs.scopeSelection().prerequisiteRuns())
-      bindScopedPolicy(configuration, stores, prior.runId(), prior.checkpoint(), basis, routes, visiting, visited);
+      bindScopedPolicy(configuration, stores, prior.runId(), prior.checkpoint(), basis, routes, visiting, visited,
+          authenticatedCurrentManifest);
     visiting.remove(runId);
     visited.add(runId);
   }
@@ -7639,6 +11661,12 @@ public final class OntologyConfiguredRuntime {
       AnalysisStepPublicationReference persistence,
       OntologyProfile profile,
       String fingerprint) {
+    return prepareEvidence(stores, source, input, navigation, persistence, profile, fingerprint, null);
+  }
+
+  private static PreparedEvidence prepareEvidence(OpenedStores stores, PreparedSource source,
+      OntologyMaterialInput input, ProgramGraphsReference navigation, AnalysisStepPublicationReference persistence,
+      OntologyProfile profile, String fingerprint, Configuration projectionConfiguration) {
     SelectedSourceBasis basis = source.basis();
     if (!basis.equals(input.expectedSourceBasis())
         || !stores
@@ -7650,6 +11678,7 @@ public final class OntologyConfiguredRuntime {
     OntologyEvidenceCorpus corpus =
         new OntologyMaterialAdapter(stores.evidenceModules(), stores.evidenceSteps(), () -> basis)
             .reopen(input);
+    if (projectionConfiguration != null) corpus = projectSavedFrontend(projectionConfiguration, stores, source, corpus);
     corpus =
         hydrateTechnicalSupport(
             navigation, persistence, basis, source.publication(), source.reader(), stores, corpus);
@@ -7660,10 +11689,207 @@ public final class OntologyConfiguredRuntime {
     return new PreparedEvidence(corpus, manifest);
   }
 
+  /** Explicit bootstrap shape: no caller-supplied source/controls/manifest proof fields. */
+  private static void validateNativeMaterialSelection(ObjectNode ontology) {
+    Set<String> fields = new LinkedHashSet<>(Set.of("materialRunId", "profile"));
+    if (ontology.has("readingCampaign")) fields.add("readingCampaign");
+    if (ontology.has("savedFrontendEvidence")) fields.add("savedFrontendEvidence");
+    if (ontology.has("frontendDependencyManifest")) fields.add("frontendDependencyManifest");
+    if (ontology.has("modelEvidenceProjection")) fields.add("modelEvidenceProjection");
+    requireFields(ontology, fields);
+    if (ontology.has("savedFrontendEvidence")) validateSavedFrontendDeclaration(object(ontology, "savedFrontendEvidence"));
+    if (ontology.has("frontendDependencyManifest")) validateFrontendDependencyDeclaration(object(ontology, "frontendDependencyManifest"));
+    if (ontology.has("modelEvidenceProjection")) validateModelReadingChoice(ontology);
+    AnalysisRunId.parse(text(ontology, "materialRunId"));
+    object(ontology, "profile");
+    if (ontology.has("readingCampaign")) validateNativeCampaignDeclaration(object(ontology, "readingCampaign"));
+  }
+
+  /** Preparation may inspect a range without creating a new dispatch authorization. */
+  private static void requireNativeDispatchCampaign(ObjectNode frozen) {
+    String schema = frozen.path("schemaVersion").asText();
+    boolean savedFrontend = OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(schema)
+        || OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(schema)
+            && frozen.path("normalizedConfig").path("ontology").has("savedFrontendEvidence");
+    if (!savedFrontend) return;
+    if (!frozen.path("readingCampaign").isObject())
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_NEW_CAMPAIGN_REQUIRED");
+    validateNativeCampaignDeclaration(object(frozen, "readingCampaign"));
+  }
+
+  private static void validateSavedFrontendDeclaration(ObjectNode declaration) {
+    requireFields(declaration, Set.of("publication", "policyRegistryFile"));
+    var ref = OntologyPublicationSupport.metadataModuleReference(object(declaration, "publication"));
+    if (!(ref.address() instanceof org.sourceanalysis.app.artifact.AnalysisStepModuleAddress a)
+        || a.analysisStepKey() != AnalysisStepKey.BUSINESS_FLOWS || a.moduleNumber() != 4
+        || !"entry-evidence".equals(a.moduleKey())) throw invalid();
+    Path policy = Path.of(text(declaration, "policyRegistryFile"));
+    if (!policy.isAbsolute() || !policy.normalize().equals(policy)) throw invalid();
+  }
+
+  private static void validateFrontendDependencyDeclaration(ObjectNode declaration) {
+    requireFields(declaration, Set.of("directory", "sha256", "sourceKey"));
+    String directory = text(declaration, "directory");
+    if (!Path.of(directory).equals(declaredAbsoluteDirectory(directory))) throw invalid();
+    requireHash(text(declaration, "sha256"));
+    if (!text(declaration, "sourceKey").matches("source-basis:[0-9a-f]{64}")) throw invalid();
+  }
+
+  private static void validateModelReadingChoice(ObjectNode ontology) {
+    if (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isScopedReadingProjection(
+        text(ontology, "modelEvidenceProjection"))) throw invalid();
+  }
+
+  private static String scopedProjectionRule(Configuration configuration) {
+    return configuration.ontology().has("modelEvidenceProjection")
+        ? text(configuration.ontology(), "modelEvidenceProjection")
+        : org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_PROJECTION_V1;
+  }
+
+  private static OntologyEvidenceCorpus projectSavedFrontend(Configuration configuration, OpenedStores stores,
+      PreparedSource source, OntologyEvidenceCorpus corpus) {
+    if (!configuration.ontology().has("savedFrontendEvidence")) return corpus;
+    ObjectNode declaration = object(configuration.ontology(), "savedFrontendEvidence");
+    validateSavedFrontendDeclaration(declaration);
+    try {
+      var registry = loadRegistry(canonicalFile(text(declaration, "policyRegistryFile")));
+      var modules = new FileSystemCanonicalModuleArtifactStore(stores.store(), CANONICAL, registry, STORE_LIMITS);
+      var reader = new org.sourceanalysis.app.analysis.material.publish.EntryEvidenceReader(modules, stores.evidenceSteps());
+      var sourceReader = new PreparedVerifiedSourceTextReader(source.reader(), new PreparedSourceArchive(stores.preparedArchive()));
+      var verified = reader.reopenSavedFrontendSlice(
+          OntologyPublicationSupport.metadataModuleReference(object(declaration, "publication")), source.basis(), sourceReader);
+      return new OntologyMaterialAdapter(stores.evidenceModules(), stores.evidenceSteps(), source::basis)
+          .withSavedFrontend(corpus, verified);
+    } catch (java.io.UncheckedIOException unavailable) { throw new OntologyInputFailure("ONTOLOGY_SAVED_FRONTEND_UNAVAILABLE"); }
+  }
+
+  private static void validateNativeCampaignDeclaration(ObjectNode campaign) {
+    requireFields(campaign, Set.of("priorBudget", "authorization"));
+    ObjectNode prior = object(campaign, "priorBudget"), grant = object(campaign, "authorization");
+    requireFields(prior, Set.of("cohortId", "sourceBasisSha256", "entryIds", "maxStarts", "maxConcurrency"));
+    requireFields(grant, Set.of("schemaVersion", "authorizationId", "journalRootSha256", "sourceBasisSha256", "entryIds",
+        "priorCohortId", "priorSnapshotSha256", "maxNewStarts", "maxConcurrency"));
+    if (!"ontology-authorized-reading-campaign".equals(text(grant, "schemaVersion"))) throw invalid();
+    for (String field : List.of("cohortId", "sourceBasisSha256")) requireHash(text(prior, field));
+    for (String field : List.of("authorizationId", "journalRootSha256", "sourceBasisSha256", "priorCohortId", "priorSnapshotSha256")) requireHash(text(grant, field));
+    if (!text(prior, "cohortId").equals(text(grant, "priorCohortId"))
+        || !text(prior, "sourceBasisSha256").equals(text(grant, "sourceBasisSha256"))
+        || strictSortedStrings(array(prior, "entryIds")).isEmpty()
+        || strictSortedStrings(array(grant, "entryIds")).isEmpty()
+        || positiveInt(prior, "maxConcurrency") > Math.min(8, positiveInt(prior, "maxStarts"))
+        || positiveInt(grant, "maxConcurrency") > Math.min(8, positiveInt(grant, "maxNewStarts"))) throw invalid();
+  }
+
+  private static PrivateModelJobResultStore.ReadingBudgetBinding bindNativeCampaign(
+      PrivateModelJobResultStore store, ObjectNode campaign, String sourceSha, List<String> entries, int starts) {
+    validateNativeCampaignDeclaration(campaign);
+    ObjectNode prior = object(campaign, "priorBudget"), grant = object(campaign, "authorization");
+    String expectedSourceSha = text(grant, "sourceBasisSha256");
+    List<String> expectedEntries = strictSortedStrings(array(grant, "entryIds"));
+    int expectedStarts = positiveInt(grant, "maxNewStarts");
+    if (!sourceSha.equals(expectedSourceSha) || !entries.equals(expectedEntries)
+        || starts != expectedStarts) {
+      ArrayNode actualArray = JsonNodeFactory.instance.arrayNode();
+      entries.forEach(actualArray::add);
+      java.util.Set<String> missing = new java.util.TreeSet<>(expectedEntries);
+      missing.removeAll(entries);
+      java.util.Set<String> extra = new java.util.TreeSet<>(entries);
+      extra.removeAll(expectedEntries);
+      ObjectNode detail = JsonNodeFactory.instance.objectNode()
+          .put("schemaVersion", "ontology-campaign-scope-diagnostic")
+          .put("expectedSourceBasisSha256", expectedSourceSha).put("actualSourceBasisSha256", sourceSha)
+          .put("expectedStarts", expectedStarts).put("actualStarts", starts)
+          .put("expectedEntryCount", expectedEntries.size()).put("actualEntryCount", entries.size())
+          .put("expectedEntriesSha256", sha256(CANONICAL.encodeCanonical(array(grant, "entryIds")).copyToByteArray()))
+          .put("actualEntriesSha256", sha256(CANONICAL.encodeCanonical(actualArray).copyToByteArray()))
+          .put("missingEntryCount", missing.size()).put("extraEntryCount", extra.size());
+      ArrayNode missingSample = detail.putArray("missingEntrySample");
+      missing.stream().limit(5).forEach(missingSample::add);
+      ArrayNode extraSample = detail.putArray("extraEntrySample");
+      extra.stream().limit(5).forEach(extraSample::add);
+      throw new OntologyInputFailure("ONTOLOGY_CAMPAIGN_GENERATED_SCOPE_MISMATCH", detail);
+    }
+    var parent = store.bindFrozenOntologyReadingBudget(text(prior, "cohortId"), text(prior, "sourceBasisSha256"),
+        strictSortedStrings(array(prior, "entryIds")), positiveInt(prior, "maxStarts"), positiveInt(prior, "maxConcurrency"));
+    return store.bindAuthorizedReadingCampaign(parent, grant);
+  }
+
+  private static ScopedPreparation prepareNativeMaterialScope(
+      Configuration configuration, OpenedStores stores, PreparedSource source) {
+    validateNativeMaterialSelection(configuration.ontology());
+    AnalysisRunId owner = AnalysisRunId.parse(text(configuration.ontology(), "materialRunId"));
+    var request = RunStoreBootstrap.reopenPersistedAnalysisRunRequest(stores.store(), owner).request();
+    AnalysisRunOutput output = RunStoreBootstrap.reopenAnalysisRunOutput(stores.store(), owner).orElseThrow(OntologyConfiguredRuntime::invalid);
+    var technical = output.technicalOutput();
+    if (request.requestKind() != AnalysisRunRequest.RequestKind.TECHNICAL_ANALYSIS || technical == null
+        || technical.operation() != AnalysisRunRequest.TechnicalOperation.ASSEMBLE_MATERIALS
+        || !owner.equals(technical.outputRunId()) || technical.entryEvidence() == null
+        || !source.basis().equals(technical.selectedSourceBasis())
+        || !source.basis().equals(request.selectedSourceBasis())
+        || technical.continuationStatus() == org.sourceanalysis.app.runtime.TechnicalContinuationStatus.BLOCKED)
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_MATERIAL_OWNER_INVALID");
+    var step = stores.evidenceSteps().reopen(technical.entryEvidence());
+    if (!technical.entryEvidence().equals(step.reference())
+        || !owner.equals(step.reference().address().runId())
+        || step.receipt().status() != org.sourceanalysis.app.artifact.ModuleCompletionStatus.SUCCEEDED)
+      throw invalid();
+    java.util.Set<String> entrySchemas = new java.util.HashSet<>();
+    for (var descriptor : step.receipt().semanticArtifacts())
+      if (org.sourceanalysis.app.analysis.material.publish.EntryEvidenceContract.ENTRY_TYPE.equals(descriptor.artifactType()))
+        entrySchemas.add(descriptor.schemaVersion());
+    if (entrySchemas.size() != 1) throw new OntologyInputFailure("ONTOLOGY_NATIVE_MATERIAL_SCHEMA_INVALID");
+    var input = new OntologyMaterialInput(technical.entryEvidence(), owner, source.basis(),
+        step.receipt().controls(), entrySchemas.iterator().next());
+    var navigation = new ProgramGraphsReference(technical.navigation());
+    OntologyEvidenceCorpus corpus = new OntologyMaterialAdapter(stores.evidenceModules(), stores.evidenceSteps(), source::basis).reopen(input);
+    corpus = projectSavedFrontend(configuration, stores, source, corpus);
+    corpus = hydrateTechnicalSupport(navigation, technical.persistence(), source.basis(), source.publication(), source.reader(), stores, corpus);
+    OntologyProfile profile;
+    try { profile = JSON.treeToValue(object(configuration.ontology(), "profile"), OntologyProfile.class); }
+    catch (com.fasterxml.jackson.core.JsonProcessingException invalidProfile) { throw invalid(); }
+    OntologyTaskManifest manifest = OntologyTaskPlanner.plan(corpus, profile);
+    return new ScopedPreparation(source.basis(), corpus, input, navigation, technical.persistence(),
+        profile, sha256(manifest.canonicalJson().copyToByteArray()), List.of());
+  }
+
+  /** Freezes exact derived references in the ordinary first-reading configuration. */
+  private static Configuration normalizeNativeMaterialConfiguration(Configuration original, ScopedPreparation prepared) {
+    boolean declared = original.ontology().has("frontendDependencyManifest");
+    if (declared) {
+      var output = loadRegistry(original.outputPolicy()).reference();
+      if (!output.equals(OntologyUsePublicationContract.sharedBodyPolicies(CANONICAL).reference())
+          && !output.equals(OntologyUsePublicationContract.sharedMaterialPolicies(CANONICAL).reference())) throw invalid();
+    }
+    ObjectNode document = original.document().deepCopy().put("schemaVersion",
+        declared || original.semanticUsePublication() ? OntologyUsePublicationContract.USER_CONFIGURATION : CONFIG_SCHEMA);
+    ObjectNode ontology = document.putObject("ontology");
+    ObjectNode input = ontology.putObject("evidenceInput");
+    input.set("step05Reference", stepNode(prepared.evidenceInput().step05Reference()));
+    input.put("expectedRunId", prepared.evidenceInput().expectedRunId().value());
+    input.set("independentlySelectedBasis", OntologyRuntimeCodec.encodeSelectedSourceBasis(prepared.sourceBasis()));
+    input.set("expectedControls", JSON.valueToTree(prepared.evidenceInput().expectedControls()));
+    input.put("entrySchema", prepared.evidenceInput().entrySchema());
+    ontology.set("navigationPublication", JSON.valueToTree(prepared.navigationPublication()));
+    ontology.set("persistencePublication", stepNode(prepared.persistencePublication()));
+    ontology.set("profile", original.ontology().path("profile").deepCopy());
+    if (original.ontology().has("savedFrontendEvidence")) ontology.set("savedFrontendEvidence", original.ontology().get("savedFrontendEvidence").deepCopy());
+    if (declared) {
+      ontology.set("frontendDependencyManifest", original.ontology().get("frontendDependencyManifest").deepCopy());
+    }
+    if (original.ontology().has("readingCampaign")) ontology.set("readingCampaign", original.ontology().get("readingCampaign").deepCopy());
+    if (original.ontology().has("modelEvidenceProjection")) ontology.set("modelEvidenceProjection", original.ontology().get("modelEvidenceProjection").deepCopy());
+    ontology.put("manifestFingerprint", prepared.manifestFingerprint());
+    ontology.putArray("selectedSingleTaskRefs"); ontology.putArray("selectedPairTaskRefs");
+    return new Configuration(document, original.source(), ontology, original.providerNode(), original.runStore(),
+        original.preparedSourceArchive(), original.journalDirectory(), original.evidencePolicy(), original.technicalPolicy(),
+        original.sourcePolicy(), original.outputPolicy(), original.maxConcurrentJobs(), original.provider());
+  }
+
   /** Prepares scoped material without creating a queueable run input. */
   private static ScopedPreparation prepareScopedSingle(
       Configuration configuration, OpenedStores stores, Target target) {
     PreparedSource source = prepareSource(configuration, stores);
+    if (configuration.nativeMaterialSelection()) return prepareNativeMaterialScope(configuration, stores, source);
     ObjectNode ontology = configuration.ontology();
     ObjectNode evidence = object(ontology, "evidenceInput");
     requireFields(
@@ -7710,7 +11936,8 @@ public final class OntologyConfiguredRuntime {
       List<String> singles = selectedTaskRefs(ontology, Target.SINGLE, true);
       List<String> pairs = selectedTaskRefs(ontology, Target.CATALOG, true);
       PreparedEvidence prepared =
-          prepareEvidence(stores, source, input, navigation, persistence, profile, fingerprint);
+          prepareEvidence(stores, source, input, navigation, persistence, profile, fingerprint,
+              ontology.has("savedFrontendEvidence") ? configuration : null);
       requireSelectedScope(prepared.manifest(), Target.SINGLE, Set.copyOf(singles), true);
       List<String> refs = singles;
       if (target == Target.CATALOG) {
@@ -7739,9 +11966,15 @@ public final class OntologyConfiguredRuntime {
   private static Prepared prepareScoped(
       Configuration configuration, OpenedStores stores, Arguments arguments) throws IOException {
     return prepareScoped(configuration, stores, arguments, null, null, null,
-        arguments.affectedTaskRefs().isEmpty()
-            ? org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_PROJECTION_V1 : null,
-        arguments.affectedTaskRefs().isEmpty());
+        arguments.sourceSelectionGoal() != null
+            ? org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_READING_PROJECTION
+            : arguments.affectedTaskRefs().isEmpty()
+            ? scopedProjectionRule(configuration) : null,
+        arguments.sourceSelectionGoal() != null
+            ? org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.DISTINCT_RECORD_ISSUES_VALIDATION
+            : arguments.affectedTaskRefs().isEmpty()
+                ? org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.READING_DRIVEN_LITERAL_EVIDENCE_VALIDATION
+                : null);
   }
 
   private static Prepared prepareScoped(
@@ -7749,23 +11982,78 @@ public final class OntologyConfiguredRuntime {
       OpenedStores stores,
       Arguments arguments,
       ObjectNode savedUseExecution,
-      List<String> savedOldRefs, String savedProtocol, String projectionRule, boolean firstLayerV2)
+      List<String> savedOldRefs, String savedProtocol, String projectionRule, String validationPolicy)
       throws IOException {
+    return prepareScoped(configuration, stores, arguments, savedUseExecution, savedOldRefs,
+        savedProtocol, projectionRule, validationPolicy, null);
+  }
+
+  private static Prepared prepareScoped(
+      Configuration configuration, OpenedStores stores, Arguments arguments,
+      ObjectNode savedUseExecution, List<String> savedOldRefs, String savedProtocol,
+      String projectionRule, String validationPolicy, UseTaskManifest verifiedManifest)
+      throws IOException {
+    return prepareScoped(configuration, stores, arguments, savedUseExecution, savedOldRefs,
+        savedProtocol, projectionRule, validationPolicy, verifiedManifest, null);
+  }
+
+  /** Inspection is private: its incomplete JSON shell is never persisted or executable. */
+  private record PreparationInspection(OntologyRunInputs inputs, ObjectNode header, boolean currentReadiness) {}
+
+  private static Prepared prepareScoped(
+      Configuration configuration, OpenedStores stores, Arguments arguments,
+      ObjectNode savedUseExecution, List<String> savedOldRefs, String savedProtocol,
+      String projectionRule, String validationPolicy, UseTaskManifest verifiedManifest,
+      PreparationInspection inspection) throws IOException {
+    return prepareScoped(configuration, stores, arguments, savedUseExecution, savedOldRefs,
+        savedProtocol, projectionRule, validationPolicy, verifiedManifest, inspection, null);
+  }
+
+  private static Prepared prepareScoped(
+      Configuration configuration, OpenedStores stores, Arguments arguments,
+      ObjectNode savedUseExecution, List<String> savedOldRefs, String savedProtocol,
+      String projectionRule, String validationPolicy, UseTaskManifest verifiedManifest,
+      PreparationInspection inspection, ObjectNode savedBudget) throws IOException {
     if (!arguments.scoped()
         || arguments.target() == Target.REFINEMENT
         || arguments.maxStarts() <= 0) {
       throw invalid();
     }
+    boolean sourceSelectionMode = arguments.sourceSelectionGoal() != null;
+    if (sourceSelectionMode != configuration.sourceSelectionPolicy()) throw invalid();
+    boolean firstLayerV2 = validationPolicy != null;
+    if (firstLayerV2 && !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory
+        .supportsFirstLayerValidationPolicy(validationPolicy)) throw invalid();
+    if (!sourceSelectionMode && projectionRule != null && !projectionRule.equals(scopedProjectionRule(configuration))) throw invalid();
+    ObjectNode sourceGoal = null;
+    if (sourceSelectionMode) {
+      byte[] bytes = readBytes(arguments.sourceSelectionGoal());
+      JsonNode parsed = CANONICAL.parseCanonical(ImmutableBytes.copyOf(bytes));
+      if (!(parsed instanceof ObjectNode goal)) throw invalid();
+      sourceGoal = goal;
+    }
+    ObjectNode campaign = sourceSelectionMode ? object(sourceGoal, "readingCampaign").deepCopy()
+        : (configuration.nativeMaterialSelection() || configuration.sharedSourceBodies())
+        && configuration.ontology().has("readingCampaign")
+        ? object(configuration.ontology(), "readingCampaign").deepCopy() : null;
     ScopedPreparation foundation = prepareScopedSingle(configuration, stores, arguments.target());
+    if (configuration.nativeMaterialSelection()) configuration = normalizeNativeMaterialConfiguration(configuration, foundation);
     List<String> oldRefs = savedOldRefs == null ? foundation.explicitOldTaskRefs() : savedOldRefs;
-    FrontendPreparation frontend = frontendPreparation(foundation.corpus(), savedUseExecution);
+    FrontendPreparation frontend = frontendPreparation(configuration, foundation.corpus(), savedUseExecution);
     OntologyEvidenceCorpus corpus =
         withFrontendDependencies(foundation.corpus(), frontend.dependencies());
     OntologyUseExecutionPreparation.Prepared usePrepared =
         firstLayerV2
-            ? OntologyUseExecutionPreparation.prepareSourceAlignedV2(corpus, foundation.profile(), frontend.tool())
+            ? verifiedManifest == null
+                ? OntologyUseExecutionPreparation.prepareSourceAlignedV2(corpus, foundation.profile(), frontend.tool())
+                : OntologyUseExecutionPreparation.prepareSourceAlignedV2(corpus, foundation.profile(), frontend.tool(), verifiedManifest)
             : OntologyUseExecutionPreparation.prepareSourceAligned(corpus, foundation.profile(), frontend.tool());
-    UseTaskManifest manifest = usePrepared.manifest();
+    boolean sharedSourceBodies = configuration.sharedSourceBodies();
+    if (sharedSourceBodies && (!firstLayerV2 || (!sourceSelectionMode && !arguments.affectedTaskRefs().isEmpty()))) throw invalid();
+    UseTaskManifest manifest = sharedSourceBodies
+        ? configuration.sharedMaterials() ? usePrepared.manifest().asSharedMaterials()
+            : usePrepared.manifest().asSharedSourceBodies()
+        : usePrepared.manifest();
     if (!foundation.manifestFingerprint().equals(manifest.oldManifestFingerprint())
         || !corpus.sourceKey().equals(manifest.sourceKey())) {
       throw invalid();
@@ -7773,24 +12061,40 @@ public final class OntologyConfiguredRuntime {
     var selection =
         OntologyTaskPlanner.selectFrontendUses(
             usePrepared.materials(), manifest, Set.copyOf(arguments.includeEntryIds()));
-    if (!selection.gaps().isEmpty()) throw invalid();
+    if (selection.hasBlockingGaps()) throw invalid();
     String sourceBasisSha =
         sha256(
             CANONICAL
                 .encodeCanonical(
                     OntologyRuntimeCodec.encodeSelectedSourceBasis(foundation.sourceBasis()))
                 .copyToByteArray());
+    VerifiedSourceTextSet verifiedTexts = null;
+    VerifiedSourceSelectionReading sourceSelection = null;
+    if (sourceSelectionMode) {
+      verifiedTexts = corpus.sourceSupport().isPresent() ? corpus.sourceSupport().get().sources()
+          : reopenRefinementSourceTexts(stores, foundation.sourceBasis());
+      sourceSelection = authenticateSourceSelectionReading(sourceGoal, manifest, foundation.sourceBasis(),
+          verifiedTexts, configuration.journalDirectory());
+      String business = text(object(sourceSelectionFile(object(sourceGoal, "roleInput")), "scope"), "originalBusinessTaskRef");
+      if (!Set.copyOf(arguments.affectedTaskRefs()).equals(Set.of(sourceSelection.taskRef(), business))
+          || manifest.task(business).kind() != OntologyUseKind.BUSINESS_BINDING
+          || !manifest.task(business).dependencyTaskRefs().contains(sourceSelection.taskRef())) throw invalid();
+    }
     List<String> completeEntryIds = selection.entryIds().stream().sorted().toList();
-    var readingBudget =
-        new PrivateModelJobResultStore(
-                configuration.journalDirectory(),
-                foundation.evidenceInput().expectedRunId(),
-                "ontology-single-entry")
-            .bindOntologyReadingBudget(
-                sourceBasisSha,
-                completeEntryIds,
-                arguments.maxStarts(),
-                Math.min(8, arguments.maxStarts()));
+    var budgetStore = new PrivateModelJobResultStore(configuration.journalDirectory(),
+        foundation.evidenceInput().expectedRunId(), "ontology-single-entry");
+    if (campaign != null && arguments.maxStarts() < selection.taskRefs().size())
+      throw new OntologyInputFailure("ONTOLOGY_CAMPAIGN_TOO_SMALL_FOR_GENERATED_SCOPE");
+    ObjectNode inspectionBudget = savedBudget != null ? savedBudget : inspection == null ? null
+        : object(object(inspection.header(), "orchestration"), "budget");
+    // The audit can bind only the already existing cohort; it cannot issue a campaign grant.
+    var readingBudget = inspectionBudget != null
+        ? budgetStore.bindFrozenOntologyReadingBudget(text(inspectionBudget, "cohortId"),
+            sourceBasisSha, completeEntryIds, arguments.maxStarts(),
+            positiveInt(inspectionBudget, "cohortMaxConcurrency"))
+        : campaign == null
+        ? budgetStore.bindOntologyReadingBudget(sourceBasisSha, completeEntryIds, arguments.maxStarts(), freshReadingConcurrencyCeiling(arguments.fastScoped(), arguments.maxStarts()))
+        : bindNativeCampaign(budgetStore, campaign, sourceBasisSha, completeEntryIds, arguments.maxStarts());
     if (configuration.maxConcurrentJobs() > readingBudget.maxConcurrency()) throw invalid();
     var budgetProof =
         new OntologyUseExecutionContext.ScopedReadingBudgetProof(
@@ -7808,7 +12112,8 @@ public final class OntologyConfiguredRuntime {
     if (oldRefs.isEmpty() && !List.copyOf(refs).equals(selection.taskRefs())) throw invalid();
     if (refs.isEmpty()) throw invalid();
     List<UseTaskManifest.Task> expanded = refs.stream().map(manifest::task).toList();
-    String protocol = scopedProtocol(arguments.target(), arguments.readingKind(), expanded, arguments.affectedTaskRefs());
+    String protocol = scopedProtocol(arguments.target(), arguments.readingKind(), expanded, arguments.affectedTaskRefs(), validationPolicy);
+    if (sourceSelectionMode) protocol = ReferenceReadingCapability.SOURCE_SELECTION_READING.catalogProtocol();
     if (savedProtocol != null) {
       String legacy = ReferenceReadingCapability.previouslyFrozenCorroborationProtocol(protocol);
       if (!savedProtocol.equals(protocol) && !savedProtocol.equals(legacy)) throw invalid();
@@ -7834,8 +12139,9 @@ public final class OntologyConfiguredRuntime {
         && arguments.readingKind() == null && !arguments.affectedTaskRefs().isEmpty()
         && arguments.affectedTaskRefs().stream()
             .anyMatch(ref -> manifest.task(ref).kind() == OntologyUseKind.BUSINESS_BINDING);
-    List<OntologyRunInputs.PrerequisiteRun> prerequisites =
-        resolveScopedPrerequisites(
+    List<OntologyRunInputs.PrerequisiteRun> prerequisites = inspection != null
+        ? inspection.inputs().scopeSelection().prerequisiteRuns()
+        : resolveScopedPrerequisites(
             configuration,
             stores,
             arguments.prerequisiteRunIds(),
@@ -7846,7 +12152,6 @@ public final class OntologyConfiguredRuntime {
             priorTaskRefs);
     if (affectedMixedBusiness) {
       Set<String> currentStage = Set.copyOf(arguments.affectedTaskRefs());
-      if (currentStage.stream().anyMatch(priorTaskRefs::contains)) throw invalid();
       for (String ref : currentStage) {
         if (manifest.task(ref).kind() != OntologyUseKind.BUSINESS_BINDING) continue;
         for (String dependency : manifest.task(ref).dependencyTaskRefs()) {
@@ -7879,14 +12184,13 @@ public final class OntologyConfiguredRuntime {
         || !inputs.selectedTaskRefs().equals(refs)) {
       throw invalid();
     }
-    boolean fastScoped =
+    boolean fastScoped = inspection != null && inspection.currentReadiness() ? false :
         savedUseExecution == null
             ? arguments.fastScoped()
             : "fast".equals(text(object(savedUseExecution, "executionBinding"), "serviceTier"));
     ProviderExecutionIdentity provider = providerExecutionIdentity(configuration, true, fastScoped);
     ObjectNode executionBinding = provider.identity();
-    VerifiedSourceTextSet verifiedTexts = null;
-    if (arguments.target() == Target.CATALOG && arguments.affectedTaskRefs().stream()
+    if (verifiedTexts == null && arguments.target() == Target.CATALOG && arguments.affectedTaskRefs().stream()
         .anyMatch(ref -> manifest.task(ref).kind() == OntologyUseKind.REFERENCE
             || manifest.task(ref).kind() == OntologyUseKind.BUSINESS_BINDING)) {
       verifiedTexts = corpus.sourceSupport().isPresent() ? corpus.sourceSupport().get().sources()
@@ -7910,16 +12214,19 @@ public final class OntologyConfiguredRuntime {
                 receiptSha,
                 budgetProof,
                 arguments.affectedTaskRefs(),
-                referenceCapability.corroborationPrompt() == null
+                referenceCapability == ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES
+                    ? referenceCapability.referenceProtocol() : referenceCapability == ReferenceReadingCapability.READING_DRIVEN_RECORDS
+                    ? referenceCapability.referenceProtocol() : referenceCapability.corroborationPrompt() == null
                     ? ReferenceReadingCapability.PRIOR_CORROBORATION.referenceProtocol()
                     : referenceCapability.referenceProtocol(),
                 projectionRule,
-                firstLayerV2 ? org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.FIRST_LAYER_VALIDATION_V2 : null,
+                validationPolicy,
                 configuration.semanticUsePublication()),
             verifiedTexts);
+    if (sourceSelectionMode) useContext = useContext.withSourceSelectionReading(sourceSelection);
     ArtifactControls controls =
         useTaskOutputControls(configuration, stores, inputs, frontend, stageKinds,
-            referenceCapability);
+            referenceCapability, validationPolicy);
     ObjectNode frozen =
         freezeUseTaskConfiguration(
             configuration,
@@ -7931,17 +12238,45 @@ public final class OntologyConfiguredRuntime {
             expanded,
             frontend,
             executionBinding,
-            provider.realPath());
-    object(frozen, "useExecution").set("resourceDigests", useResourceDigests(stageKinds, referenceCapability));
+            provider.realPath(),
+            sharedSourceBodies
+                ? verifiedManifest == null
+                    ? writeSharedUseManifest(configuration.journalDirectory(), manifest)
+                    : object(savedUseExecution, "useManifest")
+                : null, inspection != null && !sharedSourceBodies);
+    ObjectNode resourceDigests = useResourceDigests(stageKinds, referenceCapability, validationPolicy);
+    if (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isScopedReadingProjection(projectionRule))
+      resourceDigests.put("compactReadingCommonSha256", compactReadingCommonSha256());
+    if (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_SHARED_PRIOR_READING_PROJECTION.equals(projectionRule))
+      resourceDigests.put("sharedPriorReadingCommonSha256", org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.sharedPriorReadingPromptSha256());
+    object(frozen, "useExecution").set("resourceDigests", resourceDigests);
     frozen.put("schemaVersion", configuration.semanticUsePublication()
         ? OntologyUsePublicationContract.EXECUTION_CONFIGURATION : arguments.affectedTaskRefs().isEmpty()
         ? firstLayerV2 ? SOURCE_BOUND_FIRST_LAYER_VALIDATION_SCHEMA : projectionRule == null ? SCOPED_USE_OR_BUSINESS_VIEW_SCHEMA : PROJECTED_SCOPED_USE_READING_SCHEMA : AFFECTED_SCOPED_TASK_READING_SCHEMA);
+    if (sourceSelectionMode) frozen.put("schemaVersion", SOURCE_SELECTION_EXECUTION_SCHEMA);
     if (projectionRule != null) frozen.putObject("modelEvidenceProjection").put("ruleVersion", projectionRule);
     if (firstLayerV2) {
       ObjectNode rules = frozen.putObject("firstLayerRules");
       rules.put("materialProjection", org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.FIRST_LAYER_MATERIAL_V2);
-      rules.put("validationPolicy", org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.FIRST_LAYER_VALIDATION_V2);
+      rules.put("validationPolicy", validationPolicy);
     }
+    if (campaign != null && !sourceSelectionMode) {
+      if (!firstLayerV2 || !arguments.affectedTaskRefs().isEmpty()
+          || configuration.semanticUsePublication() && !sharedSourceBodies) throw invalid();
+      frozen.put("schemaVersion", OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION);
+      frozen.set("readingCampaign", campaign.deepCopy());
+    }
+    if (sourceSelectionMode) frozen.set("readingCampaign", campaign.deepCopy());
+    if (corpus.provenance().has("savedFrontendProjection")) {
+      if (!firstLayerV2 || (!sourceSelectionMode && !arguments.affectedTaskRefs().isEmpty())) throw invalid();
+      if (!sourceSelectionMode) frozen.put("schemaVersion", OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION);
+      frozen.set("savedFrontendProjection", corpus.provenance().get("savedFrontendProjection").deepCopy());
+    }
+    if (sharedSourceBodies && !sourceSelectionMode)
+      frozen.put("schemaVersion",
+          org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isScopedReadingProjection(projectionRule)
+              ? OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION
+              : OntologyUsePublicationContract.SHARED_EXECUTION_CONFIGURATION);
     frozen.putNull("refinementExecution");
     ObjectNode orchestration = frozen.putObject("orchestration");
     ObjectNode scope = orchestration.putObject("scope");
@@ -7960,6 +12295,12 @@ public final class OntologyConfiguredRuntime {
     orchestration.set(
         "prerequisiteRuns", OntologyRuntimeCodec.prerequisiteRunsToJson(prerequisites));
     orchestration.put("modelProtocol", protocol);
+    if (sourceSelectionMode) {
+      ObjectNode declared = orchestration.putObject("sourceSelectionGoal");
+      declared.put("path", arguments.sourceSelectionGoal().toString());
+      declared.put("sha256", sha256(readBytes(arguments.sourceSelectionGoal())));
+      orchestration.put("feedbackPromptSha256", org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.feedbackPromptSha256());
+    }
     ObjectNode budget = orchestration.putObject("budget");
     budget.put("maxStarts", arguments.maxStarts());
     budget.put("maxConcurrency", configuration.maxConcurrentJobs());
@@ -7976,8 +12317,31 @@ public final class OntologyConfiguredRuntime {
     identity.put(
         "executionBindingSha256",
         sha256(CANONICAL.encodeCanonical(executionBinding).copyToByteArray()));
-    if (!arguments.affectedTaskRefs().isEmpty()) validateFrozenAffectedScopedTaskReading(frozen);
-    else if (firstLayerV2) validateFrozenSourceBoundFirstLayerValidation(frozen);
+    if (inspection != null) {
+      if (!firstLayerV2 || !arguments.affectedTaskRefs().isEmpty()
+          || !inspection.inputs().equals(new Prepared(inputs, foundation.sourceBasis(), corpus,
+              controls, frozen, useContext, null, null)
+              .inputs(inspection.inputs().modelExecutionConfigurationRef())))
+        throw new OntologyInputFailure("ONTOLOGY_PREPARATION_FROZEN_IDENTITY_NOT_REPRODUCED");
+      if (inspection.currentReadiness()) {
+        // The old file is authenticated independently, never rewritten to match current code.
+        if (!sharedSourceBodies) authenticatePreparationFrozen(configuration.journalDirectory(),
+            inspection.inputs().modelExecutionConfigurationRef(), manifest);
+        else if (!OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(
+            text(inspection.header(), "schemaVersion"))) throw invalid();
+      } else if (sharedSourceBodies) {
+        if (!OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(
+            text(inspection.header(), "schemaVersion"))) throw invalid();
+        requireRepreparedFrozenReference(inspection.header(), frozen,
+            inspection.inputs().modelExecutionConfigurationRef());
+      } else if (!inspection.inputs().modelExecutionConfigurationRef().sha256().value()
+          .equals(preparationFrozenSha256(frozen, manifest))) {
+        throw new OntologyInputFailure("ONTOLOGY_PREPARATION_FROZEN_IDENTITY_NOT_REPRODUCED");
+      }
+    } else if (sourceSelectionMode) validateFrozenSourceSelectionReading(frozen, manifest);
+    else if (!arguments.affectedTaskRefs().isEmpty()) validateFrozenAffectedScopedTaskReading(frozen);
+    else if (firstLayerV2) validateFrozenSourceBoundFirstLayerValidation(frozen,
+        sharedSourceBodies ? manifest : null);
     else if (projectionRule != null) validateFrozenProjectedScopedUseReading(frozen);
     return new Prepared(
         inputs, foundation.sourceBasis(), corpus, controls, frozen, useContext, null, null);
@@ -8024,6 +12388,12 @@ public final class OntologyConfiguredRuntime {
 
   private static String scopedProtocol(
       Target target, OntologyUseKind kind, List<UseTaskManifest.Task> selected, List<String> affected) {
+    return scopedProtocol(target, kind, selected, affected, null);
+  }
+
+  private static String scopedProtocol(
+      Target target, OntologyUseKind kind, List<UseTaskManifest.Task> selected, List<String> affected,
+      String validationPolicy) {
     if (target == Target.REFINEMENT
         || (kind != null && ((target == Target.SINGLE) != (kind == OntologyUseKind.LOCAL))))
       throw invalid();
@@ -8045,17 +12415,26 @@ public final class OntologyConfiguredRuntime {
       throw invalid();
     List<OntologyUseKind> kinds =
         stage.stream().map(UseTaskManifest.Task::kind).distinct().toList();
+    if (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isReadingDrivenValidationPolicy(validationPolicy)) {
+      if (!affected.isEmpty()) throw invalid();
+      return kinds.size() > 1 ? ReferenceReadingCapability.READING_DRIVEN_RECORDS.catalogProtocol()
+          : org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseWireContract
+              .readingDrivenSchemaId(kinds.get(0));
+    }
     boolean needsGroupedCorroboration = !affected.isEmpty() && selected.stream().anyMatch(task ->
         affected.contains(task.taskRef()) && task.kind() == OntologyUseKind.REFERENCE);
+    ReferenceReadingCapability ordinary = ReferenceReadingCapability.forOrdinaryReading(validationPolicy);
+    boolean selectedEndpoints = !needsGroupedCorroboration && ordinary == ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES
+        && kinds.contains(OntologyUseKind.REFERENCE);
     if (kinds.size() > 1) return needsGroupedCorroboration
         ? ReferenceReadingCapability.GROUPED_SOURCE_UNITS_AND_PRIOR_CORROBORATION.catalogProtocol()
-        : "urn:sourceanalysis:ontology-scoped-catalog-v2";
+        : selectedEndpoints ? ordinary.catalogProtocol() : "urn:sourceanalysis:ontology-scoped-catalog-v2";
     return switch (kinds.get(0)) {
       case LOCAL -> "urn:sourceanalysis:ontology-local-response-v1";
       case COMPUTATION -> "urn:sourceanalysis:ontology-computation-response-v1";
       case REFERENCE -> needsGroupedCorroboration
           ? ReferenceReadingCapability.GROUPED_SOURCE_UNITS_AND_PRIOR_CORROBORATION.referenceProtocol()
-          : ReferenceReadingCapability.SCOPED_ENDPOINTS.referenceProtocol();
+          : ordinary.referenceProtocol();
       case BUSINESS_BINDING -> "urn:sourceanalysis:ontology-business-binding-response-v2";
     };
   }
@@ -8077,6 +12456,11 @@ public final class OntologyConfiguredRuntime {
 
   /** Uses only the already authenticated frozen task graph, without reopening an artifact. */
   private static Set<OntologyUseKind> scopedSummaryKinds(ObjectNode frozen, OntologyRunInputs inputs) {
+    return scopedSummaryKinds(frozen, inputs, null);
+  }
+
+  private static Set<OntologyUseKind> scopedSummaryKinds(
+      ObjectNode frozen, OntologyRunInputs inputs, UseTaskManifest verifiedManifest) {
     ObjectNode orchestration = object(frozen, "orchestration");
     ObjectNode scope = object(orchestration, "scope");
     Set<String> selected = scope.has("affectedTaskRefs")
@@ -8084,6 +12468,16 @@ public final class OntologyConfiguredRuntime {
         : inputs.selectedTaskRefs();
     Set<String> seen = new java.util.HashSet<>();
     Set<OntologyUseKind> kinds = new LinkedHashSet<>();
+    if (verifiedManifest != null) {
+      for (String ref : selected) {
+        OntologyUseKind kind = verifiedManifest.task(ref).kind();
+        if (inputs.scopeSelection().readingKind() != null
+            ? kind == inputs.scopeSelection().readingKind()
+            : inputs.operation() == OntologyRunInputs.Operation.SINGLE
+                ? kind == OntologyUseKind.LOCAL : kind != OntologyUseKind.LOCAL) kinds.add(kind);
+      }
+      return Set.copyOf(kinds);
+    }
     for (JsonNode task : array(object(object(frozen, "useExecution"), "useManifest"), "tasks")) {
       String ref = task.path("taskRef").asText();
       if (!selected.contains(ref)) continue;
@@ -8132,18 +12526,19 @@ public final class OntologyConfiguredRuntime {
               .step05Reference()
               .equals(foundation.evidenceInput().step05Reference())) throw invalid();
       FrozenConfiguration priorFrozen =
-          reopenFrozen(configuration, request.ontologyInputs().modelExecutionConfigurationRef());
+          stores.reopenFrozen(configuration, request.ontologyInputs().modelExecutionConfigurationRef());
+      verifiedScopedMetadata(priorFrozen.document, request.ontologyInputs().modelExecutionConfigurationRef());
       if ((!isStandardScopedVersion(priorFrozen.kind()) && !isAffectedVersion(priorFrozen.kind()))
-          || !object(priorFrozen.document(), "sourceBasis")
+          || !object(priorFrozen.document, "sourceBasis")
               .equals(OntologyRuntimeCodec.encodeSelectedSourceBasis(request.selectedSourceBasis()))
-          || !array(object(priorFrozen.document(), "selectedScope"), "taskRefs")
+          || !array(object(priorFrozen.document, "selectedScope"), "taskRefs")
               .equals(
                   ONTOLOGY_CODEC
                       .requestJson(request)
                       .path("ontologyInputs")
                       .path("selectedTaskRefs"))
           || !text(
-                  object(object(priorFrozen.document(), "orchestration"), "identity"),
+                  object(object(priorFrozen.document, "orchestration"), "identity"),
                   "scopeReceiptSha256")
               .equals(request.ontologyInputs().scopeSelection().receiptSha256())) throw invalid();
       AnalysisRunOutput output =
@@ -8183,7 +12578,7 @@ public final class OntologyConfiguredRuntime {
           || !checkpoint.sourceBasis().equals(foundation.sourceBasis())
           || !checkpoint.manifest().sourceKey().equals(manifest.sourceKey())
           || !checkpoint.manifest().canonicalSha256().equals(manifest.canonicalSha256())
-          || !text(object(priorFrozen.document(), "useExecution"), "useManifestSha256")
+          || !text(object(priorFrozen.document, "useExecution"), "useManifestSha256")
               .equals(manifest.canonicalSha256())) throw invalid();
       var verifiedScope = checkpoint.verifiedScopedSelection();
       var savedScope = request.ontologyInputs().scopeSelection();
@@ -8205,8 +12600,8 @@ public final class OntologyConfiguredRuntime {
           || !verifiedScope.finalTaskRefs().equals(savedFinalRefs)
           || !verifiedScope.stageTaskRefs().equals(savedLocalRefs)
           || !java.util.Objects.equals(verifiedScope.readingKind(), savedScope.readingKind())
-          || !"SINGLE".equals(text(object(priorFrozen.document(), "selectedScope"), "operation"))
-          || !savedKind.equals(object(priorFrozen.document(), "orchestration").get("readingKind")))
+          || !"SINGLE".equals(text(object(priorFrozen.document, "selectedScope"), "operation"))
+          || !savedKind.equals(object(priorFrozen.document, "orchestration").get("readingKind")))
         throw invalid();
       List<String> refs =
           checkpoint.publishedOutcomes().stream()
@@ -8244,6 +12639,11 @@ public final class OntologyConfiguredRuntime {
       Set<String> priorTaskRefs) {
     var savedScope = request.ontologyInputs().scopeSelection();
     OntologyUseKind kind = savedScope.readingKind();
+    boolean mixed = request.ontologyInputs().operation() == OntologyRunInputs.Operation.CATALOG
+        && kind == null && request.ontologyInputs().selectedTaskRefs().stream()
+        .map(manifest::task)
+        .anyMatch(task -> task.kind() == OntologyUseKind.REFERENCE
+            || task.kind() == OntologyUseKind.BUSINESS_BINDING);
     if (kind != OntologyUseKind.REFERENCE && kind != OntologyUseKind.COMPUTATION && kind != null)
       throw invalid();
     if (output.ontologyOutput() == null
@@ -8263,17 +12663,17 @@ public final class OntologyConfiguredRuntime {
             .ontologyOutput()
             .manifestFingerprint()
             .equals(request.ontologyInputs().manifestFingerprint())
-        || !"CATALOG".equals(text(object(frozen.document(), "selectedScope"), "operation"))
-        || !text(object(frozen.document(), "useExecution"), "useManifestSha256")
+        || !"CATALOG".equals(text(object(frozen.document, "selectedScope"), "operation"))
+        || !text(object(frozen.document, "useExecution"), "useManifestSha256")
             .equals(manifest.canonicalSha256())
         || !OntologyRuntimeCodec.prerequisiteRunsToJson(savedScope.prerequisiteRuns())
-            .equals(array(object(frozen.document(), "orchestration"), "prerequisiteRuns")))
+            .equals(array(object(frozen.document, "orchestration"), "prerequisiteRuns")))
       throw invalid();
     JsonNode savedKind =
         kind == null
             ? JsonNodeFactory.instance.nullNode()
             : JsonNodeFactory.instance.textNode(kind.name());
-    if (!savedKind.equals(object(frozen.document(), "orchestration").get("readingKind")))
+    if (!savedKind.equals(object(frozen.document, "orchestration").get("readingKind")))
       throw invalid();
     var reader = new OntologyCheckpointReader(prerequisiteModules, stores.evidenceSteps(), refinementSourceReader(stores),
         scopedProjectionVerifier(stores.store(), configuration.journalDirectory()));
@@ -8283,7 +12683,7 @@ public final class OntologyConfiguredRuntime {
     java.util.List<
             org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUsePublishedOutcome>
         outcomes;
-    if (kind == OntologyUseKind.REFERENCE) {
+    if (kind == OntologyUseKind.REFERENCE || mixed) {
       var checkpoint = reader.reopenScopedCatalog(reference, foundation.sourceBasis());
       if (!reference.equals(checkpoint.checkpoint())
           || checkpoint.verifiedCheckpointReceipt() == null
@@ -8308,10 +12708,12 @@ public final class OntologyConfiguredRuntime {
       outcomes = checkpoint.publishedOutcomes();
     }
     OntologyUseKind stageKind =
-        kind == OntologyUseKind.REFERENCE ? kind : OntologyUseKind.COMPUTATION;
+        mixed ? null : kind == OntologyUseKind.REFERENCE ? kind : OntologyUseKind.COMPUTATION;
     List<String> finalRefs = request.ontologyInputs().selectedTaskRefs().stream().sorted().toList();
     List<String> stage =
-        finalRefs.stream().filter(ref -> manifest.task(ref).kind() == stageKind).toList();
+        finalRefs.stream().filter(ref -> mixed
+            ? manifest.task(ref).kind() != OntologyUseKind.LOCAL
+            : manifest.task(ref).kind() == stageKind).toList();
     if (isAffectedVersion(frozen.kind())) stage = priorAffectedStage(frozen, finalRefs, manifest, stageKind);
     List<String> refs = outcomes.stream().map(value -> value.taskRef()).sorted().toList();
     if (verified == null
@@ -8322,7 +12724,7 @@ public final class OntologyConfiguredRuntime {
         || !actualManifest.sourceKey().equals(manifest.sourceKey())
         || !actualManifest.canonicalSha256().equals(manifest.canonicalSha256())
         || !refs.equals(stage)
-        || outcomes.stream().anyMatch(value -> value.kind() != stageKind)) throw invalid();
+        || outcomes.stream().anyMatch(value -> value.kind() != manifest.task(value.taskRef()).kind())) throw invalid();
     for (String ref : refs) if (!priorTaskRefs.add(ref)) throw invalid();
     ArrayNode refJson = JsonNodeFactory.instance.arrayNode();
     refs.forEach(refJson::add);
@@ -8340,7 +12742,9 @@ public final class OntologyConfiguredRuntime {
     ObjectNode scope = object(object(frozen.document(), "orchestration"), "scope");
     List<String> affected = strictSortedStrings(array(scope, "affectedTaskRefs"));
     if (affected.isEmpty() || !priorFinalRefs.containsAll(affected)
-        || affected.stream().anyMatch(ref -> manifest.task(ref).kind() != expectedKind))
+        || affected.stream().anyMatch(ref -> expectedKind == null
+            ? manifest.task(ref).kind() == OntologyUseKind.LOCAL
+            : manifest.task(ref).kind() != expectedKind))
       throw invalid();
     return affected;
   }
@@ -8368,7 +12772,7 @@ public final class OntologyConfiguredRuntime {
         target == Target.SINGLE
             ? null
             : firstExecutionBinding(stores, configuration, firstRoundCheckpoint, first);
-    FrontendPreparation frontend = frontendPreparation(foundation.corpus(), savedUseExecution);
+    FrontendPreparation frontend = frontendPreparation(configuration, foundation.corpus(), savedUseExecution);
     OntologyEvidenceCorpus corpus =
         withFrontendDependencies(foundation.corpus(), frontend.dependencies());
     OntologyUseExecutionPreparation.Prepared usePrepared =
@@ -8458,39 +12862,28 @@ public final class OntologyConfiguredRuntime {
       throw invalid();
     }
 
-    AnalysisStepPublicationReference codePublication = navigation.publication();
-    var code = new JavaCodeIndexReader(stores.technicalSteps()).reopen(navigation);
+    var support =
+        new PersistenceMaterialReader(stores.technicalSteps(), stores.sourceSteps())
+            .reopenOntologyTechnicalSupport(
+                persistencePublication,
+                new VerifiedSourceInventoryReference(sourcePublication),
+                navigation,
+                basis.snapshotId().value());
+    var code = new JavaCodeIndexReader(stores.technicalSteps()).reopen(navigation, support.navigation());
     var verified =
         new PreparedVerifiedSourceTextReader(
                 sourceReader, new PreparedSourceArchive(stores.preparedArchive()))
             .reopen(new VerifiedSourceInventoryReference(sourcePublication));
-    var navigationReceipt = stores.technicalSteps().reopen(codePublication).receipt();
-    List<AnalysisStepPublicationReference> upstream =
-        navigationReceipt.upstreamAnalysisStepReferences();
-    if (upstream.size() < 2) {
-      throw invalid();
-    }
     JsonNode declared = corpus.provenance().path("upstream");
     if ("entry-evidence-index-v2".equals(
         corpus.provenance().path("entryDirectory").path("schemaVersion").asText())) {
-      if (!JSON.valueToTree(new ApplicationDiscoveryReference(upstream.get(1)))
-              .equals(declared.path("applicationDiscovery"))
+      if (!JSON.valueToTree(support.discovery()).equals(declared.path("applicationDiscovery"))
           || !JSON.valueToTree(navigation).equals(declared.path("navigationPublication"))
           || !JSON.valueToTree(persistencePublication).equals(declared.path("persistencePublication"))) {
         throw invalid();
       }
     }
-    var persistence =
-        new PersistenceMaterialReader(stores.technicalSteps(), stores.sourceSteps())
-            .reopenOntologyTechnicalSupport(
-                persistencePublication,
-                persistencePublication.address().runId(),
-                new VerifiedSourceInventoryReference(sourcePublication),
-                new ApplicationDiscoveryReference(upstream.get(1)),
-                navigation,
-                navigationReceipt.controls(),
-                stores.technicalSteps().reopen(persistencePublication).receipt().controls(),
-                basis.snapshotId().value());
+    var persistence = support.persistence();
     var callsByEntry =
         new LinkedHashMap<
             String, List<org.sourceanalysis.app.analysis.code.EntryCodeContext.CallSite>>();
@@ -8558,18 +12951,40 @@ public final class OntologyConfiguredRuntime {
 
   private static FrontendPreparation frontendPreparation(
       OntologyEvidenceCorpus corpus, ObjectNode savedUseExecution) {
+    return frontendPreparation(corpus, savedUseExecution, null);
+  }
+
+  private static FrontendPreparation frontendPreparation(
+      Configuration configuration, OntologyEvidenceCorpus corpus, ObjectNode savedUseExecution) {
+    ObjectNode declaration = configuration.ontology().has("frontendDependencyManifest")
+        ? object(configuration.ontology(), "frontendDependencyManifest") : null;
+    return frontendPreparation(corpus, savedUseExecution, declaration);
+  }
+
+  private static FrontendPreparation frontendPreparation(
+      OntologyEvidenceCorpus corpus, ObjectNode savedUseExecution, ObjectNode declaration) {
     boolean required = hasFrontendBodies(corpus);
     ObjectNode savedLocator =
         savedUseExecution == null ? null : object(savedUseExecution, "frontendLocators");
     ObjectNode savedTool =
         savedUseExecution == null ? null : object(savedUseExecution, "frontendTool");
-    ObjectNode locator = frontendLocator(savedLocator);
+    ObjectNode locator;
+    if (declaration == null) {
+      locator = frontendLocator(savedLocator);
+    } else {
+      validateFrontendDependencyDeclaration(declaration);
+      if (!corpus.sourceKey().equals(text(declaration, "sourceKey"))) throw invalid();
+      if (savedLocator != null && !"PRESENT".equals(text(savedLocator, "state"))) throw invalid();
+      locator = loadFrontendLocator(declaredAbsoluteDirectory(text(declaration, "directory")));
+      if (!text(declaration, "sha256").equals(text(locator, "fileSha256"))
+          || (savedLocator != null && !sameCanonical(savedLocator, locator))) throw invalid();
+    }
     List<OntologySourceSupport.FrontendDependency> dependencies = frontendDependencies(locator);
     if (!dependencies.isEmpty()) {
       OntologySourceSupport support =
           corpus.sourceSupport().orElseThrow(OntologyConfiguredRuntime::invalid);
       for (OntologySourceSupport.FrontendDependency dependency : dependencies) {
-        if (!corpus.entries().containsKey(dependency.ownerEntryId())
+        if (!corpus.entryIds().contains(dependency.ownerEntryId())
             || !knownFrontendUnit(corpus, dependency.ownerEntryId(), dependency.triggerUnitId())) {
           throw invalid();
         }
@@ -8637,11 +13052,7 @@ public final class OntologyConfiguredRuntime {
   }
 
   private static boolean hasFrontendBodies(OntologyEvidenceCorpus corpus) {
-    for (JsonNode entry : corpus.entries().values()) {
-      if (entry.path("frontend").path("units").isArray()
-          && !entry.path("frontend").path("units").isEmpty()) return true;
-    }
-    return false;
+    return corpus.hasFrontendSourceUnits();
   }
 
   private static boolean knownFrontendUnit(
@@ -8669,7 +13080,10 @@ public final class OntologyConfiguredRuntime {
   private static ObjectNode currentFrontendLocator() {
     String configured = System.getenv("SOURCE_ANALYSIS_ONTOLOGY_FRONTEND_DEPENDENCIES");
     if (configured == null || configured.isBlank()) return notRequired();
-    Path directory = declaredAbsoluteDirectory(configured);
+    return loadFrontendLocator(declaredAbsoluteDirectory(configured));
+  }
+
+  private static ObjectNode loadFrontendLocator(Path directory) {
     Path document = directory.resolve("frontend-dependencies.json");
     if (!Files.isRegularFile(document, LinkOption.NOFOLLOW_LINKS)
         || Files.isSymbolicLink(document)) {
@@ -8904,6 +13318,18 @@ public final class OntologyConfiguredRuntime {
       FrontendPreparation frontend,
       List<OntologyUseKind> stageKinds,
       ReferenceReadingCapability referenceCapability) {
+    return useTaskOutputControls(configuration, stores, inputs, frontend, stageKinds, referenceCapability,
+        org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.READING_DRIVEN_VALIDATION);
+  }
+
+  private static ArtifactControls useTaskOutputControls(
+      Configuration configuration,
+      OpenedStores stores,
+      OntologyRunInputs inputs,
+      FrontendPreparation frontend,
+      List<OntologyUseKind> stageKinds,
+      ReferenceReadingCapability referenceCapability,
+      String validationPolicy) {
     List<byte[]> toolchainInputs = new ArrayList<>();
     toolchainInputs.add(
         inputs
@@ -8927,10 +13353,13 @@ public final class OntologyConfiguredRuntime {
                 "/org/sourceanalysis/app/analysis/interpretation/ontology/OntologySchemaFactory.class",
                 "/org/sourceanalysis/app/analysis/interpretation/ontology/OntologyUseResponse.class"));
     List<byte[]> prompts = new ArrayList<>();
-    for (String resource : scopedResourceKeys(stageKinds, referenceCapability)) {
+    for (String resource : scopedResourceKeys(stageKinds, referenceCapability, validationPolicy)) {
       String path = resource.contains("/") ? resource : "use-first-v1/" + resource;
       prompts.add(resourceBytes("/prompts/evidence-ontology/" + path));
     }
+    if (configuration.ontology().has("modelEvidenceProjection")
+        || referenceCapability == ReferenceReadingCapability.SOURCE_SELECTION_READING)
+      prompts.add(resourceBytes("/prompts/evidence-ontology/compact-reading/common.zh.txt"));
     return new ArtifactControls(
         toolchain,
         profile,
@@ -8944,6 +13373,22 @@ public final class OntologyConfiguredRuntime {
   }
 
   private static List<String> scopedResourceKeys(List<OntologyUseKind> kinds, ReferenceReadingCapability referenceCapability) {
+    return scopedResourceKeys(kinds, referenceCapability,
+        org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.READING_DRIVEN_VALIDATION);
+  }
+
+  private static List<String> scopedResourceKeys(List<OntologyUseKind> kinds,
+      ReferenceReadingCapability referenceCapability, String validationPolicy) {
+    if (referenceCapability == ReferenceReadingCapability.READING_DRIVEN_RECORDS) {
+      List<String> keys = new ArrayList<>();
+      keys.add("reading-driven-records/common.zh.txt");
+      for (OntologyUseKind kind : kinds)
+        keys.add("reading-driven-records/" + kind.name().toLowerCase(java.util.Locale.ROOT)
+            .replace('_', '-') + ".zh.txt");
+      keys.add(org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory
+          .readingDrivenOutputResourceName(validationPolicy));
+      return List.copyOf(new LinkedHashSet<>(keys));
+    }
     if (kinds == null
         || kinds.stream()
             .noneMatch(
@@ -8961,11 +13406,15 @@ public final class OntologyConfiguredRuntime {
         keys.add(referenceCapability.corroborationPrompt());
         keys.add("use-first-v3/output-contract.zh.txt");
       } else keys.add("use-first-v2/reference.zh.txt");
+      if (referenceCapability == ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES)
+        keys.add("selected-endpoints/reference.zh.txt");
     }
     if (kinds.contains(OntologyUseKind.BUSINESS_BINDING))
       keys.add("use-first-v2/business-binding.zh.txt");
     if (referenceCapability.corroborationPrompt() == null || kinds.contains(OntologyUseKind.BUSINESS_BINDING))
       keys.add("use-first-v2/output-contract.zh.txt");
+    if (referenceCapability == ReferenceReadingCapability.SOURCE_SELECTION_READING)
+      keys.add("use-first-v3/reference-corroboration-v2-feedback.zh.txt");
     return List.copyOf(keys);
   }
 
@@ -8978,8 +13427,14 @@ public final class OntologyConfiguredRuntime {
   }
 
   private static ObjectNode useResourceDigests(List<OntologyUseKind> kinds, ReferenceReadingCapability referenceCapability) {
+    return useResourceDigests(kinds, referenceCapability,
+        org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.READING_DRIVEN_VALIDATION);
+  }
+
+  private static ObjectNode useResourceDigests(List<OntologyUseKind> kinds,
+      ReferenceReadingCapability referenceCapability, String validationPolicy) {
     ObjectNode result = JsonNodeFactory.instance.objectNode();
-    for (String resource : scopedResourceKeys(kinds, referenceCapability)) {
+    for (String resource : scopedResourceKeys(kinds, referenceCapability, validationPolicy)) {
       String path = resource.contains("/") ? resource : "use-first-v1/" + resource;
       result.put(resource, sha256(resourceBytes("/prompts/evidence-ontology/" + path)));
     }
@@ -8992,6 +13447,10 @@ public final class OntologyConfiguredRuntime {
                     "/org/sourceanalysis/app/analysis/interpretation/ontology/OntologyUseResponse.class"))
             .value());
     return result;
+  }
+
+  private static String compactReadingCommonSha256() {
+    return sha256(resourceBytes("/prompts/evidence-ontology/compact-reading/common.zh.txt"));
   }
 
   private static byte[] resourceBytes(String name) {
@@ -9071,6 +13530,13 @@ public final class OntologyConfiguredRuntime {
       ObjectNode expectedUseExecutionIdentity,
       boolean normalRefinement,
       boolean fastScoped) {
+    return modelConfiguration(configuration,runId,profile,expectedUseExecutionIdentity,normalRefinement,fastScoped,null);
+  }
+
+  private static ModelJobExecutionConfiguration modelConfiguration(
+      Configuration configuration, AnalysisRunId runId, OntologyProfile profile,
+      ObjectNode expectedUseExecutionIdentity, boolean normalRefinement, boolean fastScoped,
+      java.util.function.Function<StructuredModelRequest,java.util.function.Consumer<CodexSubscriptionCallRecord>> observers) {
     ModelJobProviderConfiguration provider = configuration.provider();
     if (expectedUseExecutionIdentity != null
         && !expectedUseExecutionIdentity.equals(
@@ -9090,30 +13556,20 @@ public final class OntologyConfiguredRuntime {
     ModelRuntimeIdentityV1 identity =
         new ModelRuntimeIdentityV1(
             "codex_subscription", provider.model(), provider.reasoningEffort(), "read-only");
-    StructuredModelProvider delegate =
-        fastScoped
-            ? CodexSubscriptionStructuredProvider.forFastProvidedMaterials(
-                new CodexSubscriptionProfile(
-                    provider.executable(),
-                    Path.of(home),
-                    provider.model(),
-                    provider.reasoningEffort(),
-                    provider.timeout()))
-            : normalRefinement
-                ? CodexSubscriptionStructuredProvider.forRefinementMaterials(
-                    new CodexSubscriptionProfile(
-                        provider.executable(),
-                        Path.of(home),
-                        provider.model(),
-                        provider.reasoningEffort(),
-                        provider.timeout()))
-                : CodexSubscriptionStructuredProvider.forProvidedMaterials(
-                    new CodexSubscriptionProfile(
-                        provider.executable(),
-                        Path.of(home),
-                        provider.model(),
-                        provider.reasoningEffort(),
-                        provider.timeout()));
+    var subscriptionProfile = new CodexSubscriptionProfile(provider.executable(), Path.of(home),
+        provider.model(), provider.reasoningEffort(), provider.timeout());
+    StructuredModelProvider delegate;
+    if (fastScoped) {
+      delegate = observers == null
+          ? CodexSubscriptionStructuredProvider.forFastProvidedMaterials(subscriptionProfile)
+          : CodexSubscriptionStructuredProvider.forFastProvidedMaterials(subscriptionProfile, observers);
+    } else if (normalRefinement) {
+      delegate = observers == null
+          ? CodexSubscriptionStructuredProvider.forRefinementMaterials(subscriptionProfile)
+          : CodexSubscriptionStructuredProvider.forRefinementMaterials(subscriptionProfile, observers);
+    } else {
+      delegate = CodexSubscriptionStructuredProvider.forProvidedMaterials(subscriptionProfile);
+    }
     ModelJobProviderBinding binding =
         expectedUseExecutionIdentity == null
             ? new ModelJobProviderBinding(
@@ -9154,6 +13610,50 @@ public final class OntologyConfiguredRuntime {
         profile);
   }
 
+  /** Operational sidecars use actual native task ownership, never model-generated object names. */
+  private static java.util.function.Function<StructuredModelRequest,java.util.function.Consumer<CodexSubscriptionCallRecord>>
+      providerCallObservers(PrivateModelJobResultStore journal,AnalysisRunId run,
+          PrivateModelJobResultStore.ReadingBudgetBinding shared) {
+    return request -> {
+      if(!journal.isBoundTo(run,"ontology-refinement"))throw invalid();
+      String key=request.taskId();
+      ObjectNode started=journal.readOntologyStarted(key).orElseThrow(OntologyConfiguredRuntime::invalid);
+      if(!key.equals(text(started,"taskKey")) || !request.taskKind().equals(text(started,"kind"))
+          || started.path("maxAttempts").asInt()!=1)throw invalid();
+      String fingerprint=text(started,"inputFingerprint");
+      ObjectNode binding=JsonNodeFactory.instance.objectNode().put("runId",run.value())
+          .put("phase","ontology-refinement").put("taskKey",key).put("kind",request.taskKind())
+          .put("inputFingerprint",fingerprint).put("startedSha256",sha256(CANONICAL.encodeCanonical(started).copyToByteArray()))
+          .put("cohortId",shared.cohortId()).put("physicalAttemptKey",journal.ontologyReadingAttemptKey("ontology-refinement",key,fingerprint));
+      return observation -> {
+        ObjectNode value=observation.toJson();value.set("binding",binding.deepCopy());
+        journal.writeStageAttemptRecord(key,"provider-call",1,
+            observation.event()==CodexSubscriptionCallRecord.Event.REQUEST?"request":"outcome",value);
+      };
+    };
+  }
+
+  /** Diagnostic completeness is separate from business completion; it cannot change raw or budget state. */
+  private static void saveProviderCallSummary(PrivateModelJobResultStore journal,AnalysisRunId run,ObjectNode report) {
+    try {
+      ObjectNode summary=JsonNodeFactory.instance.objectNode().put("schemaVersion","codex-subscription-call-recording-summary")
+          .put("runId",run.value());ArrayNode rows=summary.putArray("calls");boolean complete=true;
+      for(JsonNode task:report.path("tasks")) {
+        String key=task.asText();ObjectNode row=rows.addObject().put("taskKey",key);
+        var request=journal.readStageAttemptRecord(key,"provider-call",1,"request");
+        var outcome=journal.readStageAttemptRecord(key,"provider-call",1,"outcome");
+        boolean captured=request.isPresent()&&outcome.isPresent()
+            && request.get().path("invocationId").equals(outcome.get().path("invocationId"))
+            && request.get().path("binding").equals(outcome.get().path("binding"));
+        complete &= captured;row.put("state",captured?"CAPTURED":"CAPTURE_GAP");
+        if(request.isPresent())row.put("requestSha256",sha256(CANONICAL.encodeCanonical(request.get()).copyToByteArray()));
+        if(outcome.isPresent())row.put("outcomeSha256",sha256(CANONICAL.encodeCanonical(outcome.get()).copyToByteArray()));
+      }
+      summary.put("state",complete?"CAPTURE_COMPLETE":"CAPTURE_GAP");
+      journal.writeDecision("provider-call-recording-summary",summary);
+    } catch(RuntimeException unavailable) { /* A missing summary is a diagnostic gap, never model uncertainty. */ }
+  }
+
   private static Path checkedDirectory(Path parent, String name) {
     try {
       Path child = parent.resolve(name);
@@ -9167,6 +13667,109 @@ public final class OntologyConfiguredRuntime {
       return child.toRealPath();
     } catch (IOException | SecurityException invalid) {
       throw invalid();
+    }
+  }
+
+  /** Writes one exact shared graph under the existing immutable journal owner. */
+  private static ObjectNode writeSharedUseManifest(Path journalDirectory, UseTaskManifest manifest)
+      throws IOException {
+    UseTaskManifest shared = manifest;
+    if (!OntologyUsePublicationContract.isSharedManifestSchema(shared.storageSchemaVersion())) throw invalid();
+    Path directory = checkedDirectory(journalDirectory, "ontology-configurations");
+    Path target = directory.resolve(shared.storageSha256() + ".use-task-manifest.json");
+    if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+      try (var output = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW,
+          StandardOpenOption.WRITE)) {
+        shared.writeStorageCanonical(output);
+      } catch (java.nio.file.FileAlreadyExistsException concurrentWriter) {
+        // The immutable-name collision is authenticated below, never overwritten.
+      }
+    }
+    if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(target)
+        || !streamingFileSha256(target).equals(shared.storageSha256())) throw invalid();
+    return JsonNodeFactory.instance.objectNode()
+        .put("schemaVersion", sharedManifestReferenceSchema(shared.storageSchemaVersion()))
+        .put("storageSha256", shared.storageSha256())
+        .put("sourceKey", shared.sourceKey())
+        .put("logicalSha256", shared.canonicalSha256())
+        .put("materialFingerprint", shared.materialFingerprint());
+  }
+
+  /** The reference carries no host path and is not an externally trusted verification receipt. */
+  private static UseTaskManifest readSharedUseManifest(Path journalDirectory, ObjectNode reference)
+      throws IOException {
+    requireFields(reference, Set.of("schemaVersion", "storageSha256", "sourceKey",
+        "logicalSha256", "materialFingerprint"));
+    String expectedStorageSchema = sharedManifestStorageSchema(text(reference, "schemaVersion"));
+    for (String field : List.of("storageSha256", "logicalSha256", "materialFingerprint"))
+      requireHash(text(reference, field));
+    Path directory = journalDirectory.resolve("ontology-configurations");
+    Path file = directory.resolve(text(reference, "storageSha256") + ".use-task-manifest.json");
+    if (Files.isSymbolicLink(journalDirectory)
+        || !journalDirectory.equals(journalDirectory.toRealPath())
+        || Files.isSymbolicLink(directory) || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
+        || Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw invalid();
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      var factory = com.fasterxml.jackson.core.JsonFactory.builder()
+          .enable(com.fasterxml.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
+      UseTaskManifest manifest;
+      try (var input = new java.security.DigestInputStream(
+              Files.newInputStream(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS), digest);
+          var parser = factory.createParser(input)) {
+        manifest = UseTaskManifest.reopen(parser);
+        if (parser.nextToken() != null) throw invalid();
+      }
+      String physicalHash = java.util.HexFormat.of().formatHex(digest.digest());
+      if (!physicalHash.equals(text(reference, "storageSha256"))
+          || !physicalHash.equals(manifest.storageSha256())
+          || !expectedStorageSchema.equals(manifest.storageSchemaVersion())
+          || !manifest.sourceKey().equals(text(reference, "sourceKey"))
+          || !manifest.canonicalSha256().equals(text(reference, "logicalSha256"))
+          || !manifest.materialFingerprint().equals(text(reference, "materialFingerprint"))) throw invalid();
+      return manifest;
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 unavailable", impossible);
+    }
+  }
+
+  private static void validateSharedUseManifestReference(
+      ObjectNode reference, UseTaskManifest manifest) {
+    requireFields(reference, Set.of("schemaVersion", "storageSha256", "sourceKey",
+        "logicalSha256", "materialFingerprint"));
+    if (!sharedManifestStorageSchema(text(reference, "schemaVersion")).equals(manifest.storageSchemaVersion())
+        || !manifest.storageSha256().equals(text(reference, "storageSha256"))
+        || !manifest.sourceKey().equals(text(reference, "sourceKey"))
+        || !manifest.canonicalSha256().equals(text(reference, "logicalSha256"))
+        || !manifest.materialFingerprint().equals(text(reference, "materialFingerprint"))) throw invalid();
+  }
+
+  private static String sharedManifestReferenceSchema(String storageSchema) {
+    if (OntologyUsePublicationContract.SHARED_MANIFEST_SCHEMA.equals(storageSchema))
+      return "ontology-use-shared-manifest-reference";
+    if (OntologyUsePublicationContract.SHARED_MATERIALS_MANIFEST_SCHEMA.equals(storageSchema))
+      return "ontology-use-shared-materials-manifest-reference";
+    throw invalid();
+  }
+
+  private static String sharedManifestStorageSchema(String referenceSchema) {
+    if ("ontology-use-shared-manifest-reference".equals(referenceSchema))
+      return OntologyUsePublicationContract.SHARED_MANIFEST_SCHEMA;
+    if ("ontology-use-shared-materials-manifest-reference".equals(referenceSchema))
+      return OntologyUsePublicationContract.SHARED_MATERIALS_MANIFEST_SCHEMA;
+    throw invalid();
+  }
+
+  private static String streamingFileSha256(Path file) throws IOException {
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      try (var input = new java.security.DigestInputStream(
+          Files.newInputStream(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS), digest)) {
+        input.transferTo(java.io.OutputStream.nullOutputStream());
+      }
+      return java.util.HexFormat.of().formatHex(digest.digest());
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 unavailable", impossible);
     }
   }
 
@@ -9202,6 +13805,107 @@ public final class OntologyConfiguredRuntime {
     return reopenFrozen(configuration.journalDirectory(), reference);
   }
 
+  /**
+   * Reads bounded declarations and verifies every original byte. This is not authorization:
+   * preparation must regenerate the complete frozen value, including its typed manifest, and
+   * compare preparationFrozenSha256 with the persisted reference before using this header.
+   */
+  private static ObjectNode readPreparationFrozenHeader(Path journal, ArtifactReference reference)
+      throws IOException {
+    if (reference == null
+        || !reference.artifactId().value().equals(FROZEN_PREFIX + reference.sha256().value())
+        || !journal.isAbsolute() || !journal.toRealPath().equals(journal)) throw invalid();
+    Path directory = journal.resolve("ontology-configurations");
+    Path file = directory.resolve(reference.sha256().value() + ".json");
+    if (Files.isSymbolicLink(directory) || !directory.toRealPath().equals(directory)
+        || Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+      throw invalid();
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      var factory = com.fasterxml.jackson.core.JsonFactory.builder()
+          .enable(com.fasterxml.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+          .disable(com.fasterxml.jackson.core.StreamReadFeature.AUTO_CLOSE_SOURCE)
+          .streamReadConstraints(com.fasterxml.jackson.core.StreamReadConstraints.builder()
+              .maxStringLength(1_048_576).build()).build();
+      ObjectNode result = JsonNodeFactory.instance.objectNode();
+      try (var input = new java.security.DigestInputStream(
+              Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS), digest);
+          var parser = factory.createParser(input)) {
+        if (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.START_OBJECT) throw invalid();
+        while (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.END_OBJECT) {
+          if (parser.currentToken() != com.fasterxml.jackson.core.JsonToken.FIELD_NAME) throw invalid();
+          String field = parser.currentName();
+          parser.nextToken();
+          if ("useExecution".equals(field)) {
+            if (parser.currentToken() != com.fasterxml.jackson.core.JsonToken.START_OBJECT) throw invalid();
+            ObjectNode execution = result.putObject(field);
+            while (parser.nextToken() != com.fasterxml.jackson.core.JsonToken.END_OBJECT) {
+              if (parser.currentToken() != com.fasterxml.jackson.core.JsonToken.FIELD_NAME) throw invalid();
+              String child = parser.currentName();
+              parser.nextToken();
+              if ("useManifest".equals(child)) {
+                if (parser.currentToken() != com.fasterxml.jackson.core.JsonToken.START_OBJECT) throw invalid();
+                parser.skipChildren();
+                execution.putObject(child);
+              } else execution.set(child, JSON.readTree(parser));
+              if (CANONICAL.encodeCanonical(result).size() > 1_048_576) throw invalid();
+            }
+          } else result.set(field, JSON.readTree(parser));
+          if (CANONICAL.encodeCanonical(result).size() > 1_048_576) throw invalid();
+        }
+        if (parser.nextToken() != null || input.read() != -1
+            || !reference.sha256().value().equals(java.util.HexFormat.of().formatHex(digest.digest())))
+          throw invalid();
+      }
+      if (!result.path("useExecution").path("useManifest").isObject()) throw invalid();
+      return result;
+    } catch (NoSuchAlgorithmException | IOException invalidHeader) {
+      throw new IllegalArgumentException("ONTOLOGY_PREPARATION_FROZEN_HEADER_INVALID", invalidHeader);
+    }
+  }
+
+  /** Hashes the entire regenerated legacy value without materializing unselected recipes. */
+  /** Private proof is minted only after the file and reconstructed complete value both match. */
+  private record AuthenticatedPreparationFrozen(ObjectNode header, UseTaskManifest manifest) {}
+
+  private static AuthenticatedPreparationFrozen authenticatePreparationFrozen(Path journal,
+      ArtifactReference reference, UseTaskManifest manifest) throws IOException {
+    ObjectNode header = readPreparationFrozenHeader(journal, reference);
+    if (!reference.sha256().value().equals(preparationFrozenSha256(header, manifest)))
+      throw new OntologyInputFailure("ONTOLOGY_PREPARATION_FROZEN_IDENTITY_NOT_REPRODUCED");
+    var proof = new AuthenticatedPreparationFrozen(header, manifest);
+    validateFrozenSourceBoundFirstLayerValidation(header, null, proof);
+    return proof;
+  }
+
+  private static String preparationFrozenSha256(ObjectNode header, UseTaskManifest manifest) {
+    if (manifest == null || !header.path("useExecution").path("useManifest").isObject()
+        || !header.path("useExecution").path("useManifest").isEmpty()) throw invalid();
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      var output = new CanonicalFrozenDigestOutputStream(digest);
+      output.write('{');
+      int index = 0;
+      for (CanonicalFrozenField field : canonicalFrozenFields(header)) {
+        writeCanonicalFrozenFieldPrefix(field, index++, output);
+        if ("useExecution".equals(field.name())) {
+          output.write('{');
+          int childIndex = 0;
+          for (CanonicalFrozenField child : canonicalFrozenFields((ObjectNode) field.value())) {
+            writeCanonicalFrozenFieldPrefix(child, childIndex++, output);
+            if ("useManifest".equals(child.name())) manifest.writeStorageCanonical(output);
+            else writeCanonicalFrozenValue(child.value(), output);
+          }
+          output.write('}');
+        } else writeCanonicalFrozenValue(field.value(), output);
+      }
+      output.write('}');
+      return java.util.HexFormat.of().formatHex(digest.digest());
+    } catch (NoSuchAlgorithmException unavailable) {
+      throw new IllegalStateException("SHA-256 unavailable", unavailable);
+    }
+  }
+
   private static FrozenConfiguration reopenFrozen(
       Path journalDirectory, ArtifactReference reference) throws IOException {
     if (reference == null
@@ -9222,6 +13926,30 @@ public final class OntologyConfiguredRuntime {
       throw invalid();
     }
     String schema = text(object, "schemaVersion");
+    if ("ontology-execution-saved-reference-core".equals(schema)) {
+      JsonNode node = CANONICAL.parseCanonical(ImmutableBytes.copyOf(bytes));
+      if (!(node instanceof ObjectNode frozen)) throw invalid();
+      validateFrozenSavedReferenceCore(frozen);
+      return new FrozenConfiguration(FrozenConfigurationKind.SAVED_REFERENCE_CORE, frozen);
+    }
+    if (OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(schema)) {
+      JsonNode node = CANONICAL.parseCanonical(ImmutableBytes.copyOf(bytes));
+      if (!(node instanceof ObjectNode frozen)) throw invalid();
+      UseTaskManifest manifest = readSharedUseManifest(journalDirectory,
+          object(object(frozen, "useExecution"), "useManifest"));
+      if (SOURCE_SELECTION_EXECUTION_SCHEMA.equals(schema)) {
+        validateFrozenSourceSelectionReading(frozen, manifest);
+        return new FrozenConfiguration(FrozenConfigurationKind.SOURCE_SELECTION_READING, frozen, manifest);
+      }
+      validateFrozenSourceBoundFirstLayerValidation(frozen, manifest);
+      return new FrozenConfiguration(FrozenConfigurationKind.SHARED_SOURCE_BOUND_FIRST_LAYER_VALIDATION, frozen, manifest);
+    }
+    if (Set.of(org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.EXECUTION_CONFIGURATION, org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_CONFIGURATION,NATIVE_CONTINUATION_CONFIGURATION).contains(schema)) {
+      JsonNode node = CANONICAL.parseCanonical(ImmutableBytes.copyOf(bytes));
+      if (!(node instanceof ObjectNode frozen)) throw invalid();
+      validateFrozenNativeReview(frozen);
+      return new FrozenConfiguration(FrozenConfigurationKind.NATIVE_FIRST_READING_REVIEW, frozen);
+    }
     if (OntologyCitationLifecycleContract.HISTORY_CONFIGURATION.equals(schema)) {
       JsonNode node = CANONICAL.parseCanonical(ImmutableBytes.copyOf(bytes));
       if (!(node instanceof ObjectNode frozen)) throw invalid();
@@ -9240,11 +13968,11 @@ public final class OntologyConfiguredRuntime {
       validateFrozenAdoptedCitationHistoryMigration(frozen);
       return new FrozenConfiguration(FrozenConfigurationKind.ADOPTED_CITATION_HISTORY_MIGRATION,frozen);
     }
-    if (Set.of(SOURCE_BOUND_FIRST_LAYER_VALIDATION_SCHEMA, OntologyUsePublicationContract.EXECUTION_CONFIGURATION).contains(schema)) {
+    if (Set.of(SOURCE_BOUND_FIRST_LAYER_VALIDATION_SCHEMA, OntologyUsePublicationContract.EXECUTION_CONFIGURATION, OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION, OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION).contains(schema)) {
       JsonNode node = parseCanonicalFrozen(bytes, strictNode);
       if (!(node instanceof ObjectNode frozen)) throw invalid();
-      validateFrozenSourceBoundFirstLayerValidation(frozen);
-      return new FrozenConfiguration(FrozenConfigurationKind.SOURCE_BOUND_FIRST_LAYER_VALIDATION, frozen);
+      UseTaskManifest manifest = validateFrozenSourceBoundFirstLayerValidation(frozen);
+      return new FrozenConfiguration(FrozenConfigurationKind.SOURCE_BOUND_FIRST_LAYER_VALIDATION, frozen, manifest);
     }
     if (SCOPED_LIVE_CITATION_REPLACEMENT_SCHEMA.equals(schema)) {
       JsonNode node = CANONICAL.parseCanonical(ImmutableBytes.copyOf(bytes));
@@ -9479,9 +14207,12 @@ public final class OntologyConfiguredRuntime {
                 || NATIVE_RELATION_REPLACEMENT_SCHEMA.equals(schema.textValue())
                 || PROTECTED_SCOPED_CORRECTION_SCHEMA.equals(schema.textValue())
                 || AFFECTED_SCOPED_TASK_READING_SCHEMA.equals(schema.textValue())
+                || SOURCE_SELECTION_EXECUTION_SCHEMA.equals(schema.textValue())
                 || NATIVE_REFERENCE_ADOPTION_OR_CORRECTION_SCHEMA.equals(schema.textValue())
                 || PROTECTED_TARGET_CORRECTION_SCHEMA.equals(schema.textValue())
                 || SOURCE_BOUND_FIRST_LAYER_VALIDATION_SCHEMA.equals(schema.textValue())
+                || OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION.equals(schema.textValue())
+                || OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(schema.textValue())
                 || OntologyUsePublicationContract.EXECUTION_CONFIGURATION.equals(schema.textValue())
                 || PROJECTED_SCOPED_USE_READING_SCHEMA.equals(schema.textValue())));
   }
@@ -9731,6 +14462,16 @@ public final class OntologyConfiguredRuntime {
   }
 
   private static UseTaskManifest validateUseTaskConfigurationContents(ObjectNode frozen) {
+    return validateUseTaskConfigurationContents(frozen, null);
+  }
+
+  private static UseTaskManifest validateUseTaskConfigurationContents(
+      ObjectNode frozen, UseTaskManifest verifiedManifest) {
+    return validateUseTaskConfigurationContents(frozen, verifiedManifest, null);
+  }
+
+  private static UseTaskManifest validateUseTaskConfigurationContents(
+      ObjectNode frozen, UseTaskManifest verifiedManifest, AuthenticatedPreparationFrozen proof) {
     object(frozen, "normalizedConfig");
     object(frozen, "profile");
     object(frozen, "sourceBasis");
@@ -9746,7 +14487,18 @@ public final class OntologyConfiguredRuntime {
     ObjectNode use = object(frozen, "useExecution");
     requireFields(use, USE_TASK_EXECUTION_FIELDS);
     ObjectNode manifest = object(use, "useManifest");
-    UseTaskManifest reopened = UseTaskManifest.reopen(manifest);
+    boolean shared = OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(
+        text(frozen, "schemaVersion"));
+    if (proof == null ? shared != (verifiedManifest != null)
+        : shared || verifiedManifest != null || proof.header() != frozen || !manifest.isEmpty()) throw invalid();
+    UseTaskManifest reopened = proof != null ? proof.manifest()
+        : shared ? verifiedManifest : UseTaskManifest.reopen(manifest);
+    if (shared) validateSharedUseManifestReference(manifest, reopened);
+    if (shared && !sharedManifestReferenceSchema(
+        (OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION.equals(text(frozen, "schemaVersion"))
+            || SOURCE_SELECTION_EXECUTION_SCHEMA.equals(text(frozen, "schemaVersion")))
+            ? OntologyUsePublicationContract.SHARED_MATERIALS_MANIFEST_SCHEMA
+            : OntologyUsePublicationContract.SHARED_MANIFEST_SCHEMA).equals(text(manifest, "schemaVersion"))) throw invalid();
     if (!reopened.canonicalSha256().equals(text(use, "useManifestSha256"))
         || !reopened.materialFingerprint().equals(text(use, "materialFingerprint"))) {
       throw invalid();
@@ -9763,7 +14515,11 @@ public final class OntologyConfiguredRuntime {
     if (SCOPED_USE_OR_BUSINESS_VIEW_SCHEMA.equals(text(frozen, "schemaVersion"))
         || PROJECTED_SCOPED_USE_READING_SCHEMA.equals(text(frozen, "schemaVersion"))
         || SOURCE_BOUND_FIRST_LAYER_VALIDATION_SCHEMA.equals(text(frozen, "schemaVersion"))
+        || OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION.equals(text(frozen, "schemaVersion"))
+        || OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(text(frozen, "schemaVersion"))
         || OntologyUsePublicationContract.EXECUTION_CONFIGURATION.equals(text(frozen, "schemaVersion"))
+        || OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(text(frozen, "schemaVersion"))
+        || SOURCE_SELECTION_EXECUTION_SCHEMA.equals(text(frozen, "schemaVersion"))
         || AFFECTED_SCOPED_TASK_READING_SCHEMA.equals(text(frozen, "schemaVersion"))) {
       ObjectNode selectedScope = object(frozen, "selectedScope");
       Target target =
@@ -9785,14 +14541,22 @@ public final class OntologyConfiguredRuntime {
       kinds = scopedStageKinds(target, kind, refs.stream().map(reopened::task).toList());
     }
     String protocol = frozen.path("orchestration").path("modelProtocol").asText();
-    ReferenceReadingCapability referenceCapability =
-        AFFECTED_SCOPED_TASK_READING_SCHEMA.equals(text(frozen, "schemaVersion"))
-            ? ReferenceReadingCapability.forScopedOrchestration(protocol)
-            : ReferenceReadingCapability.SCOPED_ENDPOINTS;
-    LinkedHashSet<String> expectedResources = new LinkedHashSet<>(scopedResourceKeys(kinds, referenceCapability));
+    ReferenceReadingCapability referenceCapability = ReferenceReadingCapability.forScopedOrchestration(protocol);
+    LinkedHashSet<String> expectedResources = new LinkedHashSet<>(scopedResourceKeys(kinds, referenceCapability,
+        frozen.at("/firstLayerRules/validationPolicy").asText()));
     expectedResources.add("schemaBundleSha256");
+    boolean separated = OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION
+        .equals(text(frozen, "schemaVersion"));
+    boolean sourceSelection = SOURCE_SELECTION_EXECUTION_SCHEMA.equals(text(frozen, "schemaVersion"));
+    if (separated || sourceSelection) expectedResources.add("compactReadingCommonSha256");
+    boolean sharedPrior = separated && org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_SHARED_PRIOR_READING_PROJECTION
+        .equals(frozen.path("modelEvidenceProjection").path("ruleVersion").asText());
+    if (sharedPrior) expectedResources.add("sharedPriorReadingCommonSha256");
     requireFields(resources, expectedResources);
     for (String field : expectedResources) requireHash(text(resources, field));
+    if ((separated || sourceSelection) && !compactReadingCommonSha256().equals(text(resources, "compactReadingCommonSha256"))) throw invalid();
+    if (sharedPrior && !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.sharedPriorReadingPromptSha256()
+        .equals(text(resources, "sharedPriorReadingCommonSha256"))) throw invalid();
     validateExecutionBinding(object(use, "executionBinding"));
     return reopened;
   }
@@ -9820,27 +14584,94 @@ public final class OntologyConfiguredRuntime {
     validateFrozenScopedUse(frozen, false);
   }
 
-  private static void validateFrozenSourceBoundFirstLayerValidation(ObjectNode frozen) {
+  private static void validateNativeCampaignFrozen(ObjectNode frozen) {
+    ObjectNode campaign = object(frozen, "readingCampaign"); validateNativeCampaignDeclaration(campaign);
+    ObjectNode grant = object(campaign, "authorization"), budget = object(object(frozen, "orchestration"), "budget");
+    ObjectNode identity = JsonNodeFactory.instance.objectNode().put("domain", "ontology-authorized-reading-campaign")
+        .put("authorizationId", text(grant, "authorizationId")).put("priorCohortId", text(grant, "priorCohortId"));
+    String journal = text(object(object(frozen, "normalizedConfig"), "paths"), "journalDirectory");
+    if (!sha256(CANONICAL.encodeCanonical(identity).copyToByteArray()).equals(text(budget, "cohortId"))
+        || !sha256(journal.getBytes(java.nio.charset.StandardCharsets.UTF_8)).equals(text(grant, "journalRootSha256"))
+        || !text(grant, "sourceBasisSha256").equals(text(budget, "sourceBasisSha256"))
+        || !array(grant, "entryIds").equals(array(budget, "completeGeneratedEntryIds"))
+        || positiveInt(grant, "maxNewStarts") != positiveInt(budget, "maxStarts")
+        || positiveInt(grant, "maxConcurrency") != positiveInt(budget, "cohortMaxConcurrency")) throw invalid();
+  }
+
+  private static UseTaskManifest validateFrozenSourceBoundFirstLayerValidation(ObjectNode frozen) {
+    return validateFrozenSourceBoundFirstLayerValidation(frozen, null);
+  }
+
+  private static UseTaskManifest validateFrozenSourceBoundFirstLayerValidation(
+      ObjectNode frozen, UseTaskManifest verifiedManifest) {
+    return validateFrozenSourceBoundFirstLayerValidation(frozen, verifiedManifest, null);
+  }
+
+  private static UseTaskManifest validateFrozenSourceBoundFirstLayerValidation(
+      ObjectNode frozen, UseTaskManifest verifiedManifest, AuthenticatedPreparationFrozen proof) {
     Set<String> expected = new LinkedHashSet<>(SCOPED_USE_OR_BUSINESS_VIEW_FIELDS);
     expected.add("modelEvidenceProjection");
     expected.add("firstLayerRules");
+    boolean shared = OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(text(frozen, "schemaVersion"));
+    boolean separated = OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION.equals(text(frozen, "schemaVersion"));
+    ObjectNode normalized = object(frozen, "normalizedConfig");
+    ObjectNode ontology = object(normalized, "ontology");
+    boolean savedFrontend = shared ? ontology.has("savedFrontendEvidence")
+        : OntologyUsePublicationContract.SAVED_FRONTEND_EXECUTION_CONFIGURATION.equals(text(frozen, "schemaVersion"));
+    boolean authorized = OntologyUsePublicationContract.AUTHORIZED_EXECUTION_CONFIGURATION.equals(text(frozen, "schemaVersion"))
+        || (shared ? ontology.has("readingCampaign") : savedFrontend && frozen.has("readingCampaign"));
+    if (savedFrontend) expected.add("savedFrontendProjection");
+    if (authorized) expected.add("readingCampaign");
     requireFields(frozen, expected);
-    boolean semantic = OntologyUsePublicationContract.EXECUTION_CONFIGURATION.equals(text(frozen, "schemaVersion"));
-    if ((!semantic && !SOURCE_BOUND_FIRST_LAYER_VALIDATION_SCHEMA.equals(text(frozen, "schemaVersion")))
+    if (shared && authorized && !object(frozen, "readingCampaign").equals(object(ontology, "readingCampaign"))) throw invalid();
+    if (authorized) validateNativeCampaignFrozen(frozen);
+    boolean semantic = shared || OntologyUsePublicationContract.EXECUTION_CONFIGURATION.equals(text(frozen, "schemaVersion"));
+    if ((!semantic && !authorized && !savedFrontend && !SOURCE_BOUND_FIRST_LAYER_VALIDATION_SCHEMA.equals(text(frozen, "schemaVersion")))
         || semantic != OntologyUsePublicationContract.USER_CONFIGURATION.equals(
             object(frozen, "normalizedConfig").path("schemaVersion").asText())
         || !frozen.path("refinementExecution").isNull()) throw invalid();
-    var namedPolicy = OntologyUsePublicationContract.policies(CANONICAL).reference();
+    var namedPolicy = (separated ? OntologyUsePublicationContract.sharedMaterialPolicies(CANONICAL)
+        : shared ? OntologyUsePublicationContract.sharedBodyPolicies(CANONICAL)
+        : OntologyUsePublicationContract.policies(CANONICAL)).reference();
     if (semantic && !object(object(frozen, "outputControls"), "artifactPolicyRegistryRef").equals(
         referenceNode(new ArtifactReference(namedPolicy.artifactId(), namedPolicy.sha256())))) throw invalid();
+    if (ontology.has("frontendDependencyManifest")) {
+      if (!shared) throw invalid();
+      ObjectNode declaration = object(ontology, "frontendDependencyManifest");
+      validateFrontendDependencyDeclaration(declaration);
+      ObjectNode locator = object(object(frozen, "useExecution"), "frontendLocators");
+      if (!"PRESENT".equals(text(locator, "state"))
+          || !text(declaration, "directory").equals(text(locator, "directory"))
+          || !text(declaration, "sha256").equals(text(locator, "fileSha256"))
+          || !text(declaration, "sourceKey").equals(OntologyEvidenceCorpus.sourceKeyFor(
+              OntologyRuntimeCodec.decodeSelectedSourceBasis(object(frozen, "sourceBasis"))))) throw invalid();
+    }
+    if (savedFrontend) {
+      ObjectNode declaration = object(object(object(frozen, "normalizedConfig"), "ontology"), "savedFrontendEvidence");
+      validateSavedFrontendDeclaration(declaration);
+      ObjectNode witness = object(frozen, "savedFrontendProjection");
+      if (!"ontology-authenticated-saved-frontend-slice".equals(text(witness, "schemaVersion"))
+          || !"saved-frontend-with-fresh-java-and-persistence".equals(text(witness, "recipe"))
+          || !witness.path("materialModule").equals(declaration.path("publication"))
+          || !witness.path("sourceBasis").equals(frozen.path("sourceBasis"))
+          || !witness.path("entryReceipts").isArray() || witness.path("entryReceipts").isEmpty()) throw invalid();
+      requireHash(text(witness, "rowsSha256"));
+    }
     ObjectNode projection = object(frozen, "modelEvidenceProjection");
     requireFields(projection, Set.of("ruleVersion"));
-    if (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_PROJECTION_V1.equals(text(projection, "ruleVersion"))) throw invalid();
+    String expectedRule = separated
+        ? text(ontology, "modelEvidenceProjection")
+        : org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_PROJECTION_V1;
+    if (separated && !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.isScopedReadingProjection(expectedRule)) throw invalid();
+    if (!expectedRule.equals(text(projection, "ruleVersion"))) throw invalid();
+    if (separated) {
+      if (!ontology.has("modelEvidenceProjection") || !expectedRule.equals(text(ontology, "modelEvidenceProjection"))) throw invalid();
+    } else if (ontology.has("modelEvidenceProjection")) throw invalid();
     ObjectNode rules = object(frozen, "firstLayerRules");
     requireFields(rules, Set.of("materialProjection", "validationPolicy"));
     if (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.FIRST_LAYER_MATERIAL_V2.equals(text(rules, "materialProjection"))
-        || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.FIRST_LAYER_VALIDATION_V2.equals(text(rules, "validationPolicy"))) throw invalid();
-    validateFrozenScopedUse(frozen, false);
+        || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.supportsFirstLayerValidationPolicy(text(rules, "validationPolicy"))) throw invalid();
+    return validateFrozenScopedUse(frozen, false, verifiedManifest, proof);
   }
 
   private static void validateFrozenAffectedScopedTaskReading(ObjectNode frozen) {
@@ -9850,8 +14681,64 @@ public final class OntologyConfiguredRuntime {
     validateFrozenScopedUse(frozen, true);
   }
 
+  private static void validateFrozenSourceSelectionReading(
+      ObjectNode frozen, UseTaskManifest verifiedManifest) {
+    Set<String> expected = new LinkedHashSet<>(SCOPED_USE_OR_BUSINESS_VIEW_FIELDS);
+    expected.addAll(Set.of("modelEvidenceProjection", "firstLayerRules", "readingCampaign"));
+    ObjectNode ontology = object(object(frozen, "normalizedConfig"), "ontology");
+    if (ontology.has("savedFrontendEvidence")) expected.add("savedFrontendProjection");
+    requireFields(frozen, expected);
+    if (!SOURCE_SELECTION_EXECUTION_SCHEMA.equals(text(frozen, "schemaVersion"))
+        || !frozen.get("refinementExecution").isNull()) throw invalid();
+    var sourcePolicy = OntologyUsePublicationContract.sourceSelectionPolicies(CANONICAL).reference();
+    if (!OntologyUsePublicationContract.USER_CONFIGURATION.equals(
+            text(object(frozen, "normalizedConfig"), "schemaVersion"))
+        || !object(object(frozen, "outputControls"), "artifactPolicyRegistryRef").equals(
+            referenceNode(new ArtifactReference(sourcePolicy.artifactId(), sourcePolicy.sha256())))) throw invalid();
+    ObjectNode projection = object(frozen, "modelEvidenceProjection");
+    requireFields(projection, Set.of("ruleVersion"));
+    if (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_READING_PROJECTION
+        .equals(text(projection, "ruleVersion"))) throw invalid();
+    ObjectNode rules = object(frozen, "firstLayerRules");
+    requireFields(rules, Set.of("materialProjection", "validationPolicy"));
+    if (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.FIRST_LAYER_MATERIAL_V2
+            .equals(text(rules, "materialProjection"))
+        || !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.DISTINCT_RECORD_ISSUES_VALIDATION
+            .equals(text(rules, "validationPolicy"))) throw invalid();
+    validateNativeCampaignFrozen(frozen);
+    if (ontology.has("savedFrontendEvidence")) {
+      ObjectNode declaration = object(ontology, "savedFrontendEvidence");
+      validateSavedFrontendDeclaration(declaration);
+      ObjectNode witness = object(frozen, "savedFrontendProjection");
+      if (!"ontology-authenticated-saved-frontend-slice".equals(text(witness, "schemaVersion"))
+          || !"saved-frontend-with-fresh-java-and-persistence".equals(text(witness, "recipe"))
+          || !witness.path("materialModule").equals(declaration.path("publication"))
+          || !witness.path("sourceBasis").equals(frozen.path("sourceBasis"))
+          || !witness.path("entryReceipts").isArray() || witness.path("entryReceipts").isEmpty()) throw invalid();
+      requireHash(text(witness, "rowsSha256"));
+    }
+    ObjectNode orchestration = object(frozen, "orchestration");
+    ObjectNode goal = object(orchestration, "sourceSelectionGoal");
+    requireFields(goal, Set.of("path", "sha256"));
+    declaredAbsoluteFile(text(goal, "path"), false); requireHash(text(goal, "sha256"));
+    if (!org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.feedbackPromptSha256()
+        .equals(text(orchestration, "feedbackPromptSha256"))) throw invalid();
+    validateFrozenScopedUse(frozen, true, verifiedManifest);
+  }
+
   private static void validateFrozenScopedUse(ObjectNode frozen, boolean affectedVersion) {
-    UseTaskManifest manifest = validateUseTaskConfigurationContents(frozen);
+    validateFrozenScopedUse(frozen, affectedVersion, null);
+  }
+
+  private static UseTaskManifest validateFrozenScopedUse(
+      ObjectNode frozen, boolean affectedVersion, UseTaskManifest verifiedManifest) {
+    return validateFrozenScopedUse(frozen, affectedVersion, verifiedManifest, null);
+  }
+
+  private static UseTaskManifest validateFrozenScopedUse(
+      ObjectNode frozen, boolean affectedVersion, UseTaskManifest verifiedManifest,
+      AuthenticatedPreparationFrozen proof) {
+    UseTaskManifest manifest = validateUseTaskConfigurationContents(frozen, verifiedManifest, proof);
     ObjectNode use = object(frozen, "useExecution");
     ObjectNode manifestIdentity = object(frozen, "manifest");
     requireFields(manifestIdentity, Set.of("fingerprint", "profileFingerprint"));
@@ -9864,9 +14751,10 @@ public final class OntologyConfiguredRuntime {
             sha256(CANONICAL.encodeCanonical(object(frozen, "profile")).copyToByteArray()))
         || !object(frozen, "upstreamRefs").path("firstRoundCheckpoint").isNull()) throw invalid();
     ObjectNode orchestration = object(frozen, "orchestration");
-    requireFields(
-        orchestration,
-        Set.of("scope", "readingKind", "prerequisiteRuns", "modelProtocol", "budget", "identity"));
+    boolean sourceSelection = SOURCE_SELECTION_EXECUTION_SCHEMA.equals(text(frozen, "schemaVersion"));
+    Set<String> orchestrationFields = new LinkedHashSet<>(Set.of("scope", "readingKind", "prerequisiteRuns", "modelProtocol", "budget", "identity"));
+    if (sourceSelection) orchestrationFields.addAll(Set.of("sourceSelectionGoal", "feedbackPromptSha256"));
+    requireFields(orchestration, orchestrationFields);
     String lastRunId = null;
     for (JsonNode item : array(orchestration, "prerequisiteRuns")) {
       if (!(item instanceof ObjectNode prior)) throw invalid();
@@ -9922,8 +14810,8 @@ public final class OntologyConfiguredRuntime {
     if (!"ontology-use-scope-selection-v1".equals(text(receipt, "schemaVersion"))
         || !manifest.sourceKey().equals(text(receipt, "sourceKey"))
         || !manifest.materialFingerprint().equals(text(receipt, "materialFingerprint"))
-        || !manifest.fingerprint().equals(text(receipt, "manifestFingerprint"))
-        || !array(receipt, "gaps").isEmpty()) throw invalid();
+        || !manifest.fingerprint().equals(text(receipt, "manifestFingerprint"))) throw invalid();
+    if (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyUseScopeSelection.hasBlockingGaps(array(receipt, "gaps"))) throw invalid();
     requireHash(text(receipt, "sourceMapSha256"));
     String selectedHash = text(scope, "selectedTaskRefsSha256");
     requireHash(selectedHash);
@@ -9962,13 +14850,16 @@ public final class OntologyConfiguredRuntime {
             .anyMatch(task -> !selectedSet.containsAll(task.dependencyTaskRefs()))
         || !selected.equals(array(use, "expandedTaskRefs"))
         || !selectedHash.equals(sha256(CANONICAL.encodeCanonical(selected).copyToByteArray()))
-        || !(text(orchestration, "modelProtocol").equals(
+        || !(sourceSelection ? ReferenceReadingCapability.SOURCE_SELECTION_READING.catalogProtocol().equals(text(orchestration, "modelProtocol"))
+            : text(orchestration, "modelProtocol").equals(
                 scopedProtocol(target, kind, selectedRefs.stream().map(manifest::task).toList(),
-                    affectedVersion ? strictSortedStrings(array(scope, "affectedTaskRefs")) : List.of()))
+                    affectedVersion ? strictSortedStrings(array(scope, "affectedTaskRefs")) : List.of(),
+                    frozen.path("firstLayerRules").path("validationPolicy").asText(null)))
             || text(orchestration, "modelProtocol").equals(
                 ReferenceReadingCapability.previouslyFrozenCorroborationProtocol(
                     scopedProtocol(target, kind, selectedRefs.stream().map(manifest::task).toList(),
-                        affectedVersion ? strictSortedStrings(array(scope, "affectedTaskRefs")) : List.of()))))
+                        affectedVersion ? strictSortedStrings(array(scope, "affectedTaskRefs")) : List.of(),
+                        frozen.path("firstLayerRules").path("validationPolicy").asText(null)))))
         || !Set.of("fast", "default")
             .contains(text(object(use, "executionBinding"), "serviceTier"))) throw invalid();
     ObjectNode budget = object(orchestration, "budget");
@@ -10031,6 +14922,7 @@ public final class OntologyConfiguredRuntime {
                 sha256(
                     CANONICAL.encodeCanonical(object(use, "executionBinding")).copyToByteArray())))
       throw invalid();
+    return manifest;
   }
 
   private static void validateFrozenReviewedScopedBusinessView(ObjectNode frozen) {
@@ -10691,6 +15583,9 @@ public final class OntologyConfiguredRuntime {
   }
 
   private static String separatedBusinessSchema(SeparatedBusinessPlan plan) {
+    if (plan.savedReferenceCore()) return "ontology-execution-saved-reference-core";
+    if (plan.nativeContinuation())return NATIVE_CONTINUATION_CONFIGURATION;
+    if (plan.nativeFirstReading()) return plan.issueGuidedNative() ? org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_CONFIGURATION : org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.EXECUTION_CONFIGURATION;
     if (plan.usesSemanticCitationPublication())
       return plan.evidenceHistory() ? OntologyCitationLifecycleContract.HISTORY_CONFIGURATION
           : OntologyCitationLifecycleContract.LIVE_CONFIGURATION;
@@ -10709,7 +15604,7 @@ public final class OntologyConfiguredRuntime {
   }
 
   private static boolean usesPersistedSeparatedSource(SeparatedBusinessPlan plan) {
-    return plan.compactReadiness() || plan.currentRecordCorrection() || plan.reviewedCompositions() || plan.scopedRelations() || plan.scopedLive() || plan.evidenceHistory();
+    return plan.savedReferenceCore() || plan.nativeFirstReading() || plan.compactReadiness() || plan.currentRecordCorrection() || plan.reviewedCompositions() || plan.scopedRelations() || plan.scopedLive() || plan.evidenceHistory();
   }
 
   private static void validateFrozenLiveGoals(ObjectNode live, ObjectNode declaration, String snapshot) {
@@ -10740,6 +15635,170 @@ public final class OntologyConfiguredRuntime {
       } else if (!"READ".equals(stage)) throw invalid();
       if (!sameCanonical(base, goal)) throw invalid();
     }
+  }
+
+  private static void requireNativeOutputPolicy(OpenedStores stores, boolean guided) {
+    var expected = org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.publicationPolicies(CANONICAL, guided);
+    if (!expected.reference().equals(stores.outputPolicies().reference()))
+      throw new OntologyInputFailure("ONTOLOGY_NATIVE_OUTPUT_POLICY_REQUIRED");
+  }
+
+  private static void validateFrozenNativeReview(ObjectNode frozen) {
+    if (!Set.of(org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.EXECUTION_CONFIGURATION, org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_CONFIGURATION,NATIVE_CONTINUATION_CONFIGURATION)
+        .contains(text(frozen, "schemaVersion"))) throw invalid();
+    requireFields(frozen, Set.of("schemaVersion", "normalizedConfig", "profile", "sourceBasis", "outputControls", "refinementExecution"));
+    ObjectNode normalized = object(frozen, "normalizedConfig");
+    requireFields(normalized, ROOT_FIELDS);
+    if (!Set.of(CONFIG_SCHEMA, NATIVE_MATERIAL_CONFIGURATION, OntologyUsePublicationContract.USER_CONFIGURATION)
+        .contains(text(normalized, "schemaVersion"))) throw invalid();
+    requireFields(object(normalized, "paths"), PATH_FIELDS);
+    requireFields(object(normalized, "policies"), POLICY_FIELDS);
+    requireFields(object(normalized, "source"), SOURCE_FIELDS);
+    requireFields(object(normalized, "modelJobs"), MODEL_JOB_FIELDS);
+    ObjectNode execution = object(frozen, "refinementExecution");
+    SeparatedBusinessPlan frozenPlan = SeparatedBusinessPlan.parse(null,
+        CANONICAL.encodeCanonical(object(execution, "plan")).copyToByteArray());
+    if (frozenPlan.cumulativeNative()) {
+      validateFrozenCumulativeNative(frozen, execution, frozenPlan);
+      return;
+    }
+    requireFields(execution, Set.of("profile", "plan", "planSha256", "sourceRequestReference",
+        "baseViewCheckpoint", "semanticHandoffCheckpoint", "tasks", "declarationState",
+        "budgetSourceConfigurationRef", "resourceDigests", "nativePreparation", "providerIdentity"));
+    SeparatedBusinessPlan plan = SeparatedBusinessPlan.parse(null,
+        CANONICAL.encodeCanonical(object(execution, "plan")).copyToByteArray());
+    if (!plan.nativeFirstReading() || !separatedBusinessSchema(plan).equals(text(frozen, "schemaVersion"))
+        || !plan.sha256().equals(text(execution, "planSha256"))
+        || !plan.profile().name().equals(text(execution, "profile")) || !array(execution, "tasks").isEmpty()
+        || !"PENDING_AUTHENTICATION".equals(text(execution, "declarationState"))
+        || !OntologyPublicationSupport.metadataNode(plan.baseViewCheckpoint()).equals(execution.path("baseViewCheckpoint"))
+        || !OntologyPublicationSupport.metadataNode(plan.semanticHandoffCheckpoint()).equals(execution.path("semanticHandoffCheckpoint"))) throw invalid();
+    for (String field : List.of("sourceRequestReference", "budgetSourceConfigurationRef")) {
+      ObjectNode reference = object(execution, field);
+      requireFields(reference, Set.of("artifactId", "sha256"));
+      ArtifactId.parse(text(reference, "artifactId"));
+      requireHash(text(reference, "sha256"));
+    }
+    if (!text(object(execution, "sourceRequestReference"), "artifactId").startsWith("run-request:")) throw invalid();
+    validateExecutionBinding(object(execution, "providerIdentity"));
+    validateCompactControls(object(frozen, "outputControls"), object(execution, "resourceDigests"));
+    ObjectNode binding = object(execution, "nativePreparation");
+    Set<String> bindingFields = new LinkedHashSet<>(NATIVE_PREPARATION_SOURCE_FIELDS);
+    if (plan.document().has("historicalPreflightCompletion")) bindingFields.add("historicalPreflightWitness");
+    if (plan.nativeSourceSelectionDelta()) bindingFields.add("nativeSourceSelectionMode");
+    if(plan.currentNativeReviewRun()!=null)bindingFields.add("priorNativeReview");
+    if(plan.nativeContinuation())bindingFields.addAll(Set.of("nativeContinuationBindingSha256","nativeSavedMethodPairsSha256"));
+    boolean blindCheckRetry = sourceScopeIndependentReadingPlan(plan.document()) && plan.savedNativeReadingsRun() != null;
+    if (blindCheckRetry) bindingFields.add("blindCheckContinuation");
+    if (plan.document().has("writingEvidence")) {
+      bindingFields.add("writingEvidenceSha256");
+      if (!text(binding, "writingEvidenceSha256").equals(sha256(CANONICAL.encodeCanonical(
+          object(plan.document(), "writingEvidence")).copyToByteArray()))) throw invalid();
+    }
+    requireFields(binding, bindingFields);
+    if (blindCheckRetry) {
+      ObjectNode retry = object(binding, "blindCheckContinuation");
+      requireFields(retry, Set.of("sourceRun", "scopeRef", "sourceTask", "sourceCheckTask", "sourceCheckAttemptKey",
+          "sourceCheckRequestSha256", "sourceCheckOutcomeSha256", "historicalProposalConfigurationRef", "timeoutSeconds"));
+      if (!plan.savedNativeReadingsRun().value().equals(text(retry, "sourceRun")) || positiveInt(binding, "scopeCount") != 1
+          || !text(retry, "scopeRef").matches("source-scope-reading:[a-f0-9]{64}")
+          || !text(retry, "sourceTask").matches("scoped-live-read-[a-f0-9]{64}")
+          || !text(retry, "sourceCheckTask").matches("scoped-live-check-[a-f0-9]{64}")) throw invalid();
+      for (String field : List.of("sourceCheckAttemptKey", "sourceCheckRequestSha256", "sourceCheckOutcomeSha256"))
+        requireHash(text(retry, field));
+      ObjectNode owner = object(retry, "historicalProposalConfigurationRef");
+      requireFields(owner, Set.of("artifactId", "sha256"));
+      ArtifactId.parse(owner.at("/artifactId/value").asText());
+      requireHash(owner.at("/sha256/value").asText());
+      positiveInt(retry, "timeoutSeconds");
+    }
+    if (plan.nativeSourceSelectionDelta() && !plan.document().path("nativeSourceSelectionMode").equals(binding.path("nativeSourceSelectionMode"))) throw invalid();
+    if(plan.nativeContinuation())for(String field:List.of("nativeContinuationBindingSha256","nativeSavedMethodPairsSha256"))requireHash(text(binding,field));
+    if(plan.currentNativeReviewRun()!=null) {
+      ObjectNode prior=object(binding,"priorNativeReview");
+      Set<String> priorFields=new LinkedHashSet<>(Set.of("schemaVersion","sourceRun","reportSha256","viewSha256","bindingSha256","catalogRef","privateInputRef","checkpoint"));
+      if(plan.nativeContinuation())priorFields.add("nativeComponent");requireFields(prior,priorFields);
+      if(!(plan.nativeContinuation()?"ontology-authenticated-native-continuation-source":"ontology-authenticated-native-current-source").equals(text(prior,"schemaVersion"))
+          ||!plan.currentNativeReviewRun().value().equals(text(prior,"sourceRun"))
+          ||!plan.currentNativeReviewRun().equals(SeparatedBusinessPlan.checkpoint(object(prior,"checkpoint")).address().runId()))throw invalid();
+      for(String field:List.of("reportSha256","viewSha256","bindingSha256"))requireHash(text(prior,field));
+      if(plan.nativeContinuation()) {
+        ObjectNode component=object(prior,"nativeComponent");requireFields(component,Set.of("viewSha256","bindingSha256","reportSha256"));
+        for(String field:List.of("viewSha256","bindingSha256","reportSha256"))requireHash(text(component,field));
+      }
+      for(String field:List.of("catalogRef","privateInputRef")) {
+        ObjectNode reference=object(prior,field);requireFields(reference,Set.of("artifactId","sha256"));
+        ArtifactId.parse(reference.at("/artifactId/value").asText());requireHash(reference.at("/sha256/value").asText());
+      }
+    }
+    requireHash(text(binding, "promptResourceBundleSha256"));
+    if (!(plan.issueGuidedNative() ? "ontology-issue-guided-native-preparation-binding" : "ontology-native-review-preparation-binding").equals(text(binding, "schemaVersion"))
+        || !plan.document().path("firstReadingCheckpoint").equals(binding.path("firstReadingCheckpoint"))
+        || !plan.document().path("jointReadingCheckpoint").equals(binding.path("jointReadingCheckpoint"))) throw invalid();
+    for (String field : List.of("directorySha256", "sourcePacketSha256", "graphSha256", "scopesSha256", "goalsSha256")) requireHash(text(binding, field));
+    positiveInt(binding, "sourceTaskCount"); positiveInt(binding, "scopeCount"); object(binding, "budget");
+    if (plan.document().has("historicalPreflightCompletion")) {
+      ObjectNode proof = object(binding, "historicalPreflightWitness");
+      requireFields(proof, Set.of("schemaVersion", "sourceRun", "declarationSha256", "implementationSha256",
+          "sourceConfigurationSha256", "invocationSha256", "cohortId", "implementationContract", "acceptance", "tasks"));
+      if (!plan.issueGuidedNative() || plan.savedNativeReadingsRun() == null
+          || !"ontology-authenticated-historical-preflight-completion".equals(text(proof, "schemaVersion"))
+          || !plan.savedNativeReadingsRun().value().equals(text(proof, "sourceRun"))
+          || !text(object(plan.document(), "historicalPreflightCompletion"), "sha256").equals(text(proof, "declarationSha256"))
+          || !text(object(binding, "budget"), "cohortId").equals(text(proof, "cohortId"))
+          || !"fast-provided-materials-reject-before-process-start".equals(text(proof, "implementationContract"))) throw invalid();
+      for (String field : List.of("declarationSha256", "implementationSha256", "sourceConfigurationSha256", "invocationSha256", "cohortId"))
+        requireHash(text(proof, field));
+      ObjectNode acceptance = object(proof, "acceptance");
+      requireFields(acceptance, Set.of("author", "authorizationRef", "acceptedInvocationSha256"));
+      if (text(acceptance, "author").length() > 256 || text(acceptance, "authorizationRef").length() > 1024
+          || !text(proof, "invocationSha256").equals(text(acceptance, "acceptedInvocationSha256"))) throw invalid();
+      ArrayNode tasks = array(proof, "tasks");
+      if (tasks.isEmpty() || tasks.size() > 32) throw invalid();
+      // This header binds the generated proof; regeneration still authenticates every original request and event.
+    }
+  }
+
+  private static void validateFrozenCumulativeNative(ObjectNode frozen, ObjectNode execution, SeparatedBusinessPlan plan) {
+    requireFields(execution, Set.of("profile", "plan", "planSha256", "sourceRequestReference",
+        "baseViewCheckpoint", "semanticHandoffCheckpoint", "tasks", "declarationState",
+        "budgetSourceConfigurationRef", "resourceDigests", "cumulativePreparation"));
+    if (!org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_CONFIGURATION.equals(text(frozen, "schemaVersion"))
+        || !plan.sha256().equals(text(execution, "planSha256")) || !plan.profile().name().equals(text(execution, "profile"))
+        || !array(execution, "tasks").isEmpty() || !"PENDING_AUTHENTICATION".equals(text(execution, "declarationState"))
+        || !OntologyPublicationSupport.metadataNode(plan.baseViewCheckpoint()).equals(execution.path("baseViewCheckpoint"))
+        || !OntologyPublicationSupport.metadataNode(plan.semanticHandoffCheckpoint()).equals(execution.path("semanticHandoffCheckpoint"))) throw invalid();
+    for (String field : List.of("sourceRequestReference", "budgetSourceConfigurationRef")) {
+      ObjectNode reference = object(execution, field); requireFields(reference, Set.of("artifactId", "sha256"));
+      ArtifactId.parse(text(reference, "artifactId")); requireHash(text(reference, "sha256"));
+    }
+    if (!text(object(execution, "sourceRequestReference"), "artifactId").startsWith("run-request:")) throw invalid();
+    validateCompactControls(object(frozen, "outputControls"), object(execution, "resourceDigests"));
+    ObjectNode binding = object(execution, "cumulativePreparation");
+    requireFields(binding, Set.of("schemaVersion", "recipeVersion", "derivedViewSha256", "newModelStarts", "sourceBasis",
+        "cumulativeBusinessParent", "nativeReviewSource", "selectedRecordRefs"));
+    if (!"ontology-cumulative-native-review-binding".equals(text(binding, "schemaVersion"))
+        || !org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.CUMULATIVE_NATIVE_RECIPE.equals(text(binding, "recipeVersion"))
+        || !binding.path("newModelStarts").isIntegralNumber() || binding.path("newModelStarts").asInt(-1) != 0
+        || !binding.path("selectedRecordRefs").equals(plan.document().path("selectedRecordRefs"))) throw invalid();
+    requireHash(text(binding, "derivedViewSha256"));
+    for (String field : List.of("cumulativeBusinessParent", "nativeReviewSource")) {
+      ObjectNode owner = object(binding, field);
+      requireFields(owner, Set.of("sourceRun", "catalogSha256", "derivedViewSha256", "catalogRef", "privateInputRef", "checkpoint"));
+      String expectedRun = "nativeReviewSource".equals(field) ? plan.inputSourceRun().value() : text(plan.document(), "cumulativeBusinessParentRun");
+      if (!expectedRun.equals(text(owner, "sourceRun"))
+          || !AnalysisRunId.parse(expectedRun).equals(SeparatedBusinessPlan.checkpoint(object(owner, "checkpoint")).address().runId())) throw invalid();
+      requireHash(text(owner, "catalogSha256")); requireHash(text(owner, "derivedViewSha256"));
+      for (String referenceField : List.of("catalogRef", "privateInputRef")) {
+        ObjectNode reference = object(owner, referenceField); requireFields(reference, Set.of("artifactId", "sha256"));
+        ArtifactId.parse(reference.at("/artifactId/value").asText()); requireHash(reference.at("/sha256/value").asText());
+        if ("catalogRef".equals(referenceField) && !text(owner, "catalogSha256").equals(reference.at("/sha256/value").asText())) throw invalid();
+      }
+    }
+    ObjectNode sourceConfig = object(object(binding, "nativeReviewSource"), "privateInputRef");
+    ObjectNode frozenConfig = object(execution, "budgetSourceConfigurationRef");
+    if (!sourceConfig.at("/artifactId/value").asText().equals(text(frozenConfig, "artifactId"))
+        || !sourceConfig.at("/sha256/value").asText().equals(text(frozenConfig, "sha256"))) throw invalid();
   }
 
   private static void validateFrozenScopedLiveReview(ObjectNode frozen) {
@@ -10786,6 +15845,15 @@ public final class OntologyConfiguredRuntime {
         "readingsSha256","questionDispositionsSha256","evidenceSupersessionsSha256","evidenceIndexSha256",
         "currentQuestionDispositionsSha256","scopeObservationsSha256")) requireHash(text(b,k));
     object(b,"sourceBasis"); object(b,"scope");
+  }
+
+  private static void validateFrozenSavedReferenceCore(ObjectNode frozen) {
+    if (!"ontology-execution-saved-reference-core".equals(text(frozen, "schemaVersion"))
+        || !"ontology-saved-reference-core-adoption-plan".equals(frozen.at("/refinementExecution/plan/schemaVersion").asText())) throw invalid();
+    validateSeparatedFrozen(frozen, false);
+    ObjectNode binding = object(object(frozen, "refinementExecution"), "savedReferenceCoreBinding");
+    if (!"ontology-saved-reference-core-binding".equals(text(binding, "schemaVersion"))
+        || !frozen.at("/refinementExecution/plan/expectedBaseCatalogSha256").asText().equals(text(binding, "parentCatalogSha256"))) throw invalid();
   }
 
   private static void validateFrozenScopedLiveCitationReplacement(ObjectNode frozen) {
@@ -10938,11 +16006,17 @@ public final class OntologyConfiguredRuntime {
         "outputControls", "refinementExecution"));
     ObjectNode normalized = object(frozen, "normalizedConfig");
     requireFields(normalized, ROOT_FIELDS);
-    if (!CONFIG_SCHEMA.equals(text(normalized, "schemaVersion"))) throw invalid();
+    if (!("ontology-execution-saved-reference-core".equals(frozen.path("schemaVersion").asText())
+        ? Set.of(CONFIG_SCHEMA, NATIVE_MATERIAL_CONFIGURATION, OntologyUsePublicationContract.USER_CONFIGURATION)
+            .contains(text(normalized, "schemaVersion"))
+        : CONFIG_SCHEMA.equals(text(normalized, "schemaVersion")))) throw invalid();
     requireFields(object(normalized, "paths"), PATH_FIELDS);
     requireFields(object(normalized, "policies"), POLICY_FIELDS);
     requireFields(object(normalized, "source"), SOURCE_FIELDS);
-    requireFields(object(normalized, "ontology"), ONTOLOGY_FIELDS);
+    if ("ontology-execution-saved-reference-core".equals(frozen.path("schemaVersion").asText())
+        && NATIVE_MATERIAL_CONFIGURATION.equals(text(normalized, "schemaVersion")))
+      validateNativeMaterialSelection(object(normalized, "ontology"));
+    else requireFields(object(normalized, "ontology"), ONTOLOGY_FIELDS);
     requireFields(object(normalized, "modelJobs"), MODEL_JOB_FIELDS);
     ObjectNode execution = object(frozen, "refinementExecution");
     byte[] planBytes = CANONICAL.encodeCanonical(object(execution, "plan")).copyToByteArray();
@@ -10964,6 +16038,7 @@ public final class OntologyConfiguredRuntime {
     if (composition) executionFields.addAll(Set.of("semanticHandoffCheckpoint", "compositionInput", "compositionBinding"));
     if (scoped) executionFields.addAll(Set.of("semanticHandoffCheckpoint", "scopedRelationInput", "scopedRelationBinding"));
     if (plan.evidenceHistory()) executionFields.addAll(Set.of("semanticHandoffCheckpoint","evidenceHistoryBinding"));
+    if (plan.savedReferenceCore()) executionFields.addAll(Set.of("semanticHandoffCheckpoint", "savedReferenceCoreBinding"));
     if (plan.scopedLive()) executionFields.addAll(Set.of("semanticHandoffCheckpoint", "livePreparation"));
     requireFields(execution, executionFields);
     if (plan.scopedLive()) {
@@ -11219,6 +16294,27 @@ public final class OntologyConfiguredRuntime {
       FrontendPreparation frontend,
       ObjectNode executionBinding,
       Path launcherRealPath) {
+    return freezeUseTaskConfiguration(configuration, inputs, basis, manifestFingerprint,
+        outputControls, useManifest, expanded, frontend, executionBinding, launcherRealPath, null);
+  }
+
+  private static ObjectNode freezeUseTaskConfiguration(
+      Configuration configuration, OntologyRunInputs inputs, SelectedSourceBasis basis,
+      String manifestFingerprint, ArtifactControls outputControls, UseTaskManifest useManifest,
+      List<UseTaskManifest.Task> expanded, FrontendPreparation frontend,
+      ObjectNode executionBinding, Path launcherRealPath, ObjectNode sharedManifestReference) {
+    return freezeUseTaskConfiguration(configuration, inputs, basis, manifestFingerprint,
+        outputControls, useManifest, expanded, frontend, executionBinding, launcherRealPath,
+        sharedManifestReference, false);
+  }
+
+  private static ObjectNode freezeUseTaskConfiguration(
+      Configuration configuration, OntologyRunInputs inputs, SelectedSourceBasis basis,
+      String manifestFingerprint, ArtifactControls outputControls, UseTaskManifest useManifest,
+      List<UseTaskManifest.Task> expanded, FrontendPreparation frontend,
+      ObjectNode executionBinding, Path launcherRealPath, ObjectNode sharedManifestReference,
+      boolean inspectionOnly) {
+    if (inspectionOnly && sharedManifestReference != null) throw invalid();
     ObjectNode result = JsonNodeFactory.instance.objectNode();
     result.put("schemaVersion", USE_TASK_READING_SCHEMA);
     result.set("normalizedConfig", configuration.document().deepCopy());
@@ -11257,7 +16353,9 @@ public final class OntologyConfiguredRuntime {
     settings.put("launcherRealPath", launcherRealPath.toString());
 
     ObjectNode use = result.putObject("useExecution");
-    ObjectNode useManifestJson = useManifest.toJson();
+    if (sharedManifestReference != null) validateSharedUseManifestReference(sharedManifestReference, useManifest);
+    ObjectNode useManifestJson = inspectionOnly ? JsonNodeFactory.instance.objectNode()
+        : sharedManifestReference == null ? useManifest.toJson() : sharedManifestReference.deepCopy();
     use.set("useManifest", useManifestJson);
     use.put("useManifestSha256", useManifest.canonicalSha256());
     use.put("materialFingerprint", useManifest.materialFingerprint());
@@ -11456,6 +16554,10 @@ public final class OntologyConfiguredRuntime {
       ObjectNode ontology, Target target, boolean allowEmptySingle) {
     String field = target == Target.SINGLE ? "selectedSingleTaskRefs" : "selectedPairTaskRefs";
     JsonNode node = ontology.get(field);
+    if (node == null && allowEmptySingle && ontology.has("materialRunId")) {
+      validateNativeMaterialSelection(ontology);
+      return List.of(); // All responsibilities are program-derived from the authenticated material owner.
+    }
     if (!(node instanceof ArrayNode values)
         || (target == Target.SINGLE && values.isEmpty() && !allowEmptySingle)) {
       throw invalid();
@@ -11612,45 +16714,9 @@ public final class OntologyConfiguredRuntime {
   /** Compares a closed frozen profile with the persisted request's typed profile. */
   private static boolean sameFrozenProfile(
       ObjectNode frozenProfile, OntologyProfile requestProfile) {
-    requireFields(
-        frozenProfile,
-        Arrays.stream(OntologyProfile.class.getRecordComponents())
-            .map(component -> component.getName())
-            .collect(java.util.stream.Collectors.toUnmodifiableSet()));
-    for (String field :
-        List.of("excludedMethodKeys", "excludedPathFragments", "specificMethodPathFragments")) {
-      LinkedHashSet<String> members = new LinkedHashSet<>();
-      for (JsonNode member : array(frozenProfile, field)) {
-        if (!member.isTextual()
-            || member.textValue().isBlank()
-            || !members.add(member.textValue())) {
-          throw invalid();
-        }
-      }
-    }
-    if (!frozenProfile.path("excludeConstructors").isBoolean()) {
-      throw invalid();
-    }
-    for (String field :
-        List.of(
-            "ratioNumerator",
-            "ratioDenominator",
-            "minimumCommonFeatures",
-            "maxSpecificFrequency")) {
-      JsonNode value = frozenProfile.get(field);
-      if (value == null || !value.isIntegralNumber() || !value.canConvertToInt()) {
-        throw invalid();
-      }
-    }
-    for (String field : List.of("maxModelInputBytes", "maxModelOutputBytes")) {
-      JsonNode value = frozenProfile.get(field);
-      if (value == null || !value.isIntegralNumber()) {
-        throw invalid();
-      }
-    }
     try {
-      return JSON.treeToValue(frozenProfile, OntologyProfile.class).equals(requestProfile);
-    } catch (com.fasterxml.jackson.core.JsonProcessingException | RuntimeException malformed) {
+      return OntologyRuntimeCodec.matchesFrozenProfile(frozenProfile, requestProfile);
+    } catch (RuntimeException malformed) {
       throw invalid();
     }
   }
@@ -11778,6 +16844,7 @@ public final class OntologyConfiguredRuntime {
   private enum Operation {
     START,
     EXECUTE,
+    RECOVER,
     INSPECT,
     ARTIFACT
   }
@@ -11799,7 +16866,20 @@ public final class OntologyConfiguredRuntime {
       String taskRef,
       boolean fastScoped,
       List<String> affectedTaskRefs,
-      Path nativeCorrectionGoal) {
+      Path nativeCorrectionGoal,
+      Path sourceSelectionGoal) {
+
+    private boolean savedOutcomesOnly() { return operation == Operation.RECOVER; }
+
+    private Arguments(Operation operation, Target target, AnalysisRunId runId,
+        AnalysisRunId firstRoundModelBatch, Path refinementPlan, BusinessOutputArtifactKey key,
+        int maxBytes, boolean scoped, List<String> includeEntryIds, int maxStarts,
+        OntologyUseKind readingKind, List<AnalysisRunId> prerequisiteRunIds, boolean json,
+        String taskRef, boolean fastScoped, List<String> affectedTaskRefs, Path nativeCorrectionGoal) {
+      this(operation, target, runId, firstRoundModelBatch, refinementPlan, key, maxBytes, scoped,
+          includeEntryIds, maxStarts, readingKind, prerequisiteRunIds, json, taskRef, fastScoped,
+          affectedTaskRefs, nativeCorrectionGoal, null);
+    }
 
     private Arguments(
         Operation operation,
@@ -11916,6 +16996,7 @@ public final class OntologyConfiguredRuntime {
                   "--first-round-model-batch",
                   "--refinement-plan",
                   "--native-correction-goal",
+                  "--source-selection-reading",
                   "--scope",
                   "--max-starts",
                   "--reading-kind",
@@ -11977,8 +17058,12 @@ public final class OntologyConfiguredRuntime {
           }
           Path nativeGoal = values.containsKey("--native-correction-goal")
               ? declaredAbsoluteFile(values.get("--native-correction-goal"), false) : null;
+          Path sourceSelectionGoal = values.containsKey("--source-selection-reading")
+              ? declaredAbsoluteFile(values.get("--source-selection-reading"), false) : null;
           if (nativeGoal != null && (!scoped || target != Target.CATALOG
               || kind != OntologyUseKind.REFERENCE || affectedRefs.size() != 1)) throw invalid();
+          if (sourceSelectionGoal != null && (!scoped || target != Target.CATALOG || kind != null
+              || nativeGoal != null || affectedRefs.isEmpty() || priorIds.isEmpty() || fastScoped)) throw invalid();
           yield new Arguments(
               Operation.START,
               target,
@@ -11996,7 +17081,8 @@ public final class OntologyConfiguredRuntime {
               null,
               fastScoped,
               List.copyOf(affectedRefs),
-              nativeGoal);
+              nativeGoal,
+              sourceSelectionGoal);
         }
         case "execute-step" -> {
           requireOnly(
@@ -12006,7 +17092,7 @@ public final class OntologyConfiguredRuntime {
                   "--run",
                   "--first-round-model-batch",
                   "--refinement-plan",
-                  "--format"));
+                  "--format", "--saved-outcomes-only"));
           Target target = Target.parse(required(values, "--target"));
           AnalysisRunId first =
               values.containsKey("--first-round-model-batch")
@@ -12016,8 +17102,11 @@ public final class OntologyConfiguredRuntime {
               values.containsKey("--refinement-plan")
                   ? declaredAbsoluteFile(values.get("--refinement-plan"), false)
                   : null;
+          boolean savedOnly = values.containsKey("--saved-outcomes-only");
+          if (savedOnly && (!"true".equals(values.get("--saved-outcomes-only"))
+              || target == Target.REFINEMENT)) throw invalid();
           yield new Arguments(
-              Operation.EXECUTE,
+              savedOnly ? Operation.RECOVER : Operation.EXECUTE,
               target,
               AnalysisRunId.parse(required(values, "--run")),
               first,
@@ -12181,8 +17270,8 @@ public final class OntologyConfiguredRuntime {
       if (bytes.length > MAX_PLAN_BYTES) return null;
       JsonNode parsed = CANONICAL.parseCanonical(ImmutableBytes.copyOf(bytes));
       if (!(parsed instanceof ObjectNode object)
-          || !Set.of("ontology-refinement-plan-v10", "ontology-refinement-plan-v11", "ontology-refinement-plan-v12", "ontology-refinement-plan-v13", "ontology-refinement-plan-v14", "ontology-refinement-plan-v15", "ontology-refinement-plan-v16", "ontology-refinement-plan-v17", "ontology-refinement-plan-v19", "ontology-refinement-plan-v20", "ontology-refinement-plan-v21", "ontology-refinement-plan-v22", "ontology-refinement-plan-v23", "ontology-refinement-plan-v24", EVIDENCE_HISTORY_PLAN,
-                  OntologyCitationLifecycleContract.LIVE_PLAN, OntologyCitationLifecycleContract.HISTORY_PLAN)
+          || !Set.of("ontology-refinement-plan-v10", "ontology-refinement-plan-v11", "ontology-refinement-plan-v12", "ontology-refinement-plan-v13", "ontology-refinement-plan-v14", "ontology-refinement-plan-v15", "ontology-refinement-plan-v16", "ontology-refinement-plan-v17", "ontology-refinement-plan-v19", "ontology-refinement-plan-v20", "ontology-refinement-plan-v21", "ontology-refinement-plan-v22", "ontology-refinement-plan-v23", "ontology-refinement-plan-v24", "ontology-plan-read-review-adopt-native", org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_PLAN, EVIDENCE_HISTORY_PLAN,
+                  OntologyCitationLifecycleContract.LIVE_PLAN, OntologyCitationLifecycleContract.HISTORY_PLAN, "ontology-saved-reference-core-adoption-plan")
               .contains(object.path("schemaVersion").asText())) return null;
       return parse(real, bytes);
     }
@@ -12201,9 +17290,302 @@ public final class OntologyConfiguredRuntime {
       if (bytes.length > MAX_PLAN_BYTES) throw invalid();
       JsonNode parsed = CANONICAL.parseCanonical(ImmutableBytes.copyOf(bytes));
       if (!(parsed instanceof ObjectNode plan)
-          || !Set.of("ontology-refinement-plan-v10", "ontology-refinement-plan-v11", "ontology-refinement-plan-v12", "ontology-refinement-plan-v13", "ontology-refinement-plan-v14", "ontology-refinement-plan-v15", "ontology-refinement-plan-v16", "ontology-refinement-plan-v17", "ontology-refinement-plan-v19", "ontology-refinement-plan-v20", "ontology-refinement-plan-v21", "ontology-refinement-plan-v22", "ontology-refinement-plan-v23", "ontology-refinement-plan-v24", EVIDENCE_HISTORY_PLAN,
-                  OntologyCitationLifecycleContract.LIVE_PLAN, OntologyCitationLifecycleContract.HISTORY_PLAN)
+          || !Set.of("ontology-refinement-plan-v10", "ontology-refinement-plan-v11", "ontology-refinement-plan-v12", "ontology-refinement-plan-v13", "ontology-refinement-plan-v14", "ontology-refinement-plan-v15", "ontology-refinement-plan-v16", "ontology-refinement-plan-v17", "ontology-refinement-plan-v19", "ontology-refinement-plan-v20", "ontology-refinement-plan-v21", "ontology-refinement-plan-v22", "ontology-refinement-plan-v23", "ontology-refinement-plan-v24", "ontology-plan-read-review-adopt-native", org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_PLAN, EVIDENCE_HISTORY_PLAN,
+                  OntologyCitationLifecycleContract.LIVE_PLAN, OntologyCitationLifecycleContract.HISTORY_PLAN, "ontology-saved-reference-core-adoption-plan")
               .contains(text(plan, "schemaVersion"))) throw invalid();
+      if ("ontology-saved-reference-core-adoption-plan".equals(text(plan, "schemaVersion"))) {
+        requireFields(plan, Set.of("schemaVersion", "baseViewCheckpoint", "expectedBaseCatalogSha256", "declaration", "acceptance", "expectedAuthor", "authorizationRef"));
+        requireHash(text(plan, "expectedBaseCatalogSha256")); text(plan, "expectedAuthor");
+        if (!text(plan, "authorizationRef").matches("user-authorization:[0-9a-f]{64}")) throw invalid();
+        SeparatedFileDeclaration.parse(object(plan, "declaration")); SeparatedFileDeclaration.parse(object(plan, "acceptance"));
+        ModulePublicationReference base = checkpoint(object(plan, "baseViewCheckpoint"));
+        return new SeparatedBusinessPlan(real, OntologyConfiguredRuntime.sha256(bytes), plan.deepCopy(),
+            SeparatedBusinessProfile.DERIVE_REVIEWED_BUSINESS_VIEW, null, null, null, null, null, base, false, null, base);
+      }
+      if (Set.of("ontology-plan-read-review-adopt-native", org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_PLAN).contains(text(plan, "schemaVersion"))) {
+        boolean guided = org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_PLAN.equals(text(plan, "schemaVersion"));
+        if (plan.has("cumulativeBusinessParentRun") || plan.has("nativeReviewSourceRun")) {
+          if (!guided) throw invalid();
+          requireFields(plan, Set.of("schemaVersion", "profile", "firstReadingCheckpoint", "jointReadingCheckpoint",
+              "readingBudget", "tasks", "serviceTier", "selectedRecordRefs", "cumulativeBusinessParentRun", "nativeReviewSourceRun"));
+          if (!"DERIVE_REVIEWED_BUSINESS_VIEW".equals(text(plan, "profile")) || !array(plan, "tasks").isEmpty()
+              || !"default".equals(text(plan, "serviceTier")) || strictSortedStrings(array(plan, "selectedRecordRefs")).isEmpty()) throw invalid();
+          AnalysisRunId parent = AnalysisRunId.parse(text(plan, "cumulativeBusinessParentRun"));
+          AnalysisRunId source = AnalysisRunId.parse(text(plan, "nativeReviewSourceRun"));
+          if (parent.equals(source)) throw invalid();
+          ModulePublicationReference first = OntologyPublicationSupport.metadataModuleReference(object(plan, "firstReadingCheckpoint"));
+          ModulePublicationReference joint = checkpoint(object(plan, "jointReadingCheckpoint"));
+          if (!(first.address() instanceof org.sourceanalysis.app.artifact.AnalysisStepModuleAddress a)
+              || a.analysisStepKey() != AnalysisStepKey.FLOW_INTERPRETATION || a.moduleNumber() != 12
+              || !"ontology-single-recognizer".equals(a.moduleKey()) || first.moduleArtifactRoot() == null
+              || first.moduleReceiptId() == null || first.moduleReceiptSha256() == null
+              || a.runId().equals(joint.address().runId())) throw invalid();
+          ObjectNode budget = object(plan, "readingBudget");
+          requireFields(budget, Set.of("maxNewStarts", "maxConcurrency"));
+          if (!budget.path("maxNewStarts").isIntegralNumber() || !budget.path("maxNewStarts").canConvertToInt()
+              || budget.path("maxNewStarts").intValue() != 0 || positiveInt(budget, "maxConcurrency") != 1) throw invalid();
+          return new SeparatedBusinessPlan(real, OntologyConfiguredRuntime.sha256(bytes), plan,
+              SeparatedBusinessProfile.DERIVE_REVIEWED_BUSINESS_VIEW, null, null, null, null,
+              null, first, false, null, joint);
+        }
+        Set<String> fields = new LinkedHashSet<>(Set.of("schemaVersion", "profile", "firstReadingCheckpoint", "jointReadingCheckpoint", "readingBudget", "tasks"));
+        if(plan.has("readingCampaign"))fields.add("readingCampaign");
+        boolean allOrdinary = guided && allReadingDrivenClaims(plan);
+        if (guided) fields.add("serviceTier");
+        if (guided && !allOrdinary) fields.add("selectedRecordRefs");
+        if (allOrdinary) fields.add("ordinaryReviewScope");
+        if (candidateReadingPlan(plan) && plan.has("selectedSourceTaskRefs")) {
+          fields.add("selectedSourceTaskRefs");
+          strictSortedStrings(array(plan,"selectedSourceTaskRefs"));
+        }
+        if(sourceScopeIndependentReadingPlan(plan)) {
+          Set<String> selected=plan.has("selectedSourceTaskRefs")?new LinkedHashSet<>(strictSortedStrings(array(plan,"selectedSourceTaskRefs"))):null;
+          if (plan.has("requestRecipe")) {
+            fields.add("requestRecipe");
+            ObjectNode budget = object(plan, "readingBudget");
+            if (!standaloneSourceScopePlan(plan) || selected == null || selected.size() != 1 || plan.has("presentationIdentities")
+                || plan.has("savedReadingsFromRun") || plan.has("nativeSourceSelectionMode") || plan.has("readingCampaign")
+                || !"READ_CHECK_ONLY".equals(plan.path("reviewPhase").asText())
+                || positiveInt(budget, "maxNewStarts") != 2 || positiveInt(budget, "maxConcurrency") != 1) throw invalid();
+          } else {
+            fields.add("presentationIdentities");
+            org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.sourceScopePresentationIdentities(array(plan,"presentationIdentities"),selected);
+          }
+          if (plan.has("focusQuestion")) {
+            OntologyRefinementMaterial.sourceScopeFocusQuestion(plan);
+            ObjectNode budget = object(plan, "readingBudget");
+            if (selected == null || selected.size() != 1 || plan.has("savedReadingsFromRun")
+                || !"READ_CHECK_ONLY".equals(plan.path("reviewPhase").asText())
+                || positiveInt(budget, "maxNewStarts") != 2 || positiveInt(budget, "maxConcurrency") != 1) throw invalid();
+            fields.add("focusQuestion");
+          }
+          if (plan.has("writingEvidence")) {
+            if (selected == null || selected.size() != 1 || plan.has("savedReadingsFromRun")
+                || plan.has("nativeSourceSelectionMode")) throw invalid();
+            fields.add("writingEvidence");
+            org.sourceanalysis.app.analysis.knowledge.OntologyReviewedComposition.writingEvidencePaths(
+                object(plan, "writingEvidence"), selected.iterator().next());
+          }
+          if (plan.has("savedReadingsFromRun")) {
+            ObjectNode budget = object(plan, "readingBudget");
+            if (selected == null || selected.size() != 1 || !"default".equals(text(plan, "serviceTier"))
+                || positiveInt(budget, "maxNewStarts") != 1 || positiveInt(budget, "maxConcurrency") != 1
+                || plan.has("readingCampaign")) throw invalid();
+          }
+        }
+        if (plan.has("ordinaryInputRepresentation")) {
+          fields.add("ordinaryInputRepresentation");
+          if (!allOrdinary || !OntologyRefinementMaterial
+              .supportsOrdinaryInputRepresentation(text(plan, "ordinaryInputRepresentation"))) throw invalid();
+        }
+        if (plan.has("selectedReviewGroupRef")) {
+          fields.add("selectedReviewGroupRef");
+          ObjectNode budget = object(plan, "readingBudget");
+          if (!allOrdinary || !existingClaimPlan(plan)
+              || !OntologyRefinementMaterial.SAVED_MODEL_WITH_ENDPOINT_DEFINITIONS.equals(ordinaryInputRepresentation(plan))
+              || !selectedReviewGroupRef(plan).matches("reading-claim-scope:[0-9a-f]{64}")
+              || positiveInt(budget, "maxNewStarts") != 2 || positiveInt(budget, "maxConcurrency") != 1) throw invalid();
+        }
+        if (plan.has("nativeSourceSelectionMode")) {
+          fields.add("nativeSourceSelectionMode");
+          if (!guided || !"affected-joint-stage".equals(text(plan, "nativeSourceSelectionMode"))) throw invalid();
+          for (String forbidden : List.of("currentNativeReviewRun", "nativeViewContinuation", "readingCampaign", "savedReviewRun",
+              "savedReadingsFromRun", "historicalPreflightCompletion", "continueUnreviewedScopes", "reviewCurrentRecords"))
+            if (plan.has(forbidden)) throw invalid();
+        }
+        boolean continuation=plan.has("nativeViewContinuation") || plan.has("nativeExpressionRepairContract") || plan.has("nativeSavedMethodPairs");
+        if(continuation) {
+          fields.addAll(Set.of("nativeViewContinuation","nativeExpressionRepairContract","nativeSavedMethodPairs"));
+          if(!guided || !"native-review-with-retained-reference-cores".equals(plan.path("nativeViewContinuation").asText())
+              || !"ontology-native-record-repair-with-expression-and-known-issues".equals(plan.path("nativeExpressionRepairContract").asText())
+              || !plan.has("currentNativeReviewRun")
+              || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.CLOSED_SCHEMA_USE_CONTEXT_REPRESENTATION.equals(plan.path("nativeReadingRepresentation").asText())
+              || !Set.of("record-specific-actual-use","schema-scoped-actual-use","citation-grounded-actual-use","citation-location-and-business-support","program-located-citation-support").contains(plan.path("currentRecordValidation").asText()))throw invalid();
+          SeparatedFileDeclaration.parse(object(plan,"nativeSavedMethodPairs"));
+          for(String forbidden:List.of("readingCampaign","savedReviewRun","savedReadingsFromRun","continueUnreviewedScopes","reviewCurrentRecords",
+              "reviewPhase","additionalMemberReviews","nativeSavedCorrectionRechecks","nativeSavedMemberWholeReviews","nativeMemberReviewContract",
+              "nativeSupplementalCorrectionAllowance","nativeIssueFocus","historicalPreflightCompletion","repairMissingMeasureReferences"))
+            if(plan.has(forbidden))throw invalid();
+        }
+        if(plan.has("nativeLocalCallStateRepairContract")) {
+          fields.add("nativeLocalCallStateRepairContract");
+          if(!guided || continuation || !plan.has("currentNativeReviewRun")
+              || !Set.of("ontology-native-record-repair-with-local-call-state",
+                  "ontology-native-record-repair-with-local-call-state-and-source-operand")
+                      .contains(plan.path("nativeLocalCallStateRepairContract").asText())
+              || !"referenced-source-context".equals(plan.path("nativeRepairRepresentation").asText())
+              || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.CLOSED_SCHEMA_USE_CONTEXT_REPRESENTATION.equals(plan.path("nativeReadingRepresentation").asText())
+              || !org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.supportsCurrentRecordValidationStrategy(plan.path("currentRecordValidation").asText()))throw invalid();
+          for(String forbidden:List.of("nativeSourceSelectionMode","nativeViewContinuation","nativeExpressionRepairContract","nativeSavedMethodPairs",
+              "savedReviewRun","savedReadingsFromRun","continueUnreviewedScopes","reviewCurrentRecords","reviewPhase","additionalMemberReviews",
+              "nativeSavedCorrectionRechecks","nativeSavedMemberWholeReviews","nativeMemberReviewContract","nativeSupplementalCorrectionAllowance",
+              "nativeIssueFocus","historicalPreflightCompletion","repairMissingMeasureReferences","readingCampaign"))
+            if(plan.has(forbidden))throw invalid();
+        }
+        if(guided && plan.has("primaryReviewRole")) {
+          fields.add("primaryReviewRole");
+          if(!"BUSINESS_DEFINITION".equals(text(plan,"primaryReviewRole")))throw invalid();
+        }
+        if(guided && plan.has("nativeReadingRepresentation")) {
+          fields.add("nativeReadingRepresentation");
+          if(!Set.of("referenced-source-context",org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.USE_CONTEXT_REPRESENTATION,org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.NUMBERED_USE_CONTEXT_REPRESENTATION,org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.CLOSED_SCHEMA_USE_CONTEXT_REPRESENTATION).contains(text(plan,"nativeReadingRepresentation")))throw invalid();
+        }
+        if(guided && plan.has("nativeMemberReviewContract")) {
+          fields.add("nativeMemberReviewContract");
+          if (existingClaimPlan(plan)) {
+            if (!allOrdinary) {
+              fields.add("existingClaimQuestions"); SeparatedFileDeclaration.parse(object(plan, "existingClaimQuestions"));
+            } else if (plan.has("selectedRecordRefs") || plan.has("existingClaimQuestions") || plan.has("currentNativeReviewRun")) throw invalid();
+            if ((!ordinaryIndependentReadingPlan(plan) && !plan.has("currentNativeReviewRun")) || !"READ_CHECK_ONLY".equals(plan.path("reviewPhase").asText())
+                || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.USE_CONTEXT_REPRESENTATION.equals(plan.path("nativeReadingRepresentation").asText())) throw invalid();
+            Set<String> allowed = new java.util.HashSet<>(Set.of("schemaVersion", "profile", "firstReadingCheckpoint", "jointReadingCheckpoint", "readingBudget", "tasks", "serviceTier",
+                "selectedRecordRefs", "currentNativeReviewRun", "nativeRepairRepresentation", "nativeReadingRepresentation", "nativeMemberReviewContract", "reviewPhase", "existingClaimQuestions", "readingCampaign"));
+            if (allOrdinary) allowed.add("ordinaryReviewScope");
+            if (candidateReadingPlan(plan) && plan.has("selectedSourceTaskRefs")) allowed.add("selectedSourceTaskRefs");
+            if (sourceScopeIndependentReadingPlan(plan)) allowed.add("presentationIdentities");
+            if (standaloneSourceScopePlan(plan)) allowed.add("requestRecipe");
+            if (sourceScopeIndependentReadingPlan(plan)) allowed.add("savedReadingsFromRun");
+            if (sourceScopeIndependentReadingPlan(plan)) allowed.add("writingEvidence");
+            if (sourceScopeIndependentReadingPlan(plan)) allowed.add("focusQuestion");
+            if (allOrdinary && plan.has("ordinaryInputRepresentation")) allowed.add("ordinaryInputRepresentation");
+            if (allOrdinary && plan.has("selectedReviewGroupRef")) allowed.add("selectedReviewGroupRef");
+            var declared = plan.fieldNames(); while (declared.hasNext()) if (!allowed.contains(declared.next())) throw invalid();
+          } else if(!"current-record-with-separate-diagnostics".equals(text(plan,"nativeMemberReviewContract"))
+              || !"READ_CHECK_ONLY".equals(plan.path("reviewPhase").asText())
+              || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.CLOSED_SCHEMA_USE_CONTEXT_REPRESENTATION.equals(plan.path("nativeReadingRepresentation").asText())
+              || plan.has("savedReadingsFromRun") || plan.has("savedReviewRun") || plan.has("nativeSavedMemberWholeReviews")
+              || plan.has("nativeSavedCorrectionRechecks") || plan.has("nativeSupplementalCorrectionAllowance"))throw invalid();
+        }
+        if (guided && plan.has("savedReadingsFromRun")) fields.add("savedReadingsFromRun");
+        if (guided && plan.has("nativeIssueFocus")) {
+          fields.add("nativeIssueFocus"); SeparatedFileDeclaration.parse(object(plan,"nativeIssueFocus"));
+        }
+        if (guided && plan.has("nativeRepairRepresentation")) {
+          fields.add("nativeRepairRepresentation");
+          if (!"referenced-source-context".equals(text(plan,"nativeRepairRepresentation"))) throw invalid();
+        }
+        if(guided && plan.has("repairMissingMeasureReferences")) {
+          fields.add("repairMissingMeasureReferences");
+          if(!plan.has("currentNativeReviewRun") || !plan.path("repairMissingMeasureReferences").isBoolean()
+              || !plan.path("repairMissingMeasureReferences").asBoolean())throw invalid();
+        }
+        if(guided && plan.has("nativeContextSourceProjection")) {
+          fields.add("nativeContextSourceProjection");
+          if(!"included-task-aliases".equals(text(plan,"nativeContextSourceProjection")) || !plan.has("currentNativeReviewRun")
+              || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.CLOSED_SCHEMA_USE_CONTEXT_REPRESENTATION.equals(plan.path("nativeReadingRepresentation").asText()))throw invalid();
+        }
+        if(plan.has("nativeDeclaredRepairQuestions") || plan.has("nativeProgramCitationSelection")) {
+          if(!continuation || !plan.has("nativeDeclaredRepairQuestions") || !plan.has("nativeProgramCitationSelection")
+              || !plan.has("currentRecordTargets") || !"program-located-citation-support".equals(plan.path("currentRecordValidation").asText())
+              || !Set.of("slot-owned-locations","slot-owned-grouped-ranges").contains(plan.path("nativeProgramCitationSelection").asText()))throw invalid();
+          fields.addAll(Set.of("nativeDeclaredRepairQuestions","nativeProgramCitationSelection"));
+          SeparatedFileDeclaration.parse(object(plan,"nativeDeclaredRepairQuestions"));
+        }
+        if(guided && plan.has("nativeEndpointContext")) {
+          fields.add("nativeEndpointContext");
+          SeparatedFileDeclaration.parse(object(plan,"nativeEndpointContext"));
+          if(!plan.has("currentNativeReviewRun")
+              || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.CLOSED_SCHEMA_USE_CONTEXT_REPRESENTATION.equals(plan.path("nativeReadingRepresentation").asText()))throw invalid();
+        }
+        if(guided && plan.has("currentRecordValidation")) {
+          fields.add("currentRecordValidation");
+          if(!org.sourceanalysis.app.analysis.knowledge.OntologyRefinementMaterial.supportsCurrentRecordValidationStrategy(text(plan,"currentRecordValidation")) || !plan.has("currentNativeReviewRun")
+              || plan.has("savedReadingsFromRun") || plan.has("repairMissingMeasureReferences")
+              || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.CLOSED_SCHEMA_USE_CONTEXT_REPRESENTATION.equals(plan.path("nativeReadingRepresentation").asText()))throw invalid();
+        }
+        if(guided && plan.has("nativeSupplementalCorrectionAllowance")) {
+          fields.add("nativeSupplementalCorrectionAllowance");
+          SeparatedFileDeclaration.parse(object(plan,"nativeSupplementalCorrectionAllowance"));
+          if(!plan.has("currentNativeReviewRun") || plan.has("reviewPhase")
+              || !Set.of("mechanically-grounded-actual-use","record-specific-actual-use","schema-scoped-actual-use","citation-grounded-actual-use","citation-location-and-business-support").contains(plan.path("currentRecordValidation").asText()))throw invalid();
+        }
+        if(guided && plan.has("nativeSavedMemberWholeReviews")) {
+          fields.add("nativeSavedMemberWholeReviews");SeparatedFileDeclaration.parse(object(plan,"nativeSavedMemberWholeReviews"));
+          if(!plan.has("currentNativeReviewRun") || !"schema-scoped-actual-use".equals(plan.path("currentRecordValidation").asText())
+              || !"READ_CHECK_ONLY".equals(plan.path("reviewPhase").asText()) || plan.has("reviewCurrentRecords") || plan.has("continueUnreviewedScopes")
+              || plan.has("savedReadingsFromRun") || plan.has("additionalMemberReviews") || plan.has("nativeSavedCorrectionRechecks"))throw invalid();
+        }
+        if(guided && plan.has("nativeSavedCorrectionRechecks")) {
+          fields.add("nativeSavedCorrectionRechecks");SeparatedFileDeclaration.parse(object(plan,"nativeSavedCorrectionRechecks"));
+          if(!plan.has("currentNativeReviewRun") || !Set.of("record-specific-actual-use","schema-scoped-actual-use","citation-grounded-actual-use","citation-location-and-business-support").contains(plan.path("currentRecordValidation").asText())
+              || plan.has("reviewPhase") || plan.has("reviewCurrentRecords") || plan.has("continueUnreviewedScopes") || plan.has("savedReadingsFromRun"))throw invalid();
+        }
+        if(guided && plan.has("reviewPhase")) {
+          fields.add("reviewPhase");
+          if(!(plan.path("continueUnreviewedScopes").asBoolean() || plan.path("reviewCurrentRecords").asBoolean() || plan.has("additionalMemberReviews") || plan.has("nativeSavedMemberWholeReviews") || plan.has("nativeMemberReviewContract"))
+              || !"READ_CHECK_ONLY".equals(plan.path("reviewPhase").asText()))throw invalid();
+        }
+        if(guided && plan.has("currentRecordTargets")) {
+          fields.add("currentRecordTargets");List<String> targets=strictSortedStrings(array(plan,"currentRecordTargets"));
+          if(targets.isEmpty() || !plan.has("currentNativeReviewRun") || !continuation && !strictSortedStrings(array(plan,"selectedRecordRefs")).containsAll(targets)
+              || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.usesBusinessUseContexts(plan.path("nativeReadingRepresentation").asText())
+              || plan.has("continueUnreviewedScopes"))throw invalid();
+        }
+        if(guided && plan.has("additionalMemberReviews")) {
+          fields.add("additionalMemberReviews");SeparatedFileDeclaration.parse(object(plan,"additionalMemberReviews"));
+          if(!plan.has("currentNativeReviewRun") || !plan.has("currentRecordTargets") || plan.has("reviewCurrentRecords")
+              || plan.has("continueUnreviewedScopes") || plan.has("nativeSavedCorrectionRechecks") || plan.has("savedReadingsFromRun")
+              || !"READ_CHECK_ONLY".equals(plan.path("reviewPhase").asText())
+              || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.CLOSED_SCHEMA_USE_CONTEXT_REPRESENTATION.equals(plan.path("nativeReadingRepresentation").asText()))throw invalid();
+        }
+        if(guided && plan.has("reviewCurrentRecords")) {
+          fields.add("reviewCurrentRecords");
+          if(!plan.path("reviewCurrentRecords").isBoolean() || !plan.path("reviewCurrentRecords").asBoolean()
+              || !plan.has("currentNativeReviewRun") || array(plan,"selectedRecordRefs").isEmpty()
+              || !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.usesBusinessUseContexts(plan.path("nativeReadingRepresentation").asText())
+              || plan.has("continueUnreviewedScopes") || plan.has("savedReviewRun")
+              || plan.has("savedReadingsFromRun") && !org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.CLOSED_SCHEMA_USE_CONTEXT_REPRESENTATION.equals(plan.path("nativeReadingRepresentation").asText()))throw invalid();
+        }
+        if(guided && plan.has("continueUnreviewedScopes")) {
+          fields.add("continueUnreviewedScopes");
+          if(!plan.has("currentNativeReviewRun") || !plan.path("continueUnreviewedScopes").isBoolean()
+              || !plan.path("continueUnreviewedScopes").asBoolean())throw invalid();
+        }
+        if(guided && plan.has("currentNativeReviewRun")) {
+          fields.add("currentNativeReviewRun");AnalysisRunId.parse(text(plan,"currentNativeReviewRun"));
+          if(!"referenced-source-context".equals(plan.path("nativeRepairRepresentation").asText())
+              || plan.has("savedReviewRun") && !(plan.has("nativeSavedMemberWholeReviews") && "READ_CHECK_ONLY".equals(plan.path("reviewPhase").asText()))
+              || plan.has("savedReadingsFromRun") && !(plan.path("continueUnreviewedScopes").asBoolean() || plan.path("reviewCurrentRecords").asBoolean()
+                  && org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.CLOSED_SCHEMA_USE_CONTEXT_REPRESENTATION.equals(plan.path("nativeReadingRepresentation").asText())) || plan.has("nativeIssueFocus")
+              || plan.has("historicalPreflightCompletion"))throw invalid();
+        }
+        if (guided && plan.has("historicalPreflightCompletion")) {
+          fields.add("historicalPreflightCompletion");
+          SeparatedFileDeclaration.parse(object(plan,"historicalPreflightCompletion"));
+          if (!plan.has("savedReadingsFromRun")) throw invalid();
+        }
+        if (guided && plan.has("savedReadingsFromRun")) AnalysisRunId.parse(text(plan, "savedReadingsFromRun"));
+        if (guided && plan.has("savedReviewRun")) fields.add("savedReviewRun");
+        if (plan.has("serviceTier")) fields.add("serviceTier");
+        if (guided && !allOrdinary) strictSortedStrings(array(plan, "selectedRecordRefs"));
+        if (guided && plan.has("savedReviewRun")) AnalysisRunId.parse(text(plan, "savedReviewRun"));
+        requireFields(plan, fields);
+        nativeServiceTier(plan);
+        if(plan.has("readingCampaign")) {
+          validateNativeCampaignDeclaration(object(plan,"readingCampaign"));
+          if(guided && !plan.has("currentNativeReviewRun"))throw invalid();
+        }
+        if (!"DERIVE_REVIEWED_BUSINESS_VIEW".equals(text(plan, "profile")) || !array(plan, "tasks").isEmpty()) throw invalid();
+        ModulePublicationReference first = OntologyPublicationSupport.metadataModuleReference(object(plan, "firstReadingCheckpoint"));
+        ModulePublicationReference joint = checkpoint(object(plan, "jointReadingCheckpoint"));
+        if (!(first.address() instanceof org.sourceanalysis.app.artifact.AnalysisStepModuleAddress a)
+            || a.analysisStepKey() != AnalysisStepKey.FLOW_INTERPRETATION || a.moduleNumber() != 12
+            || !"ontology-single-recognizer".equals(a.moduleKey()) || first.moduleArtifactRoot() == null
+            || first.moduleReceiptId() == null || first.moduleReceiptSha256() == null
+            || a.runId().equals(joint.address().runId())) throw invalid();
+        ObjectNode budget = object(plan, "readingBudget");
+        requireFields(budget, Set.of("maxNewStarts", "maxConcurrency"));
+        int concurrency = positiveInt(budget, "maxConcurrency");
+        if(continuation) {
+          if(!budget.path("maxNewStarts").isIntegralNumber() || !budget.path("maxNewStarts").canConvertToInt()
+              || budget.path("maxNewStarts").intValue()!=0 || concurrency!=1)throw invalid();
+        } else {
+          int limit=positiveInt(budget,"maxNewStarts");if(concurrency>8 || concurrency>limit)throw invalid();
+        }
+        return new SeparatedBusinessPlan(real, OntologyConfiguredRuntime.sha256(bytes), plan,
+            SeparatedBusinessProfile.DERIVE_REVIEWED_BUSINESS_VIEW, null, null, null, null,
+            null, first, false, null, joint);
+      }
       boolean adopted = Set.of("ontology-refinement-plan-v11", "ontology-refinement-plan-v12", "ontology-refinement-plan-v13", "ontology-refinement-plan-v14").contains(text(plan, "schemaVersion"));
       SeparatedBusinessProfile profile;
       try {
@@ -12355,6 +17737,16 @@ public final class OntologyConfiguredRuntime {
       }
     }
 
+    boolean issueGuidedNative() { return org.sourceanalysis.app.analysis.knowledge.OntologyNativeReadingHandoff.ISSUE_GUIDED_PLAN.equals(document.path("schemaVersion").asText()); }
+    boolean cumulativeNative() { return issueGuidedNative() && document.has("cumulativeBusinessParentRun") && document.has("nativeReviewSourceRun"); }
+    AnalysisRunId inputSourceRun() { return cumulativeNative() ? AnalysisRunId.parse(text(document, "nativeReviewSourceRun")) : inputCheckpoint().address().runId(); }
+    boolean nativeSourceSelectionDelta() { return "affected-joint-stage".equals(document.path("nativeSourceSelectionMode").asText()); }
+    boolean nativeContinuation() { return issueGuidedNative() && "native-review-with-retained-reference-cores".equals(document.path("nativeViewContinuation").asText()); }
+    List<String> selectedNativeRecordRefs() { return issueGuidedNative() && !allReadingDrivenClaims(document) ? strictSortedStrings(array(document, "selectedRecordRefs")) : List.of(); }
+    AnalysisRunId savedNativeReviewRun() { return issueGuidedNative() && document.has("savedReviewRun") ? AnalysisRunId.parse(text(document, "savedReviewRun")) : null; }
+    AnalysisRunId currentNativeReviewRun() { return issueGuidedNative() && document.has("currentNativeReviewRun") ? AnalysisRunId.parse(text(document,"currentNativeReviewRun")) : null; }
+    AnalysisRunId savedNativeReadingsRun() { return issueGuidedNative() && document.has("savedReadingsFromRun") ? AnalysisRunId.parse(text(document, "savedReadingsFromRun")) : null; }
+    boolean nativeFirstReading() { return issueGuidedNative() || "ontology-plan-read-review-adopt-native".equals(document.path("schemaVersion").asText()); }
     boolean currentRecordCorrection() { return "ontology-refinement-plan-v17".equals(document.path("schemaVersion").asText()); }
     boolean usesSemanticCitationPublication() {
       return Set.of(OntologyCitationLifecycleContract.LIVE_PLAN, OntologyCitationLifecycleContract.HISTORY_PLAN)
@@ -12370,9 +17762,10 @@ public final class OntologyConfiguredRuntime {
     boolean scopedRelations() { return scopedRepairs() || "ontology-refinement-plan-v20".equals(document.path("schemaVersion").asText()); }
     boolean reviewedCompositions() { return "ontology-refinement-plan-v19".equals(document.path("schemaVersion").asText()); }
     boolean compactReadiness() { return "ontology-refinement-plan-v16".equals(document.path("schemaVersion").asText()); }
-    boolean scopedReference() { return baseViewCheckpoint != null && !compactReadiness() && !currentRecordCorrection() && !reviewedCompositions() && !scopedRelations() && !scopedLive() && !evidenceHistory(); }
+    boolean savedReferenceCore() { return "ontology-saved-reference-core-adoption-plan".equals(document.path("schemaVersion").asText()); }
+    boolean scopedReference() { return baseViewCheckpoint != null && !savedReferenceCore() && !nativeFirstReading() && !compactReadiness() && !currentRecordCorrection() && !reviewedCompositions() && !scopedRelations() && !scopedLive() && !evidenceHistory(); }
     ModulePublicationReference inputCheckpoint() {
-      return evidenceHistory() || scopedLive() || scopedRelations() || reviewedCompositions() || currentRecordCorrection() || scopedReference() || compactReadiness() ? baseViewCheckpoint : profile == SeparatedBusinessProfile.SEAL_SEMANTIC_HANDOFF ? currentCheckpoint : semanticHandoffCheckpoint;
+      return savedReferenceCore() || nativeFirstReading() || evidenceHistory() || scopedLive() || scopedRelations() || reviewedCompositions() || currentRecordCorrection() || scopedReference() || compactReadiness() ? baseViewCheckpoint : profile == SeparatedBusinessProfile.SEAL_SEMANTIC_HANDOFF ? currentCheckpoint : semanticHandoffCheckpoint;
     }
 
     @Override
@@ -12711,7 +18104,11 @@ public final class OntologyConfiguredRuntime {
   }
 
   private static final class OntologyInputFailure extends IllegalArgumentException {
-    private OntologyInputFailure(String code) { super(code); }
+    private final ObjectNode frozenComparison;
+    private OntologyInputFailure(String code) { this(code,null); }
+    private OntologyInputFailure(String code,ObjectNode frozenComparison) {
+      super(code);this.frozenComparison=frozenComparison==null?null:frozenComparison.deepCopy();
+    }
   }
 
   private record Configuration(
@@ -12729,12 +18126,46 @@ public final class OntologyConfiguredRuntime {
       int maxConcurrentJobs,
       ModelJobProviderConfiguration provider) {
 
+    private boolean nativeMaterialSelection() {
+      return NATIVE_MATERIAL_CONFIGURATION.equals(document.path("schemaVersion").asText())
+          || (OntologyUsePublicationContract.USER_CONFIGURATION.equals(document.path("schemaVersion").asText())
+              && ontology.has("materialRunId"));
+    }
+
     private boolean semanticUsePublication() {
-      return OntologyUsePublicationContract.USER_CONFIGURATION.equals(document.path("schemaVersion").asText());
+      if (sourceSelectionPolicy()) return true;
+      if (OntologyUsePublicationContract.USER_CONFIGURATION.equals(document.path("schemaVersion").asText()))
+        return true;
+      if (!nativeMaterialSelection() || !ontology.has("frontendDependencyManifest")) return false;
+      var output = loadRegistry(outputPolicy).reference();
+      return output.equals(OntologyUsePublicationContract.sharedBodyPolicies(CANONICAL).reference())
+          || output.equals(OntologyUsePublicationContract.sharedMaterialPolicies(CANONICAL).reference());
+    }
+
+    private boolean sharedSourceBodies() {
+      return semanticUsePublication() && (loadRegistry(outputPolicy).reference()
+          .equals(OntologyUsePublicationContract.sharedBodyPolicies(CANONICAL).reference()) || sharedMaterials());
+    }
+
+    private boolean sharedMaterials() {
+      return sourceSelectionPolicy() || (semanticUsePublication() && loadRegistry(outputPolicy).reference()
+          .equals(OntologyUsePublicationContract.sharedMaterialPolicies(CANONICAL).reference()));
+    }
+
+    private boolean sourceSelectionPolicy() {
+      return loadRegistry(outputPolicy).reference()
+          .equals(OntologyUsePublicationContract.sourceSelectionPolicies(CANONICAL).reference());
     }
 
     private String publicationSchema(String legacy) {
-      return semanticUsePublication() ? OntologyUsePublicationContract.semanticSchema(legacy) : legacy;
+      if (sharedSourceBodies()) {
+        if ("ontology-use-task-manifest-v2".equals(legacy)) return sharedMaterials()
+            ? OntologyUsePublicationContract.SHARED_MATERIALS_MANIFEST_SCHEMA : OntologyUsePublicationContract.SHARED_MANIFEST_SCHEMA;
+        if ("ontology-use-catalog-v2".equals(legacy)) return sharedMaterials()
+            ? OntologyUsePublicationContract.SHARED_MATERIALS_CATALOG_SCHEMA : OntologyUsePublicationContract.SHARED_CATALOG_SCHEMA;
+      }
+      return sourceSelectionPolicy() ? OntologyUsePublicationContract.sourceSelectionSchema(legacy)
+          : semanticUsePublication() ? OntologyUsePublicationContract.semanticSchema(legacy) : legacy;
     }
 
     private static Configuration load(Path configFile) throws IOException {
@@ -12744,7 +18175,7 @@ public final class OntologyConfiguredRuntime {
       }
       if (!document.hasNonNull("ontology")) throw new OntologyInputFailure("ONTOLOGY_REQUIRED_INPUT: missing ontology");
       requireFields(document, ROOT_FIELDS);
-      if (!Set.of(CONFIG_SCHEMA, OntologyUsePublicationContract.USER_CONFIGURATION)
+      if (!Set.of(CONFIG_SCHEMA, OntologyUsePublicationContract.USER_CONFIGURATION, NATIVE_MATERIAL_CONFIGURATION)
           .contains(text(document, "schemaVersion"))) throw invalid();
       ObjectNode paths = object(document, "paths");
       ObjectNode policies = object(document, "policies");
@@ -12754,12 +18185,26 @@ public final class OntologyConfiguredRuntime {
       requireFields(paths, PATH_FIELDS);
       requireFields(policies, POLICY_FIELDS);
       boolean semantic = OntologyUsePublicationContract.USER_CONFIGURATION.equals(text(document, "schemaVersion"));
-      boolean namedOutput = loadRegistry(canonicalFile(text(policies, "output"))).reference()
-          .equals(OntologyUsePublicationContract.policies(CANONICAL).reference());
-      if (semantic != namedOutput) throw invalid();
+      boolean ordinaryMaterialOwner = semantic && ontology.has("materialRunId");
+      boolean nativeMaterials = NATIVE_MATERIAL_CONFIGURATION.equals(text(document, "schemaVersion")) || ordinaryMaterialOwner;
+      var outputRegistry = loadRegistry(canonicalFile(text(policies, "output"))).reference();
+      boolean sourceSelectionOutput = outputRegistry.equals(OntologyUsePublicationContract.sourceSelectionPolicies(CANONICAL).reference());
+      boolean sharedMaterialsOutput = outputRegistry.equals(OntologyUsePublicationContract.sharedMaterialPolicies(CANONICAL).reference());
+      if (ordinaryMaterialOwner && !sharedMaterialsOutput) throw invalid();
+      boolean sharedOutput = sharedMaterialsOutput || outputRegistry.equals(OntologyUsePublicationContract.sharedBodyPolicies(CANONICAL).reference());
+      boolean namedOutput = outputRegistry.equals(OntologyUsePublicationContract.policies(CANONICAL).reference())
+          || sharedOutput || sourceSelectionOutput;
+      boolean declared = ontology.has("frontendDependencyManifest");
+      boolean readingChoice = ontology.has("modelEvidenceProjection");
+      if ((semantic != namedOutput && !(nativeMaterials && ((declared && sharedOutput) || sourceSelectionOutput)))
+          || (declared && !(sharedOutput && (semantic || nativeMaterials)))) throw invalid();
+      if (sourceSelectionOutput && (!nativeMaterials || declared || readingChoice)) throw invalid();
+      if (readingChoice != sharedMaterialsOutput
+          || (readingChoice && !(semantic || (nativeMaterials && declared)))) throw invalid();
       requireFields(source, SOURCE_FIELDS);
+      if (nativeMaterials) validateNativeMaterialSelection(ontology);
       List<String> missing = new ArrayList<>();
-      for (String field : List.of("evidenceInput", "profile", "manifestFingerprint")) {
+      for (String field : nativeMaterials ? List.of("profile") : List.of("evidenceInput", "profile", "manifestFingerprint")) {
         if (!ontology.hasNonNull(field)) missing.add(field);
       }
       if (ontology.path("evidenceInput").isObject()) {
@@ -12774,7 +18219,26 @@ public final class OntologyConfiguredRuntime {
       boolean navigation = ontology.hasNonNull("navigationPublication");
       boolean persistence = ontology.hasNonNull("persistencePublication");
       if (navigation != persistence) throw new OntologyInputFailure("ONTOLOGY_TECHNICAL_SUPPORT_PAIR_REQUIRED");
-      requireFields(ontology, ONTOLOGY_FIELDS);
+      if (!nativeMaterials) {
+        Set<String> ontologyFields = new LinkedHashSet<>(ONTOLOGY_FIELDS);
+        if (semantic && sharedOutput
+            && ontology.has("readingCampaign")) {
+          ontologyFields.add("readingCampaign");
+          validateNativeCampaignDeclaration(object(ontology, "readingCampaign"));
+        }
+        if (ontology.has("savedFrontendEvidence")) {
+          ontologyFields.add("savedFrontendEvidence"); validateSavedFrontendDeclaration(object(ontology, "savedFrontendEvidence"));
+        }
+        if (declared) {
+          ontologyFields.add("frontendDependencyManifest");
+          validateFrontendDependencyDeclaration(object(ontology, "frontendDependencyManifest"));
+        }
+        if (readingChoice) {
+          ontologyFields.add("modelEvidenceProjection");
+          validateModelReadingChoice(ontology);
+        }
+        requireFields(ontology, ontologyFields);
+      }
       requireFields(modelJobs, MODEL_JOB_FIELDS);
       // Validate the source reference shape at configuration time; the source itself is reopened
       // only by prepare(), never from a current checkout.
@@ -12817,7 +18281,8 @@ public final class OntologyConfiguredRuntime {
       CanonicalAnalysisStepArtifactStore technicalSteps,
       CanonicalModuleArtifactStore sourceModules,
       CanonicalAnalysisStepArtifactStore sourceSteps,
-      CanonicalModuleArtifactStore outputModules)
+      CanonicalModuleArtifactStore outputModules,
+      Map<SharedFrozenConfigurationKey, FrozenConfiguration> checkedSharedFrozenConfigurations)
       implements AutoCloseable {
 
     private static OpenedStores open(Configuration configuration) throws IOException {
@@ -12842,11 +18307,28 @@ public final class OntologyConfiguredRuntime {
             new FileSystemCanonicalModuleArtifactStore(store, CANONICAL, source, STORE_LIMITS),
             new FileSystemCanonicalAnalysisStepArtifactStore(
                 store, CANONICAL, source, STORE_LIMITS),
-            new FileSystemCanonicalModuleArtifactStore(store, CANONICAL, output, STORE_LIMITS));
+            new FileSystemCanonicalModuleArtifactStore(store, CANONICAL, output, STORE_LIMITS),
+            new LinkedHashMap<>());
       } catch (RuntimeException failure) {
         store.close();
         throw failure;
       }
+    }
+
+    /** One Store operation owns checked new immutable graphs; old mutable trees are never kept. */
+    private FrozenConfiguration reopenFrozen(Configuration configuration, ArtifactReference reference)
+        throws IOException {
+      SharedFrozenConfigurationKey key =
+          new SharedFrozenConfigurationKey(configuration.journalDirectory(), reference);
+      FrozenConfiguration checked = checkedSharedFrozenConfigurations.get(key);
+      if (checked != null)
+        return new FrozenConfiguration(checked.kind, checked.document(), checked.verifiedManifest);
+      FrozenConfiguration reopened = OntologyConfiguredRuntime.reopenFrozen(configuration, reference);
+      if (reopened.kind == FrozenConfigurationKind.SHARED_SOURCE_BOUND_FIRST_LAYER_VALIDATION) {
+        checkedSharedFrozenConfigurations.put(key,
+            new FrozenConfiguration(reopened.kind, reopened.document(), reopened.verifiedManifest));
+      }
+      return reopened;
     }
 
     // A borrowed view of this execution's store; only the outer owner closes the handle.
@@ -12854,17 +18336,23 @@ public final class OntologyConfiguredRuntime {
       if (registry.reference().equals(outputPolicies.reference())) return this;
       return new OpenedStores(store, preparedArchive, evidencePolicies, technicalPolicies, sourcePolicies, registry,
           evidenceModules, evidenceSteps, technicalSteps, sourceModules, sourceSteps,
-          new FileSystemCanonicalModuleArtifactStore(store, CANONICAL, registry, STORE_LIMITS));
+          new FileSystemCanonicalModuleArtifactStore(store, CANONICAL, registry, STORE_LIMITS),
+          checkedSharedFrozenConfigurations);
     }
 
     @Override
     public void close() {
+      checkedSharedFrozenConfigurations.clear();
       store.close();
     }
   }
 
+  private record SharedFrozenConfigurationKey(Path journalDirectory, ArtifactReference reference) {}
+
   private enum FrozenConfigurationKind {
     LEGACY_ENTITY_CATALOG_READING,
+    SAVED_REFERENCE_CORE,
+    NATIVE_FIRST_READING_REVIEW,
     USE_TASK_READING,
     LEGACY_CATALOG_REFINEMENT,
     REVIEWED_SUPPLEMENT_REFINEMENT,
@@ -12874,6 +18362,7 @@ public final class OntologyConfiguredRuntime {
     NATIVE_RELATION_REPLACEMENT,
     PROTECTED_SCOPED_CORRECTION,
     AFFECTED_SCOPED_TASK_READING,
+    SOURCE_SELECTION_READING,
     NATIVE_REFERENCE_ADOPTION_OR_CORRECTION,
     PROTECTED_TARGET_CORRECTION,
     SEPARATED_HANDOFF_OR_VIEW,
@@ -12895,21 +18384,30 @@ public final class OntologyConfiguredRuntime {
     SCOPED_LIVE_DEPENDENCY_AND_REVIEW,
     SCOPED_LIVE_CITATION_REPLACEMENT,
     SOURCE_BOUND_FIRST_LAYER_VALIDATION,
+    SHARED_SOURCE_BOUND_FIRST_LAYER_VALIDATION,
     ADOPTED_CITATION_HISTORY_MIGRATION
   }
 
   private static boolean isAffectedVersion(FrozenConfigurationKind version) {
-    return version == FrozenConfigurationKind.AFFECTED_SCOPED_TASK_READING || version == FrozenConfigurationKind.NATIVE_REFERENCE_ADOPTION_OR_CORRECTION;
+    return version == FrozenConfigurationKind.AFFECTED_SCOPED_TASK_READING
+        || version == FrozenConfigurationKind.SOURCE_SELECTION_READING
+        || version == FrozenConfigurationKind.NATIVE_REFERENCE_ADOPTION_OR_CORRECTION;
   }
 
   private static String scopedPublicationProducer(FrozenConfiguration frozen) {
-    if (OntologyUsePublicationContract.EXECUTION_CONFIGURATION.equals(
-        frozen.document().path("schemaVersion").asText())) return OntologyUsePublicationContract.PRODUCER;
+    String schema = frozen.document.path("schemaVersion").asText();
+    if (OntologyUsePublicationContract.EXECUTION_CONFIGURATION.equals(schema)
+        || OntologyUsePublicationContract.usesSharedSourceBodyConfiguration(schema)) return OntologyUsePublicationContract.PRODUCER;
     return isAffectedVersion(frozen.kind()) ? "v9" : "v4";
   }
 
   private static boolean isStandardScopedVersion(FrozenConfigurationKind version) {
-    return version == FrozenConfigurationKind.SCOPED_USE_OR_BUSINESS_VIEW || version == FrozenConfigurationKind.PROJECTED_SCOPED_USE_READING || version == FrozenConfigurationKind.SOURCE_BOUND_FIRST_LAYER_VALIDATION;
+    return version == FrozenConfigurationKind.SCOPED_USE_OR_BUSINESS_VIEW || version == FrozenConfigurationKind.PROJECTED_SCOPED_USE_READING || isSourceBoundFirstLayerVersion(version);
+  }
+
+  private static boolean isSourceBoundFirstLayerVersion(FrozenConfigurationKind version) {
+    return version == FrozenConfigurationKind.SOURCE_BOUND_FIRST_LAYER_VALIDATION
+        || version == FrozenConfigurationKind.SHARED_SOURCE_BOUND_FIRST_LAYER_VALIDATION;
   }
 
   /** Authenticates scoped projection receipts against a persisted run and its frozen identity. */
@@ -12941,14 +18439,65 @@ public final class OntologyConfiguredRuntime {
       var metadata = verifiedMetadata.computeIfAbsent(inputs.modelExecutionConfigurationRef(),
           ref -> OntologyFrozenSourceRouting.read(journalDirectory, ref));
       if (!sameCanonical(metadata.sourceBasis(), sourceBasisNode(basis))) throw invalid();
+      VerifiedSourceSelectionReading sourceSelection = null;
+      if (SOURCE_SELECTION_EXECUTION_SCHEMA.equals(metadata.schemaVersion())) {
+        try {
+          FrozenConfiguration frozen = reopenFrozen(journalDirectory, inputs.modelExecutionConfigurationRef());
+          ObjectNode document = frozen.document();
+          ObjectNode goal = sourceSelectionFile(object(object(document, "orchestration"), "sourceSelectionGoal"));
+          ObjectNode config = object(document, "normalizedConfig");
+          ObjectNode paths = object(config, "paths"), policies = object(config, "policies");
+          Path archivePath = canonicalDirectory(text(paths, "preparedSourceArchive"));
+          var sourcePolicies = loadRegistry(canonicalFile(text(policies, "sourcePreparation")));
+          var sourceModules = new FileSystemCanonicalModuleArtifactStore(store, CANONICAL, sourcePolicies, STORE_LIMITS);
+          var sourceSteps = new FileSystemCanonicalAnalysisStepArtifactStore(store, CANONICAL, sourcePolicies, STORE_LIMITS);
+          var archive = new PreparedSourceArchive(archivePath);
+          var reader = new PreparedVerifiedSourceTextReader(new SourcePreparationReader(sourceModules, sourceSteps, archive), archive);
+          if (basis.kind() != SelectedSourceBasis.Kind.PREPARED_V1 || basis.preparedSource() == null) throw invalid();
+          var sources = reader.reopen(new VerifiedSourceInventoryReference(basis.preparedSource().publication()));
+          sourceSelection = authenticateSourceSelectionReading(goal, manifest, basis, sources, journalDirectory);
+          if (!selection.stageTaskRefs().contains(sourceSelection.taskRef())
+              || !sameNativeCanonical(goal.path("readingCampaign"), document.path("readingCampaign"))) throw invalid();
+          ObjectNode campaign = object(document, "readingCampaign"), prior = object(campaign, "priorBudget");
+          var budgetStore = new PrivateModelJobResultStore(journalDirectory, runId, "source-selection-reopen");
+          var parent = budgetStore.reopenOntologyReadingBudget(text(prior, "cohortId"), text(prior, "sourceBasisSha256"),
+              strictSortedStrings(array(prior, "entryIds")), positiveInt(prior, "maxStarts"), positiveInt(prior, "maxConcurrency"));
+          var actualBudget = budgetStore.reopenAuthorizedReadingCampaign(parent, object(campaign, "authorization"));
+          ObjectNode budget = object(object(document, "orchestration"), "budget");
+          if (!actualBudget.cohortId().equals(text(budget, "cohortId"))
+              || !actualBudget.sourceBasisSha256().equals(text(budget, "sourceBasisSha256"))
+              || !actualBudget.entryIds().equals(strictSortedStrings(array(budget, "completeGeneratedEntryIds")))
+              || actualBudget.maxStarts() != positiveInt(budget, "maxStarts")
+              || actualBudget.maxConcurrency() != positiveInt(budget, "cohortMaxConcurrency")) throw invalid();
+        } catch (IOException failure) { throw invalid(); }
+      }
+      boolean selectedEndpointContract = metadata.projection().isPresent()
+          && Set.of(ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol(),
+              ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.catalogProtocol())
+              .contains(java.util.Objects.toString(metadata.projection().get().modelProtocol(), ""));
+      for (var outcome : outcomes) if (outcome.kind() == OntologyUseKind.REFERENCE && outcome.response().isPresent()) {
+        boolean selectedResponse = ReferenceReadingCapability.SELECTED_ENDPOINTS_WITH_QUOTES.referenceProtocol()
+            .equals(outcome.response().get().schemaVersion());
+        if (selectedEndpointContract != selectedResponse || selectedResponse
+            && !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.DISTINCT_RECORD_ISSUES_VALIDATION
+                .equals(metadata.projection().orElseThrow().validationPolicy())) throw invalid();
+      }
       if (metadata.projection().isEmpty()) {
         for (var outcome : outcomes) {
           ObjectNode map = outcome.sourceMap();
-          if (map != null && (map.has("projectionReceipt") || map.has("projectionReceiptSha256"))) throw invalid();
+          if (map != null && (map.has("projectionReceipt") || map.has("projectionReceiptSha256")
+              || map.has("readingProjectionReceipt") || map.has("readingProjectionReceiptSha256"))) throw invalid();
         }
         return;
       }
       var projection = metadata.projection().orElseThrow();
+      if ((OntologyUsePublicationContract.SEPARATED_MODEL_EVIDENCE_CONFIGURATION.equals(metadata.schemaVersion())
+          || SOURCE_SELECTION_EXECUTION_SCHEMA.equals(metadata.schemaVersion()))
+          && !compactReadingCommonSha256().equals(projection.compactReadingCommonSha256())) throw invalid();
+      if (org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.SCOPED_SHARED_PRIOR_READING_PROJECTION
+          .equals(text(projection.rule(), "ruleVersion"))
+          && !org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.sharedPriorReadingPromptSha256()
+              .equals(projection.sharedPriorReadingCommonSha256())) throw invalid();
       ObjectNode selected = projection.selectedScope();
       ObjectNode identity = projection.identity();
       if (!inputs.operation().name().equals(text(selected, "operation"))
@@ -12980,8 +18529,15 @@ public final class OntologyConfiguredRuntime {
         if (!java.util.Base64.getEncoder().encodeToString(bytes).equals(encoded)) throw invalid();
         JsonNode input = CANONICAL.parseCanonical(ImmutableBytes.copyOf(bytes));
         if (!(input instanceof ObjectNode object)) throw invalid();
-        org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.verifyScopedProjectionReceipt(
-            manifest.task(published.taskRef()), object, map);
+        if (sourceSelection != null && published.taskRef().equals(sourceSelection.taskRef())) {
+          if (!sameNativeCanonical(object.path("correctionFeedback"), sourceSelection.feedback())) throw invalid();
+          org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.verifyScopedSourceSelectionSchema(
+              text(projection.rule(), "ruleVersion"), manifest.task(published.taskRef()), object, map, published.outputSchema());
+        } else if (selectedEndpointContract && published.kind() == OntologyUseKind.REFERENCE && published.response().isPresent()) {
+          org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.verifyScopedSelectedEndpointSchema(
+              text(projection.rule(), "ruleVersion"), manifest.task(published.taskRef()), object, map, published.outputSchema());
+        } else org.sourceanalysis.app.analysis.interpretation.ontology.OntologyRequestFactory.verifyScopedProjectionReceipt(
+            text(projection.rule(), "ruleVersion"), manifest.task(published.taskRef()), object, map);
       }
     };
   }
@@ -13011,10 +18567,17 @@ public final class OntologyConfiguredRuntime {
     }
   }
 
-  private record FrozenConfiguration(FrozenConfigurationKind kind, ObjectNode document) {
+  private record FrozenConfiguration(
+      FrozenConfigurationKind kind, ObjectNode document, UseTaskManifest verifiedManifest) {
+    private FrozenConfiguration(FrozenConfigurationKind kind, ObjectNode document) {
+      this(kind, document, null);
+    }
+
     private FrozenConfiguration {
       kind = java.util.Objects.requireNonNull(kind, "frozen configuration kind");
       document = java.util.Objects.requireNonNull(document, "frozen configuration");
+      if (kind == FrozenConfigurationKind.SHARED_SOURCE_BOUND_FIRST_LAYER_VALIDATION
+          && verifiedManifest == null) throw invalid();
     }
 
     @Override

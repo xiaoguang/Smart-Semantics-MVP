@@ -1,10 +1,338 @@
 package org.sourceanalysis.app.analysis.knowledge;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
-/** Adds adopted composition details to the unchanged v6 template and its structured reading. */
+/** Displays saved composition or ordinary model records without changing the historical renderer. */
 public final class OntologyReviewedCompositionPresentation {
   private OntologyReviewedCompositionPresentation() {}
+
+  /** Display identity only; the ArtifactReader authenticates the catalog before rendering. */
+  public static boolean usesReadingDrivenView(ObjectNode catalog) {
+    return OntologyRefinementMaterial.READING_DRIVEN_CLAIM_CONTRACT.equals(
+        catalog.path("nativeReviewBinding").path("existingClaimReviewContract").asText())
+        && "ontology-native-first-reading-view".equals(catalog.path("derivedView").path("schemaVersion").asText());
+  }
+
+  /** Mechanical export of saved model values and saved independent opinions. */
+  public static String readingDrivenMarkdown(ObjectNode catalog) {
+    OrdinaryRecords data = ordinaryRecords(catalog);
+    StringBuilder out = new StringBuilder("# 本体阅读结果\n\n模型原记录与两份独立意见；采用状态按保存值显示。\n\n");
+    for (String category : ORDINARY_CATEGORIES) {
+      out.append("## ").append(ordinaryLabel(category)).append('\n').append('\n');
+      boolean any = false;
+      for (JsonNode record : data.records()) if (category.equals(record.path("kind").asText())) {
+        any = true;
+        out.append("<a id=\"").append(ordinaryAnchor(record.path("id").asText())).append("\"></a>\n\n### ")
+            .append(markdownText(ordinaryName(record))).append("\n\n");
+        appendMarkdownJson(out, record);
+        java.util.Set<String> links = new java.util.LinkedHashSet<>();
+        collectOrdinaryLinks(record, data, links);
+        if (!links.isEmpty()) {
+          out.append("关联入口：");
+          for (String ref : links) out.append('[').append(markdownText(ordinaryName(data.byId().get(ref))))
+              .append("](#").append(ordinaryAnchor(ref)).append(") ");
+          out.append("\n\n");
+        }
+      }
+      if (!any) out.append("本类未报告记录。\n\n");
+    }
+    out.append("## 两轮独立意见\n\n");
+    JsonNode opinions = catalog.at("/nativeReviewBinding/existingClaimReviews");
+    if (opinions.isEmpty()) out.append("未保存意见。\n\n");
+    for (JsonNode opinion : opinions) {
+      out.append("### ").append(markdownText(opinion.path("questionRef").asText())).append("\n\n");
+      appendMarkdownJson(out, opinion);
+    }
+    appendOrdinaryMarkdownContext(out, catalog);
+    return out.toString();
+  }
+
+  /** Uses the approved page shell; only exact saved addresses create graph edges. */
+  public static String readingDrivenHtml(ObjectNode catalog) {
+    OrdinaryRecords records = ordinaryRecords(catalog);
+    ObjectNode data = approvedTemplateData(catalog, records);
+    String inner = fillApprovedTemplate("approved-business-panorama.html", data);
+    ObjectNode payload = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    payload.set("data", data);
+    payload.put("historicalHtmlBase64", java.util.Base64.getEncoder().encodeToString(
+        inner.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    payload.set("pageReview", data.path("coverage"));
+    payload.set("catalogReview", data.path("counts"));
+    return fillApprovedTemplate("approved-business-view.html", payload);
+  }
+
+  private static String fillApprovedTemplate(String name, ObjectNode payload) {
+    try (var input = OntologyReviewedCompositionPresentation.class.getResourceAsStream(name)) {
+      if (input == null) throw new IllegalStateException("APPROVED_TEMPLATE_MISSING:" + name);
+      String template = new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+      String marker = "/*__DATA__*/";
+      int slot = template.indexOf(marker);
+      if (slot < 0 || template.indexOf(marker, slot + marker.length()) >= 0)
+        throw new IllegalStateException("APPROVED_TEMPLATE_DATA_SLOT:" + name);
+      // Model text stays inert in script[type=application/json], including literal </script>.
+      String json = payload.toString().replace("<", "\\u003c").replace(">", "\\u003e")
+          .replace("&", "\\u0026").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+      return template.substring(0, slot) + json + template.substring(slot + marker.length());
+    } catch (java.io.IOException failure) {
+      throw new IllegalStateException("APPROVED_TEMPLATE_READ:" + name, failure);
+    }
+  }
+
+  /** Export-local indexes borrow authenticated values; they never alter the business catalog. */
+  private static ObjectNode approvedTemplateData(ObjectNode catalog, OrdinaryRecords source) {
+    var nodes = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance;
+    ObjectNode data = nodes.objectNode(), nativeRecords = data.putObject("nativeRecords");
+    ObjectNode referenceIndex = data.putObject("referenceIndex"), nativeOpinions = data.putObject("nativeOpinions");
+    ObjectNode counts = data.putObject("counts");
+    var objects = data.putArray("objects"); var relations = data.putArray("relations"); var records = data.putArray("records");
+    java.util.Map<String, ObjectNode> display = new java.util.LinkedHashMap<>();
+    java.util.Map<String, java.util.List<String>> byTask = new java.util.LinkedHashMap<>();
+    java.util.Map<String, JsonNode> tasks = new java.util.LinkedHashMap<>();
+    for (JsonNode task : catalog.at("/derivedView/tasks")) {
+      String ref = task.path("taskRef").asText();
+      if (!ref.isBlank()) { tasks.put(ref, task); byTask.put(ref, new java.util.ArrayList<>()); }
+    }
+    for (String category : ORDINARY_CATEGORIES) counts.put(category, 0);
+    int drawable = 0;
+    for (JsonNode record : source.records()) {
+      String id = record.path("id").asText(), category = record.path("kind").asText();
+      nativeRecords.set(id, record);
+      ObjectNode row = nodes.objectNode().put("id", id).put("key", id).put("name", ordinaryName(record))
+          .put("meaning", record.path("meaning").asText()).put("nativeKind", category)
+          .put("nativeRecordRef", id).put("kind", "relations".equals(category) ? "links" : category);
+      display.put(id, row); records.add(row);
+      counts.put(category, counts.path(category).asInt() + 1);
+      if ("objects".equals(category)) objects.add(row);
+      if ("relations".equals(category)) {
+        String from = approvedEndpoint(record, "fromRef", "fromEntityRef", source);
+        String to = approvedEndpoint(record, "toRef", "toEntityRef", source);
+        if (from == null) row.putNull("from"); else row.put("from", from);
+        if (to == null) row.putNull("to"); else row.put("to", to);
+        if (from != null && to != null) drawable++;
+        relations.add(row);
+      }
+    }
+    for (JsonNode origin : catalog.at("/derivedView/origins")) {
+      String id = origin.path("recordRef").asText(); JsonNode ref = origin.path("nativeRef");
+      if (!display.containsKey(id)) continue;
+      String task = ref.path("taskRef").asText();
+      byTask.computeIfAbsent(task, ignored -> new java.util.ArrayList<>()).add(id);
+      var key = nodes.arrayNode().add(task).add(ref.path("category").asText()).add(ref.path("path").asText());
+      referenceIndex.put(key.toString(), id);
+    }
+    // Records with no origin remain visible without being attributed to a guessed source.
+    java.util.Set<String> assigned = new java.util.HashSet<>();
+    byTask.values().forEach(assigned::addAll);
+    for (String id : display.keySet()) if (!assigned.contains(id))
+      byTask.computeIfAbsent("UNASSIGNED_SOURCE", ignored -> new java.util.ArrayList<>()).add(id);
+    int agreed = 0, disagreed = 0, incomplete = 0, supported = 0, unknown = 0, contradicted = 0;
+    for (JsonNode opinion : catalog.at("/nativeReviewBinding/existingClaimReviews")) {
+      for (JsonNode ref : opinion.path("targetRefs")) {
+        String id = ref.asText();
+        if (!nativeRecords.has(id)) continue;
+        JsonNode existing = nativeOpinions.get(id);
+        if (existing == null) nativeOpinions.set(id, opinion);
+        else if (existing.isArray()) ((com.fasterxml.jackson.databind.node.ArrayNode) existing).add(opinion);
+        else nativeOpinions.set(id, nodes.arrayNode().add(existing).add(opinion));
+      }
+      switch (opinion.path("pairState").asText()) {
+        case "AGREED" -> agreed++; case "DISAGREED" -> disagreed++; default -> incomplete++;
+      }
+      String read = opinion.path("reading").path("answer").path("conclusion").asText(opinion.path("readConclusion").asText());
+      String check = opinion.path("independentCheck").path("answer").path("conclusion").asText(opinion.path("checkConclusion").asText());
+      if (read.equals(check)) switch (read) {
+        case "SUPPORTED" -> supported++; case "UNRESOLVED" -> unknown++; case "CONTRADICTED" -> contradicted++; default -> { }
+      }
+    }
+    counts.put("records", records.size()).put("drawableRelations", drawable)
+        .put("unresolvedRelations", relations.size() - drawable).put("sourceTasks", tasks.size())
+        .put("agreed", agreed).put("disagreed", disagreed).put("incomplete", incomplete)
+        .put("bothSupported", supported).put("bothUnknown", unknown).put("bothContradicted", contradicted);
+    int emptyTasks = 0;
+    for (JsonNode task : tasks.values()) if ("NO_REGISTERED_RECORDS".equals(task.path("disposition").asText())) emptyTasks++;
+    counts.put("noRecordsTasks", emptyTasks);
+    var allObjectIds = new java.util.ArrayList<String>();
+    objects.forEach(row -> allObjectIds.add(row.path("id").asText()));
+    data.set("overviewGraph", approvedGraph(allObjectIds, relations));
+    data.set("overviewContext", emptyDisplayGroups());
+    data.putObject("presentation"); data.putArray("scenarios");
+    var scopes = data.putArray("scopes"); ObjectNode selected = null, first = null;
+    for (var entry : byTask.entrySet()) {
+      if (entry.getValue().isEmpty()) continue;
+      String taskRef = entry.getKey(); JsonNode task = tasks.get(taskRef);
+      ObjectNode scope = scopes.addObject().put("id", taskRef).put("name", approvedScopeName(taskRef, task));
+      ObjectNode view = scope.putObject("view"); var objectIds = new java.util.LinkedHashSet<String>();
+      var ownObjectIds = new java.util.LinkedHashSet<String>();
+      var relationIds = view.putArray("relationRefs"); var scopedRelations = nodes.arrayNode();
+      var recordIds = view.putArray("recordRefs"); var catalogRefs = view.putArray("catalogRefs");
+      for (String id : entry.getValue()) {
+        recordIds.add(id); catalogRefs.add(id); ObjectNode row = display.get(id);
+        if ("objects".equals(row.path("nativeKind").asText())) { objectIds.add(id); ownObjectIds.add(id); }
+        if ("relations".equals(row.path("nativeKind").asText())) {
+          relationIds.add(id); scopedRelations.add(row);
+          if (row.path("from").isTextual()) objectIds.add(row.path("from").asText());
+          if (row.path("to").isTextual()) objectIds.add(row.path("to").asText());
+        }
+      }
+      var ids = view.putArray("objects"); objectIds.forEach(ids::add);
+      view.putArray("coreObjects");
+      var contextIds = view.putArray("sourceObjects");
+      for (String id : objectIds) if (!ownObjectIds.contains(id)) contextIds.add(id);
+      view.putObject("resourceRoles");
+      view.set("contextGroups", emptyDisplayGroups());
+      ObjectNode graph = approvedGraph(new java.util.ArrayList<>(objectIds), scopedRelations);
+      view.set("graph", graph);
+      if (first == null) first = scope;
+      if (selected == null && !graph.path("edges").isEmpty()) selected = scope;
+    }
+    if (selected == null) selected = first;
+    counts.put("scopes", scopes.size());
+    ObjectNode local = data.putObject("localScope");
+    for (String field : java.util.List.of("recordRefs", "objectRefs", "relationRefs", "contextObjectRefs")) local.putArray(field);
+    ObjectNode original = data.putObject("originalRecords"), normalized = data.putObject("normalizedRecords");
+    for (String category : ORDINARY_CATEGORIES) { original.putArray(category); normalized.putArray(category); }
+    var localObjects = data.putArray("typeViews"); var localRelations = nodes.arrayNode();
+    if (selected != null) {
+      local.put("id", selected.path("id").asText()).put("name", selected.path("name").asText());
+      local.set("recordRefs", selected.at("/view/recordRefs")); local.set("objectRefs", selected.at("/view/objects"));
+      local.set("relationRefs", selected.at("/view/relationRefs"));
+      local.set("contextObjectRefs", selected.at("/view/sourceObjects"));
+      for (JsonNode id : selected.at("/view/objects")) localObjects.add(display.get(id.asText()));
+      for (JsonNode id : selected.at("/view/recordRefs")) {
+        ObjectNode row = display.get(id.asText()); String category = row.path("nativeKind").asText();
+        original.withArray(category).add(row); normalized.withArray(category).add(row);
+        if ("relations".equals(category)) localRelations.add(row);
+      }
+    }
+    // The outer graph consumes local relations; the panorama retains every relation.
+    data.set("localRelations", localRelations);
+    ObjectNode coverage = data.putObject("coverage");
+    coverage.set("tasks", catalog.at("/derivedView/tasks")); coverage.set("projectionIssues", catalog.at("/derivedView/projectionIssues"));
+    data.set("nativeOrigins", catalog.at("/derivedView/origins"));
+    data.set("nativeTasks", catalog.at("/derivedView/tasks"));
+    ObjectNode provenance = data.putObject("provenance");
+    for (String field : java.util.List.of("artifactId", "schemaVersion", "sourceBasis", "scope"))
+      if (catalog.has(field)) provenance.set(field, catalog.get(field));
+    for (String field : java.util.List.of("projectionState", "sourceAuthentication", "sourceCheckpoints"))
+      if (catalog.path("derivedView").has(field)) provenance.set(field, catalog.path("derivedView").get(field));
+    return data;
+  }
+
+  private static String approvedEndpoint(JsonNode relation, String projected, String typed, OrdinaryRecords source) {
+    String ref = relation.path(projected).isTextual() ? relation.path(projected).asText()
+        : source.byNativeRef().get(relation.path(typed));
+    JsonNode record = ref == null ? null : source.byId().get(ref);
+    return record != null && "objects".equals(record.path("kind").asText()) ? ref : null;
+  }
+
+  private static ObjectNode emptyDisplayGroups() {
+    ObjectNode groups = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    for (String kind : java.util.List.of("people", "finance", "warehouses", "goods", "business")) groups.putArray(kind);
+    return groups;
+  }
+
+  private static ObjectNode approvedGraph(java.util.List<String> objectIds, JsonNode relations) {
+    ObjectNode graph = com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode();
+    var ids = graph.putArray("nodeRefs"); objectIds.forEach(ids::add);
+    graph.putArray("coreNodeRefs"); graph.putObject("nodeRoles"); graph.putObject("nodeLabels"); graph.putObject("nodeMappings");
+    var edges = graph.putArray("edges");
+    for (JsonNode row : relations) if (row.path("from").isTextual() && row.path("to").isTextual()) {
+      ObjectNode edge = edges.addObject().put("id", row.path("id").asText()).put("recordRef", row.path("id").asText())
+          .put("from", row.path("from").asText()).put("to", row.path("to").asText())
+          .put("name", row.path("name").asText()).put("kind", "links").put("relationFacet", "");
+      edge.putArray("facets");
+    }
+    return graph;
+  }
+
+  private static String approvedScopeName(String taskRef, JsonNode task) {
+    if (task == null) return taskRef;
+    java.util.Set<String> uses = new java.util.LinkedHashSet<>();
+    for (JsonNode use : task.at("/readingContext/businessUses")) {
+      String instance = use.path("instanceKey").asText(use.path("pagePath").asText());
+      String method = use.path("httpMethod").asText(), path = use.path("resolvedPath").asText();
+      if (!instance.isBlank() || !path.isBlank()) uses.add(instance + " " + method + " " + path);
+    }
+    return uses.isEmpty() ? taskRef : String.join("；", uses);
+  }
+
+  private static final java.util.List<String> ORDINARY_CATEGORIES = java.util.List.of(
+      "objects", "identities", "properties", "relations", "actions", "rules", "processes", "dimensions", "measures", "metrics");
+
+  private record OrdinaryRecords(JsonNode records, java.util.Map<String, JsonNode> byId,
+      java.util.Map<JsonNode, String> byNativeRef) {}
+
+  private static OrdinaryRecords ordinaryRecords(ObjectNode catalog) {
+    if (!usesReadingDrivenView(catalog) || !catalog.at("/derivedView/effectiveCatalog/records").isArray())
+      throw new IllegalArgumentException("READING_DRIVEN_VIEW_REQUIRED");
+    JsonNode records = catalog.at("/derivedView/effectiveCatalog/records");
+    java.util.Map<String, JsonNode> byId = new java.util.LinkedHashMap<>();
+    java.util.Map<JsonNode, String> byNativeRef = new java.util.LinkedHashMap<>();
+    for (JsonNode record : records) {
+      String id = record.path("id").asText();
+      if (id.isBlank() || byId.putIfAbsent(id, record) != null)
+        throw new IllegalArgumentException("READING_DRIVEN_DISPLAY_ID_DIFFERS");
+    }
+    for (JsonNode origin : catalog.at("/derivedView/origins"))
+      if (origin.path("nativeRef").isObject() && byId.containsKey(origin.path("recordRef").asText()))
+        byNativeRef.put(origin.path("nativeRef"), origin.path("recordRef").asText());
+    return new OrdinaryRecords(records, byId, byNativeRef);
+  }
+
+  private static String ordinaryName(JsonNode record) {
+    return record.path("businessName").asText(record.path("name").asText(record.path("id").asText()));
+  }
+
+  private static String ordinaryAnchor(String ref) {
+    return "record-" + java.util.Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(ref.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+  }
+
+  private static String ordinaryLabel(String field) {
+    return switch (field) {
+      case "objects" -> "本体"; case "identities" -> "身份说明"; case "properties" -> "属性";
+      case "relations" -> "关系"; case "actions" -> "动作"; case "rules" -> "规则"; case "processes" -> "过程";
+      case "dimensions" -> "维度"; case "measures" -> "基础量"; case "metrics" -> "指标";
+      case "businessName", "name" -> "名称"; case "meaning" -> "说明"; case "conditions" -> "条件";
+      case "details" -> "明细"; case "evidence" -> "出处"; case "limitations" -> "限制和未知";
+      case "relatedRefs" -> "关联记录"; case "fromEntityRef" -> "关系起点"; case "toEntityRef" -> "关系终点";
+      case "reading" -> "第一次意见"; case "independentCheck" -> "独立核对意见"; case "answer" -> "原意见";
+      case "reason" -> "理由"; case "conclusion" -> "判断"; case "adoption" -> "采用状态"; case "pairState" -> "两答状态";
+      case "targetRefs" -> "所指记录"; case "reviewedFields" -> "阅读字段"; case "scope" -> "运行范围";
+      case "projectionIssues" -> "投影问题"; case "auxiliaryRecords" -> "其他原始记录"; default -> field;
+    };
+  }
+
+  private static void collectOrdinaryLinks(JsonNode value, OrdinaryRecords data, java.util.Set<String> links) {
+    if (value.isObject() && data.byNativeRef().containsKey(value)) links.add(data.byNativeRef().get(value));
+    else if (value.isTextual() && data.byId().containsKey(value.asText())) links.add(value.asText());
+    else if (value.isContainerNode()) value.forEach(item -> collectOrdinaryLinks(item, data, links));
+  }
+
+  private static void appendMarkdownJson(StringBuilder out, JsonNode value) {
+    for (String line : value.toPrettyString().split("\n", -1)) out.append("    ").append(line).append('\n');
+    out.append('\n');
+  }
+
+  private static void appendOrdinaryMarkdownContext(StringBuilder out, ObjectNode catalog) {
+    for (String field : java.util.List.of("scope", "projectionIssues", "auxiliaryRecords")) {
+      JsonNode value = "scope".equals(field) ? catalog.path(field) : catalog.path("derivedView").path(field);
+      if (!value.isMissingNode()) {
+        out.append("## ").append(ordinaryLabel(field)).append("\n\n"); appendMarkdownJson(out, value);
+      }
+    }
+  }
+
+  private static String htmlText(String value) {
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&#39;");
+  }
+
+  private static String markdownText(String value) {
+    return htmlText(value).replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+        .replace("*", "\\*").replace("_", "\\_").replace('\n', ' ').replace('\r', ' ');
+  }
 
   public static ObjectNode scopedReading(ObjectNode catalog) {
     ObjectNode data = reading(catalog);
